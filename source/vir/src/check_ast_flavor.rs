@@ -39,6 +39,8 @@ pub fn check_krate_simplified(krate: &Krate) {
         external_types: _,
         path_as_rust_names: _,
         arch: _,
+        conflict_only_trait_impls: _,
+        conflict_only_assoc_type_impls: _,
     } = &**krate;
 
     for function in functions {
@@ -184,6 +186,8 @@ pub fn check_krate(krate: &Krate) {
         external_types: _,
         path_as_rust_names: _,
         arch: _,
+        conflict_only_trait_impls: _,
+        conflict_only_assoc_type_impls: _,
     } = &**krate;
 
     for function in functions {

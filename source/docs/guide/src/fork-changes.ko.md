@@ -94,7 +94,25 @@ tactic 관련 기능을 예제를 따라 한 단계씩 익히려면 [따라 하�
 * **`trusted_only` 함수.** `#[verifier::trusted_only]`가 붙은 함수는 `#[verifier::trusted_call]` 블록 안에서만
   부를 수 있고, 값으로 쓸 수 없습니다. vstd는 `Allocator::{deallocate, grow, grow_zeroed, shrink}`(와 그
   구현)와 `UnsafeCell::{as_ref_unchecked, as_mut_unchecked, replace}`에 이 표시를 붙입니다.
-* **`--no-cheating`**은 검증하는 crate 안의 `#[verifier::trusted_call]`을 거부합니다.
+* **`--no-cheating`**은 검증하는 crate 안의 `#[verifier::trusted_call]`을 거부합니다. 또, Verus가 검증하는 trait
+  가운데 proof나 exec 함수가 있는 trait의 impl을 Verus가 검증하지 않는 경우(`verus!` 밖, `#[verifier::external]`,
+  또는 Verus가 검증하지 않는 crate)에도 거부합니다. trait을 통한 호출은 그런 impl에 대해 trait의 명세를 검사 없이
+  쓰기 때문입니다(`fn lem() ensures false;`로 `ensures false`가 검증됐습니다. upstream에서도). 같은 이유로,
+  `external_trait_extension`의 `impl TSpecImpl for S`(vstd의 `PartialEqSpecImpl`, `IteratorSpecImpl` 등)도 `S`의
+  해당 trait impl을 Verus가 검증하지 않으면(`verus!` 밖, 또는 `#[derive(PartialEq)]` 같은 derive) 거부하고,
+  `verus!` 밖의 `Structural` impl도 거부합니다(`verus!` 안에 두면 검사합니다). `obeys_eq_spec`이 `true`이고
+  `eq_spec`이 `spec_eq(self, other)`인, `Structural` 타입에 대한 명세(`#[derive(StructuralEq)]`가 만드는 것)는
+  괜찮습니다.
+* `Structural` impl은 각 필드가 impl 자신의 타입에서 `Structural`이어야 합니다(`Box<T>`, `Rc<T>`, `Arc<T>`는
+  `T`로 보고, `PhantomData`는 괜찮습니다)(`verus!` 안에 손으로 쓴
+  `unsafe impl Structural`이, `PartialEq`가 `false`를 돌려주는 필드를 가지거나, 손으로 쓴
+  `impl PartialEq for S<NotEq>` 옆의 `S<NotEq>`에 대한 것이면, exec `==`가 SMT 등식이 되어 `ensures false`가
+  검증됐습니다. upstream에서도). 이런
+  검증되지 않은 impl은 proof나 exec 함수, const, 또는 trait에서 trait bound가 있는 연관 타입(그 값의 사전을
+  넘겨줍니다)을 직접 정의할 때 거부합니다(trait의 기본 본문은 검증되었습니다). Verus가 검증하지 않은 의존 crate의
+  impl에도 적용됩니다.
+  `verus!` 안의 trait impl이 정의하는 proof·exec 함수는 모두 Verus가 검증하는 함수여야 합니다
+  (`#[verifier::external]`이면 안 되고, 메서드 이름의 `broadcast group`처럼 다른 것으로 바뀐 항목도 안 됩니다).
 * **ghost 코드가 정하는 exec 타입.** Verus는 crate를 검증할 때는 ghost 코드와 함께, 컴파일할 때는 ghost 코드
   없이 타입 검사합니다. exec 코드의 타입을 ghost 코드만 정하면(예: `proof` 블록이 `u64`로 쓰는 정수 리터럴)
   컴파일된 프로그램은 다른 타입(`i32`)을 얻고, 검증되지 않은 코드를 실행합니다(업스트림 이슈 #3172). 이제
@@ -102,6 +120,49 @@ tactic 관련 기능을 예제를 따라 한 단계씩 익히려면 [따라 하�
   오류를 냅니다. [Ghost erasure](./erasure.md#exec-types-must-not-depend-on-ghost-code)를 보세요.
 * **`-V fip-lint=fix`**는 crate의 일부만 검증하는 옵션(`--no-verify`, `--verify-module`, `--verify-function`,
   `--no-lifetime` 등)과 함께 쓸 수 없습니다. 재작성은 crate 전체가 여전히 검증될 때만 남기 때문입니다.
+* **Verus가 모델링할 수 없는 trait impl.** Verus의 모델에는 `Send`, `Sync`, `Unpin` bound와 higher-ranked
+  lifetime(`for<'a> ..`. `C: Tr<&u8>`나 `F: Fn(&u8)`처럼 lifetime을 생략한 것도 포함)이 없습니다. 이런 bound가 있거나
+  header의 타입에 이런 lifetime이 있는 trait impl은 모델에서 Rust보다 더 많은 타입에 적용됩니다. 그래서 rustc가 그것
+  하나로만 갈라 두는 impl 둘이 모델에서는 겹치고, `ensures false`가 검증됐습니다(upstream에서도). 그래서:
+  * Verus가 쓰는 자리(`verus!` 안, 또는 `assume_specification`이 만드는 impl)의 이런 impl은 오류입니다. Verus 밖에
+    두려면 `#[verifier::external]`을 붙이세요. 사용자 impl의 `F: Fn(&T) -> R`도 여기에 해당합니다(그래서 upstream
+    예제 `examples/iterators/map_and_filter.rs`는 실패가 기대값입니다).
+  * `verus!` 밖(또는 Verus가 검증하지 않는 crate)의 이런 impl은 모델이 쓰지 않지만, trait 충돌 검사는 여전히 봅니다.
+    그래서 모델에서 그것과 겹치는 impl은 그대로 보고됩니다. `F: Unpin`을 요구하는 std의 `&mut F`와 `Box<F>`의
+    `Future` impl도 여기에 해당합니다.
+  * 예외: std의 impl과 vstd 자체 impl은 `Fn`에 대한 higher-ranked bound를 가질 수 있습니다. 예를 들어 `Filter`의
+    `P: FnMut(&I::Item) -> bool`입니다. 이것과 겹칠 사용자 impl은 rustc가 보고합니다.
+  * broadcast lemma(`broadcast proof fn`)도 이런 bound를 가질 수 없습니다. 그 공리는 모델에서 bound를 채우는 모든
+    타입에 쓰이기 때문입니다.
+  * higher-ranked lifetime을 가진 `dyn` 타입(`dyn for<'a> Tr<&'a u8>`)은 지원하지 않습니다. 모델이
+    `dyn Tr<&'static u8>`과 구별하지 못하기 때문입니다.
+  * specialization은 지원하지 않습니다. crate의 trait impl은 `default`이거나 `default` 항목을 가질 수 없습니다
+    (`#![feature(specialization)]`).
+  * trait의 연관 타입에 붙은 `Send`, `Sync`, `Unpin`(또는 `for<'a>`가 있는) where 절(`type X: Val where Self: Send;`)은
+    지원하지 않습니다. 그런 where 절이 있는 가져온 impl은 모델이 쓰지 않습니다(`where Self: 'a` 같은 outlives 절은
+    괜찮습니다).
+  * coinductive trait(`#[rustc_coinductive]`)은 지원하지 않습니다. impl의 bound가 그 impl 자신을 가정할 수 있기
+    때문입니다.
+  * `verus!`가 `external_trait_extension`의 blanket impl에 붙이는 `#[verus::internal(external_trait_blanket)]`을
+    다른 impl에 쓰면 거부합니다(그 항목들은 검증되지 않았습니다).
+* rustc가 where 절로 충족시키는 trait bound를 거친 재귀를 종료 검사가 보지 못했습니다(`ensures false`가
+  검증됐습니다. upstream에서도).
+  * supertrait이 다른 impl의 bound를 거쳐 그 impl 자신으로 충족되는 trait impl(`trait Sub: Tr`,
+    `impl<C: Sub> Tr for C`, `impl Sub for W`)은 오류입니다(그렇게 닿는 trait에 항목이 없어도 마찬가지입니다.
+    `trait Shape: ShapeClone`과 `impl<T: Shape + Clone> ShapeClone for T`를 쓰는 "clone box" 관용구도 거부됩니다).
+  * trait 메서드 구현은 trait의 그 메서드 선언(과 그것이 함축하는 것)에도 impl에도 없는 trait where 절을 가질 수
+    없습니다(정규화한 뒤 비교합니다). 자기 `requires`를 가질 수 없는 것과 같습니다(Rust는 impl이 함축하는 where
+    절을 허용하는데, 그러면 메서드가 그 사전을 impl 자신으로 만듭니다).
+  * impl이나 trait의 함수에서 rustc가 그 함수 자신의 where 절(`proof fn lem() where Self: Tr`)로 충족시키고
+    impl이나 trait은 주지 않는 bound는, 그 where 절을 빼고 다시 고릅니다. impl이 골라지면 그것이 필요한 호출은
+    그 impl에 의존하고, 그 impl이 `verus!` 안에 있으면 `Self::lem()`은 그 impl의 `lem` 호출이 됩니다.
+  * coinductive인 외부 trait(`external_trait_specification`)도 로컬 trait처럼 거부합니다. auto trait과
+    sizedness trait은 예외입니다.
+
+  그 밖의 함수 bound에는 영향이 없습니다. Verus에 선언되지 않은 trait에 대한 bound를 가진 trait impl은 이미
+  오류였습니다.
+* **`no_unwind when true`**는 [참조 문서](./reference-unwind-sig.md)대로 `no_unwind`입니다. 그래서
+  `-V alloc-check-strict`가 받아들입니다.
 * **vstd.** 위의 모듈 말고도, std 명세에 `allocates` 상한이 붙었습니다. `vstd::std_specs::ptr`는
   `ptr::NonNull`을 명세합니다. 기준 커밋 시점에 병합되지 않았던 업스트림 pull request #3258에서 가져왔습니다.
 

@@ -734,6 +734,7 @@ test_verify_one_file! {
 }
 
 test_verify_one_file! {
+    // (a higher-ranked bound on a trait impl is rejected: VIR leaves out `for<'a>`)
     #[test] assoc_type_lifetime_for verus_code! {
         // https://github.com/verus-lang/verus/issues/1161
         pub trait Foo {
@@ -756,7 +757,7 @@ test_verify_one_file! {
         {
             type T<'a> = <M as Mapper<F::T<'a>>>::U;
         }
-    } => Ok(())
+    } => Err(err) => assert_vir_error_msg(err, "a trait impl that Verus uses cannot have a higher-ranked bound")
 }
 
 test_verify_one_file! {
@@ -777,6 +778,7 @@ test_verify_one_file! {
 }
 
 test_verify_one_file! {
+    // (a higher-ranked bound on a trait impl is rejected: VIR leaves out `for<'a>`)
     #[test] assoc_type_lifetime_for_syntax verus_code! {
         // https://github.com/verus-lang/verus/issues/1161
         pub trait T {
@@ -792,7 +794,7 @@ test_verify_one_file! {
         impl<A> T for S<A> where A: U, for<'a> A::Y<'a>: T {
             type X = S<A>;
         }
-    } => Ok(())
+    } => Err(err) => assert_vir_error_msg(err, "a trait impl that Verus uses cannot have a higher-ranked bound")
 }
 
 test_verify_one_file! {
@@ -816,6 +818,7 @@ test_verify_one_file! {
 }
 
 test_verify_one_file! {
+    // (a higher-ranked bound on a trait impl is rejected: VIR leaves out `for<'a>`)
     #[test] assoc_type_lifetime_trait_impl_worklist verus_code! {
         // https://github.com/verus-lang/verus/issues/1161
         trait Foo
@@ -856,7 +859,7 @@ test_verify_one_file! {
                 self.1.foo(s)
             }
         }
-    } => Ok(())
+    } => Err(err) => assert_vir_error_msg(err, "a trait impl that Verus uses cannot have a higher-ranked bound")
 }
 
 test_verify_one_file! {

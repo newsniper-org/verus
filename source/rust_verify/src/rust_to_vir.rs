@@ -668,6 +668,8 @@ pub(crate) fn crate_to_vir<'a, 'tcx>(
         external_types: Vec::new(),
         path_as_rust_names: Vec::new(),
         arch: vir::ast::Arch { word_bits: vir::ast::ArchWordBits::Either32Or64 },
+        conflict_only_trait_impls: Vec::new(),
+        conflict_only_assoc_type_impls: Vec::new(),
     };
     let mut infos: Vec<FunctionOrConstInfo> = Vec::new();
 
@@ -676,16 +678,17 @@ pub(crate) fn crate_to_vir<'a, 'tcx>(
     let mut external_info = ExternalInfo::new();
     // Sized is fundamental enough that we always want it even with no-vstd
     external_info.trait_id_set.insert(tcx.lang_items().sized_trait().expect("lang_item"));
-    // TODO: remove the following when we have full support for auto traits:
+    // (an external impl with a bound on `Unpin`, `Sync` or `Send` is imported only for the
+    // trait-conflict check, `rust_to_vir_base::is_unmodeled_auto_trait`)
     external_info.trait_id_set.insert(tcx.lang_items().unpin_trait().expect("lang_item"));
     external_info.trait_id_set.insert(tcx.lang_items().sync_trait().expect("lang_item"));
+    external_info
+        .trait_id_set
+        .insert(tcx.get_diagnostic_item(rustc_span::sym::Send).expect("send"));
     // every type is `Destruct` outside of const contexts (std's `[const] Destruct` bounds)
     if let Some(destruct) = tcx.lang_items().destruct_trait() {
         external_info.trait_id_set.insert(destruct);
     }
-    external_info
-        .trait_id_set
-        .insert(tcx.get_diagnostic_item(rustc_span::sym::Send).expect("send"));
 
     let fun_warn_configs = HashMap::new();
     let mut state = State { external_info, fun_warn_configs };
@@ -877,6 +880,13 @@ pub(crate) fn crate_to_vir<'a, 'tcx>(
         &mut vir,
         &mut state.external_info,
         &function_stubs,
+    )
+    .map_err(|e| (vec![e], None))?;
+    crate::rust_to_vir_impl::check_extension_impls_verified(
+        &ctxt,
+        imported,
+        &vir,
+        &state.external_info,
     )
     .map_err(|e| (vec![e], None))?;
 

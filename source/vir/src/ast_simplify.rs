@@ -2379,6 +2379,8 @@ pub fn simplify_krate(ctx: &mut GlobalCtx, krate: &Krate) -> Result<Krate, VirEr
         external_types,
         path_as_rust_names,
         arch,
+        conflict_only_trait_impls,
+        conflict_only_assoc_type_impls,
     } = &**krate;
     let mut state = State::new();
     let drop_may_deallocate = crate::def::fn_drop_may_deallocate();
@@ -2704,6 +2706,8 @@ pub fn simplify_krate(ctx: &mut GlobalCtx, krate: &Krate) -> Result<Krate, VirEr
         external_types,
         path_as_rust_names: path_as_rust_names.clone(),
         arch: arch.clone(),
+        conflict_only_trait_impls: conflict_only_trait_impls.clone(),
+        conflict_only_assoc_type_impls: conflict_only_assoc_type_impls.clone(),
     });
     let alloc_dyn_drops_on_mir = ctx.alloc_dyn_drops_on_mir;
     *ctx = crate::context::GlobalCtx::new(
@@ -2751,6 +2755,8 @@ pub fn merge_krates(
             external_types,
             path_as_rust_names,
             arch: _,
+            conflict_only_trait_impls,
+            conflict_only_assoc_type_impls,
         } = &*k;
         kratex.functions.extend(functions.clone());
         kratex.reveal_groups.extend(reveal_groups.clone());
@@ -2761,6 +2767,8 @@ pub fn merge_krates(
         kratex.external_fns.extend(external_fns.clone());
         kratex.external_types.extend(external_types.clone());
         kratex.path_as_rust_names.extend(path_as_rust_names.clone());
+        kratex.conflict_only_trait_impls.extend(conflict_only_trait_impls.clone());
+        kratex.conflict_only_assoc_type_impls.extend(conflict_only_assoc_type_impls.clone());
     }
     kratex.traits = merged_traits.traits.clone();
     kratex.trait_impls = merged_traits.trait_impls.clone();

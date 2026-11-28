@@ -314,9 +314,14 @@ pub(crate) fn gen_check_trait_impl_conflicts(
     // here made fewer impls overlap, not only more. The impls here have their own bounds, and for
     // the impls that this program lacks, rustc's check of the real impls covers their overlaps.
     //
-    // A bound on an auto trait (`Send`, `Sync`, `Unpin`) is not in VIR either
-    // (`TraitImplX::has_auto_trait_bounds`), and the same happens with `impl<C: Iterator + Send>`
-    // and an `impl !Send` for `I`, also on the upstream release; that is not checked.
+    // A trait impl with a bound on an auto trait (`Send`, `Sync`, `Unpin`), which is not in VIR
+    // either, is rejected too where Verus would use it (`rust_to_vir_base::is_unmodeled_auto_trait`).
+    // So is one with a higher-ranked lifetime (`for<'a>`), which VIR does not have either
+    // (`rust_to_vir_impl::higher_ranked_in_trait_impl`). Such an impl that is imported (outside
+    // `verus!`, or in another crate) is not in the model, but it is here
+    // (`KrateX::conflict_only_trait_impls`), with those bounds left out: the impls that overlap it
+    // in the model must be found here, since Verus has facts that rustc proved with it (in the
+    // body of a broadcast lemma whose bound on `Send` VIR leaves out, for example).
     let declared: HashSet<&Path> = vir_crate.traits.iter().map(|t| &t.x.name).collect();
     let declared_bounds = |bounds: &GenericBounds| -> GenericBounds {
         std::sync::Arc::new(
@@ -404,13 +409,72 @@ pub(crate) fn gen_check_trait_impl_conflicts(
         let prev = impl_path_to_assoc_typs.insert(i.x.impl_path.clone(), vec![]);
         assert!(prev.is_none());
     }
-    for a in &vir_crate.assoc_type_impls {
+    // (a conflict-only impl may come from several crates; its types must all be declared here,
+    // since the pruned crate may have left out the datatypes that nothing else uses)
+    let known_datatypes: HashSet<&Path> = vir_crate
+        .datatypes
+        .iter()
+        .filter_map(|d| if let Dt::Path(p) = &d.x.name { Some(p) } else { None })
+        .collect();
+    let types_known = |typs: &[vir::ast::Typ]| -> bool {
+        typs.iter().all(|t| {
+            vir::ast_visitor::typ_visitor_check::<(), _>(t, &mut |t| match &**t {
+                vir::ast::TypX::Datatype(Dt::Path(p), _, _) if !known_datatypes.contains(p) => {
+                    Err(())
+                }
+                vir::ast::TypX::Projection { trait_path, .. }
+                    if !used_traits.contains(trait_path) =>
+                {
+                    Err(())
+                }
+                vir::ast::TypX::Opaque { .. } => Err(()),
+                _ => Ok(()),
+            })
+            .is_ok()
+        })
+    };
+    let mut conflict_only: Vec<&vir::ast::TraitImpl> = Vec::new();
+    for i in &vir_crate.conflict_only_trait_impls {
+        if impl_path_to_assoc_typs.contains_key(&i.x.impl_path) || !types_known(&i.x.trait_typ_args)
+        {
+            continue;
+        }
+        let bound_typs: Vec<vir::ast::Typ> = declared_bounds(&i.x.typ_bounds)
+            .iter()
+            .flat_map(|b| match &**b {
+                GenericBoundX::Trait(_, ts) => ts.iter().cloned().collect::<Vec<_>>(),
+                GenericBoundX::TypEquality(_, ts, _, t) => {
+                    ts.iter().cloned().chain(std::iter::once(t.clone())).collect()
+                }
+                _ => vec![],
+            })
+            .collect();
+        if !types_known(&bound_typs) {
+            continue;
+        }
+        let assoc_typs: Vec<vir::ast::Typ> = vir_crate
+            .conflict_only_assoc_type_impls
+            .iter()
+            .filter(|a| a.x.impl_path == i.x.impl_path)
+            .map(|a| a.x.typ.clone())
+            .collect();
+        if !types_known(&assoc_typs) {
+            continue;
+        }
+        impl_path_to_assoc_typs.insert(i.x.impl_path.clone(), vec![]);
+        conflict_only.push(i);
+    }
+    for a in
+        vir_crate.assoc_type_impls.iter().chain(vir_crate.conflict_only_assoc_type_impls.iter())
+    {
         if let Some(entry) = impl_path_to_assoc_typs.get_mut(&a.x.impl_path) {
-            entry.push(a.clone());
+            if !entry.iter().any(|b| b.x.name == a.x.name) {
+                entry.push(a.clone());
+            }
         }
     }
 
-    for i in &vir_crate.trait_impls {
+    for i in vir_crate.trait_impls.iter().chain(conflict_only.into_iter()) {
         if !used_traits.contains(&i.x.trait_path) {
             continue;
         }

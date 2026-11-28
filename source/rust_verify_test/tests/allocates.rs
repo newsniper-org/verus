@@ -1754,7 +1754,7 @@ test_verify_one_file_with_options! {
     } => Err(err) => assert_fails(err, 1)
 }
 
-// `impl<T: Send>`: VIR drops auto-trait bounds, so the axiom cannot be guarded and is not emitted
+// `impl<T: Send>`: VIR drops auto-trait bounds, so such an impl is rejected
 test_verify_one_file_with_options! {
     #[test] alloc_check_auto_trait_bound_axiom_dropped ["vstd", "-V alloc-check"] => verus_code! {
         use vstd::prelude::*;
@@ -1765,7 +1765,7 @@ test_verify_one_file_with_options! {
         pub fn use_it<T: Tr>(t: &T) allocates 0 {
             t.m()
         }
-    } => Err(err) => assert_error_msgs(err, &["postcondition not satisfied"])
+    } => Err(err) => assert_vir_error_msg(err, "a trait impl that Verus uses cannot have a bound on `Send`, `Sync` or `Unpin`")
 }
 
 // Without -V alloc-check, no closure bound is assumed either (and a negative bound is clamped)
@@ -2203,9 +2203,9 @@ test_verify_one_file_with_options! {
     } => Ok(())
 }
 
-// VIR drops `Send` bounds, so an impl of `Copy` with an auto-trait bound does not show that a
-// type is `Copy` (here `W<NotSend>` is not `Copy`, and dropping it drops an `Alloc`). (A file of
-// its own: it needs crate-level features.)
+// VIR drops `Send` bounds, so an impl of `Copy` with an auto-trait bound would not show that a
+// type is `Copy` (here `W<NotSend>` is not `Copy`, and dropping it drops an `Alloc`); such an
+// impl is rejected. (A file of its own: it needs crate-level features.)
 #[test]
 fn alloc_check_copy_impl_with_auto_trait_bound_not_copy() {
     let tempdir = tempfile::TempDir::new().expect("temp dir");
@@ -2246,8 +2246,7 @@ pub fn drop_it(w: W<NotSend>) allocates 0 { }
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success(), "should be rejected:\n{}", stderr);
     assert!(
-        stderr.contains("cannot bound the allocations of dropping a value of type")
-            && stderr.contains("its fields are not visible"),
+        stderr.contains("cannot have a bound on `Send`, `Sync` or `Unpin`"),
         "unexpected error:\n{}",
         stderr
     );
@@ -3184,4 +3183,27 @@ test_verify_one_file_with_options! {
             b
         }
     } => Err(err) => assert_vir_error_msg(err, "the drop of a `dyn` value cannot be bounded yet")
+}
+
+test_verify_one_file_with_options! {
+    // `no_unwind when true` is `no_unwind`, also for the strict mode
+    #[test] alloc_check_strict_no_unwind_when_true_ok ["vstd", "-V alloc-check-strict"] => verus_code! {
+        fn f() -> u8
+            no_unwind when true
+            allocates 0
+        {
+            3
+        }
+    } => Ok(())
+}
+
+test_verify_one_file_with_options! {
+    #[test] alloc_check_strict_no_unwind_when_cond_rejected ["vstd", "-V alloc-check-strict"] => verus_code! {
+        fn f(x: u8) -> u8
+            no_unwind when x > 0
+            allocates 0
+        {
+            3
+        }
+    } => Err(err) => assert_vir_error_msg(err, "must be `no_unwind`")
 }

@@ -1540,11 +1540,7 @@ pub(crate) fn has_auto_trait_bounds<'tcx>(
     tcx: rustc_middle::ty::TyCtxt<'tcx>,
     def_id: DefId,
 ) -> bool {
-    let auto = |d: DefId| {
-        Some(d) == tcx.lang_items().unpin_trait()
-            || Some(d) == tcx.lang_items().sync_trait()
-            || Some(d) == tcx.get_diagnostic_item(rustc_span::sym::Send)
-    };
+    let auto = |d: DefId| crate::rust_to_vir_base::is_unmodeled_auto_trait(tcx, d);
     // only the bounds written on the item and its parents (an auto-trait supertrait implied by
     // another written bound is guarded through that bound)
     let mut cur = Some(def_id);
@@ -1579,6 +1575,30 @@ fn make_attributes<'tcx>(
             span,
             "`#[verifier::spinoff_prover]` is implied for assert by `nonlinear_arith`",
         );
+    }
+    // A broadcast lemma's axiom holds for every type that satisfies its bounds in VIR, without
+    // rustc checking the real bounds where it is used. VIR leaves out bounds on `Send`, `Sync`
+    // and `Unpin` and higher-ranked lifetimes, and rustc may have used them in the lemma's body
+    // (to resolve `S<A>: T` with an impl that has `A: Send`, for example), so the axiom would
+    // also hold for types that do not satisfy them. (vstd's own lemmas are reviewed instead.)
+    if vattrs.broadcast_forall
+        && !matches!(
+            ctxt.cmd_line_args.vstd,
+            crate::config::Vstd::IsVstd | crate::config::Vstd::IsCore
+        )
+    {
+        if has_auto_trait_bounds(ctxt.tcx, def_id) {
+            return err_span(
+                span,
+                "a broadcast lemma cannot have a bound on `Send`, `Sync` or `Unpin`: Verus does not model these traits, so the lemma would be used also for types that do not satisfy the bound",
+            );
+        }
+        if crate::rust_to_vir_impl::has_higher_ranked_clauses(ctxt.tcx, def_id) {
+            return err_span(
+                span,
+                "a broadcast lemma cannot have a higher-ranked bound (`for<'a> ..`, also the one of an elided lifetime, as in `F: Fn(&u8)`): Verus leaves out higher-ranked lifetimes, so the lemma would be used also for types that do not satisfy the bound",
+            );
+        }
     }
     // -V alloc-check: the allocator runtime's code (`fip_mir::allocator_runtime`)
     let allocator_runtime =

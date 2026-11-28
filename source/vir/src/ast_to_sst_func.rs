@@ -1068,9 +1068,12 @@ pub fn func_def_to_sst(
                 crate::ast::UnwindSpec::NoUnwind
             )
         {
-            return Err(crate::messages::error(
-                span,
-                "with -V alloc-check-strict, a function with an `allocates` bound must be `no_unwind`",
+            return Err(strict_no_unwind_help(
+                crate::messages::error(
+                    span,
+                    "with -V alloc-check-strict, a function with an `allocates` bound must be `no_unwind`",
+                ),
+                &specs_function.x.unwind_spec_or_default(),
             ));
         }
         let int_typ = Arc::new(TypX::Int(crate::ast::IntRange::Int));
@@ -1166,9 +1169,12 @@ pub fn func_def_to_sst(
                 crate::ast::UnwindSpec::NoUnwind
             )
         {
-            return Err(crate::messages::error(
-                span,
-                "with -V alloc-check-strict, a function with a `deallocates` bound must be `no_unwind`",
+            return Err(strict_no_unwind_help(
+                crate::messages::error(
+                    span,
+                    "with -V alloc-check-strict, a function with a `deallocates` bound must be `no_unwind`",
+                ),
+                &specs_function.x.unwind_spec_or_default(),
             ));
         }
         let int_typ = Arc::new(TypX::Int(crate::ast::IntRange::Int));
@@ -1677,4 +1683,18 @@ pub fn function_to_sst(
         hidden: function.x.hidden.clone(),
     };
     Ok(function.new_x(functionx))
+}
+
+/// `-V alloc-check-strict` takes only `no_unwind` (no panic path at all), not `no_unwind when c`,
+/// which would leave the calls where `c` fails without that guarantee
+fn strict_no_unwind_help(
+    err: crate::messages::Message,
+    unwind: &crate::ast::UnwindSpec,
+) -> crate::messages::Message {
+    match unwind {
+        crate::ast::UnwindSpec::NoUnwindWhen(_) => err.help(
+            "strict mode does not take `no_unwind when c`: write `requires c` and `no_unwind` instead (callers then prove `c`, as they do for a `no_unwind` caller now)",
+        ),
+        _ => err,
+    }
 }

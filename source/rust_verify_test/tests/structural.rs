@@ -67,7 +67,7 @@ test_verify_one_file! {
         struct Thing {
             o: Other,
         }
-    } => Err(err) => assert_rust_error_msg(err, "the trait bound `Other: verus_builtin::Structural` is not satisfied")
+    } => Err(err) => assert_vir_error_msg(err, "`Structural` requires each field to be `Structural` (this one has type `Other`)")
 }
 
 test_verify_one_file! {
@@ -191,5 +191,32 @@ test_verify_one_file_with_options! {
             }
         }
 
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // a field type that is a projection, which normalizes to a `Structural` type
+    #[test] structural_projection_field_ok verus_code! {
+        use vstd::prelude::*;
+        pub trait Config { type Id; }
+        pub struct Prod;
+        impl Config for Prod { type Id = u64; }
+        #[derive(PartialEq, Eq, Structural)]
+        pub struct S { pub id: <Prod as Config>::Id }
+        fn eq() -> (r: bool) ensures r { S { id: 3 } == S { id: 3 } }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // `Box<T>` is compared by its `T`, and `PhantomData`s are all equal
+    #[test] structural_box_and_phantom_fields_ok verus_code! {
+        use vstd::prelude::*;
+        #[derive(PartialEq, Eq)]
+        pub enum List { Nil, Cons(u64, Box<List>) }
+        unsafe impl Structural for List {}
+        #[derive(PartialEq, Eq)]
+        pub struct Id<T> { pub i: u64, pub _m: core::marker::PhantomData<T> }
+        unsafe impl<T> Structural for Id<T> {}
+        fn eq() -> (r: bool) ensures r { List::Nil == List::Nil }
     } => Ok(())
 }

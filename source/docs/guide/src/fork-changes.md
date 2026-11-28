@@ -102,7 +102,28 @@ The new checks run only when their option is given (`-V alloc-check`, `-V alloc-
   inside a `#[verifier::trusted_call]` block, and cannot be used as a value. vstd marks
   `Allocator::{deallocate, grow, grow_zeroed, shrink}` (and their implementations) and
   `UnsafeCell::{as_ref_unchecked, as_mut_unchecked, replace}` this way.
-* **`--no-cheating`** rejects `#[verifier::trusted_call]` in the crate being verified.
+* **`--no-cheating`** rejects `#[verifier::trusted_call]` in the crate being verified. It also
+  rejects an impl that Verus does not verify (outside `verus!`, marked `#[verifier::external]`,
+  or in a crate that Verus does not verify) of a trait that Verus verifies and that has proof or
+  exec functions: calls through the trait use the trait's specifications for such an impl without
+  checking them (with `fn lem() ensures false;`, `ensures false` verified, on upstream too). For
+  the same reason it rejects an `impl TSpecImpl for S` of an `external_trait_extension` (vstd's
+  `PartialEqSpecImpl`, `IteratorSpecImpl`, ...) when Verus does not verify `S`'s impl of the
+  trait (outside `verus!`, or derived, as `#[derive(PartialEq)]` is; one with `obeys_eq_spec`
+  `true` and `eq_spec` `spec_eq(self, other)` for a type that is `Structural`, as
+  `#[derive(StructuralEq)]` makes, is fine), and an impl of `Structural` outside `verus!` (put it
+  inside `verus!`, which checks it).
+* An impl of `Structural` requires each field to be `Structural`, at the impl's own type
+  (`Box<T>`, `Rc<T>` and `Arc<T>` by their `T`; `PhantomData` is fine) (a
+  hand-written `unsafe impl Structural` inside `verus!` with a field whose `PartialEq` returns
+  `false`, or for `S<NotEq>` next to a hand-written `impl PartialEq for S<NotEq>`, made exec `==`
+  SMT equality, and `ensures false` verified, on upstream too). Such an
+  unverified impl is rejected when it defines a proof or exec function or a const itself (the
+  trait's default bodies were verified), a const, or an associated type that has a trait bound in
+  the trait (it passes on its value's dictionary). This applies to the impls of a dependency
+  crate that Verus did not verify too. Each proof or exec function that a trait impl inside
+  `verus!` defines must be a function that Verus verifies (not `#[verifier::external]`, and not an
+  item turned into something else, such as a `broadcast group` named like the method).
 * **Exec types decided by ghost code.** Verus type-checks the crate once with its ghost code, to
   verify it, and once without, to compile it. When only ghost code fixes the type of exec code (an
   integer literal that a `proof` block uses as a `u64`, for example), the compiled program gets
@@ -113,6 +134,57 @@ The new checks run only when their option is given (`-V alloc-check`, `-V alloc-
 * **`-V fip-lint=fix`** cannot be combined with options that verify only part of the crate
   (`--no-verify`, `--verify-module`, `--verify-function`, `--no-lifetime`, ...), since a rewrite is
   kept only if the whole crate still verifies.
+* **Trait impls that Verus cannot model.** Verus's model leaves out bounds on `Send`, `Sync` and
+  `Unpin`, and higher-ranked lifetimes (`for<'a> ..`, including the one of an elided lifetime, as
+  in `C: Tr<&u8>` or `F: Fn(&u8)`). A trait impl with such a bound, or with such a lifetime in
+  the types of its header, would apply to more types in the model than in Rust, and two impls
+  that rustc keeps apart only by it would overlap in the model; `ensures false` verified (on
+  upstream too). So:
+  * such an impl is an error where Verus would use it (inside `verus!`, or made by an
+    `assume_specification`); mark it `#[verifier::external]` to keep it out of Verus. This
+    includes a user's impl with `F: Fn(&T) -> R` (the upstream example
+    `examples/iterators/map_and_filter.rs` is therefore expected to fail);
+  * such an impl outside `verus!` (or in a crate that Verus does not verify) is not used by the
+    model, but the trait-conflict check still sees it, so an impl that overlaps it in the model is
+    still reported. This includes std's `Future` impls for `&mut F` and `Box<F>`
+    (`F: Unpin`);
+  * exception: std's impls and vstd's own may have a higher-ranked `Fn` bound, such as `Filter`'s
+    `P: FnMut(&I::Item) -> bool`; rustc reports a user's impl that would overlap one of them;
+  * a broadcast lemma (`broadcast proof fn`) cannot have such a bound either: its axiom is used
+    for every type that satisfies its bounds in the model;
+  * a `dyn` type with a higher-ranked lifetime (`dyn for<'a> Tr<&'a u8>`) is not supported: the
+    model could not tell it from `dyn Tr<&'static u8>`;
+  * specialization is not supported: a trait impl of the crate cannot be `default` or have
+    `default` items (`#![feature(specialization)]`);
+  * a where-clause on `Send`, `Sync` or `Unpin` (or with `for<'a>`) on an associated type of a
+    trait (`type X: Val where Self: Send;`) is not supported, and an imported impl with one is not
+    used by the model (outlives clauses such as `where Self: 'a` are fine);
+  * coinductive traits (`#[rustc_coinductive]`) are not supported: an impl's bounds could assume
+    the impl itself;
+  * `#[verus::internal(external_trait_blanket)]`, which `verus!` puts on the blanket impl of an
+    `external_trait_extension`, is rejected on any other impl (its items were not verified).
+* Recursion through trait bounds that rustc satisfies from a where-clause was not seen by the
+  termination check (`ensures false` verified, on upstream too):
+  * a trait impl whose supertraits are satisfied through the impl itself, by way of another
+    impl's bounds (`trait Sub: Tr`, `impl<C: Sub> Tr for C`, `impl Sub for W`), is an error (also
+    when the trait reached that way has no items; this rejects the "clone box" idiom
+    `trait Shape: ShapeClone` with `impl<T: Shape + Clone> ShapeClone for T` too);
+  * a trait method implementation cannot have a trait where-clause that neither the trait's
+    declaration of the method (with what it implies) nor the impl has, compared after
+    normalization (Rust allows one that the impl entails, and the method then builds that
+    dictionary from the impl itself), as it cannot have `requires` of its own;
+  * in a function of an impl or a trait, a bound that rustc satisfies from the function's own
+    where-clause (`proof fn lem() where Self: Tr`), and that the impl or trait does not give, is
+    selected again without that where-clause; when that selects an impl, a call that needs it
+    depends on it, and `Self::lem()` is a call to the impl's `lem` when the impl is inside
+    `verus!`;
+  * an external trait (`external_trait_specification`) that is coinductive is rejected, as a
+    local one is, except the auto traits and the sizedness traits.
+
+  The other bounds of functions are not affected. A trait impl with a bound on a trait that is
+  not declared to Verus was already an error.
+* **`no_unwind when true`** is `no_unwind`, as the [reference](./reference-unwind-sig.md) says,
+  so `-V alloc-check-strict` accepts it.
 * **vstd.** Besides the modules above, the std specifications carry `allocates` bounds, and
   `vstd::std_specs::ptr` specifies `ptr::NonNull` (taken from upstream pull request #3258, which
   was not merged at the base commit).

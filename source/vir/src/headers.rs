@@ -1,6 +1,7 @@
 use crate::ast::{
-    Expr, ExprX, Exprs, Fun, HeaderExprX, LoopInvariant, LoopInvariantKind, LoopInvariants,
-    MaskSpec, PlaceX, Stmt, StmtX, Typ, UnwindSpec, UnwrapParameter, VarIdent, VirErr, Visibility,
+    Constant, Expr, ExprX, Exprs, Fun, HeaderExprX, LoopInvariant, LoopInvariantKind,
+    LoopInvariants, MaskSpec, PlaceX, Stmt, StmtX, Typ, UnwindSpec, UnwrapParameter, VarIdent,
+    VirErr, Visibility,
 };
 use crate::ast_util::air_unique_var;
 use crate::messages::error;
@@ -264,9 +265,12 @@ pub fn read_header_block(block: &mut Vec<Stmt>, allows: &HeaderAllows) -> Result
                         }
                         unwind_spec = match &**header {
                             HeaderExprX::NoUnwind => Some(UnwindSpec::NoUnwind),
-                            HeaderExprX::NoUnwindWhen(expr) => {
-                                Some(UnwindSpec::NoUnwindWhen(expr.clone()))
-                            }
+                            // `no_unwind when true` is `no_unwind` (reference-unwind-sig.md),
+                            // also for `-V alloc-check-strict`, which requires `no_unwind`
+                            HeaderExprX::NoUnwindWhen(expr) => match &expr.x {
+                                ExprX::Const(Constant::Bool(true)) => Some(UnwindSpec::NoUnwind),
+                                _ => Some(UnwindSpec::NoUnwindWhen(expr.clone())),
+                            },
                             _ => unreachable!(),
                         };
                     }

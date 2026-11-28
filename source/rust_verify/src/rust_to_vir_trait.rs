@@ -185,6 +185,15 @@ pub(crate) fn translate_trait<'tcx>(
     no_erasure_needed: &mut Vec<DefId>,
 ) -> Result<(), VirErr> {
     let tcx = ctxt.tcx;
+    // A coinductive trait (`#[rustc_coinductive]`) lets an impl's bounds assume the impl itself
+    // (`impl<C> Tr for W<C> where W<C>: Tr`), so a spec function could be defined by itself plus
+    // one, and `ensures false` verified
+    if tcx.trait_is_coinductive(trait_def_id) {
+        return err_span(
+            trait_span,
+            "Verus does not support coinductive traits (`#[rustc_coinductive]`)",
+        );
+    }
     let orig_trait_path = ctxt.def_id_to_vir_path(trait_def_id);
     let mut trait_path = orig_trait_path.clone();
     let (generics_params, mut typ_bounds) = {
@@ -206,6 +215,20 @@ pub(crate) fn translate_trait<'tcx>(
     let mut methods: Vec<FunctionOrConstInfo> = Vec::new();
     let mut method_names: Vec<Fun> = Vec::new();
     let ex_trait_ref_for = external_trait_specification_of(tcx, trait_items, trait_vattrs)?;
+    // (auto traits and the sizedness traits are coinductive too; they have no items and only
+    // auto or sizedness supertraits, so nothing can be defined in terms of itself)
+    if let Some(ex) = &ex_trait_ref_for {
+        let li = tcx.lang_items();
+        let exempt = tcx.trait_is_auto(ex.def_id)
+            || [li.sized_trait(), li.meta_sized_trait(), li.pointee_sized_trait()]
+                .contains(&Some(ex.def_id));
+        if tcx.trait_is_coinductive(ex.def_id) && !exempt {
+            return err_span(
+                trait_span,
+                "Verus does not support coinductive traits (`#[rustc_coinductive]`)",
+            );
+        }
+    }
     let external_trait_extension = &trait_vattrs.external_trait_extension;
     let typing_env = TypingEnv::fully_monomorphized();
     let trait_extension = if let Some((spec, _)) = external_trait_extension {
@@ -498,6 +521,17 @@ pub(crate) fn translate_trait<'tcx>(
             TraitItemKind::Type(_generic_bounds, None) => {
                 unsupported_err_unless!(item_generics_params.len() == 0, *span, "trait generics");
                 unsupported_err_unless!(item_typ_bounds.len() == 0, *span, "trait generics");
+                // (`item_typ_bounds` lacks the bounds that VIR leaves out: with
+                // `type X: Val where Self: Send;`, `X: Val` became unconditional, and `ensures
+                // false` verified. Outlives clauses such as `where Self: 'a` do not matter.)
+                unsupported_err_unless!(
+                    !crate::rust_to_vir_impl::has_unmodeled_clause(
+                        tcx,
+                        trait_item.owner_id.def_id.to_def_id()
+                    ),
+                    *span,
+                    "where-clauses on `Send`, `Sync` or `Unpin` (or with `for<'a>`) on associated types"
+                );
                 assoc_typs.push(Arc::new(ident.to_string()));
 
                 let bounds = tcx.item_bounds(trait_item.owner_id.def_id.to_def_id()).skip_binder();
@@ -513,6 +547,12 @@ pub(crate) fn translate_trait<'tcx>(
 
                 if let Some(ex_trait_ref_for) = ex_trait_ref_for {
                     let ex_item_id_for = ex_item_id_for.expect("ex_item_id_for");
+                    // (the external trait's item, which the proxy's item need not repeat)
+                    unsupported_err_unless!(
+                        !crate::rust_to_vir_impl::has_unmodeled_clause(tcx, ex_item_id_for),
+                        *span,
+                        "where-clauses on `Send`, `Sync` or `Unpin` (or with `for<'a>`) on associated types"
+                    );
                     let external_predicates = tcx.item_bounds(ex_item_id_for);
                     let proxy_predicates = tcx.item_bounds(owner_id.to_def_id());
                     let external_instantiated =

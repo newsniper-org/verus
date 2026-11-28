@@ -6,7 +6,7 @@ use crate::ast::{
     ArrayKind, AssocTypeImpl, AssocTypeImplX, AutospecUsage, BinaryOp, BoundsCheck, CallTarget,
     CrateId, Datatype, Dt, Expr, ExprX, Fun, FunWithVis, Function, FunctionKind, Ident, Krate,
     KrateX, Mode, Module, ModuleX, OpaqueType, Path, Pattern, PatternX, Place, PlaceX, RevealGroup,
-    Stmt, Trait, TraitId, TraitX, Typ, TypX, UnaryOp, UnaryOpr,
+    Stmt, Trait, TraitId, TraitImpl, TraitX, Typ, TypX, UnaryOp, UnaryOpr,
 };
 use crate::ast_util::{
     array_kind_of_typ, is_body_visible_to, is_visible_to, is_visible_to_or_true,
@@ -90,6 +90,10 @@ struct Ctxt {
     // -V alloc-check: the `Drop::drop` functions with an `allocates` bound of each datatype (the
     // drop rule needs them, but nothing calls them)
     drop_fns: HashMap<Dt, Vec<Fun>>,
+    // The impls that only the trait-conflict check sees (`KrateX::conflict_only_trait_impls`), by
+    // trait, with the types of their associated types: once the trait is reached, what they
+    // mention is kept, so that the check gets them with all their bounds
+    conflict_only_by_trait: HashMap<TraitName, Vec<(TraitImpl, Vec<Typ>)>>,
 }
 
 #[derive(Default)]
@@ -726,6 +730,17 @@ fn traverse_reachable(ctxt: &Ctxt, state: &mut State) {
                 traverse_generic_bounds(ctxt, state, &tr.x.typ_bounds, true);
                 traverse_generic_bounds(ctxt, state, &tr.x.assoc_typs_bounds, true);
             }
+            if let Some(impls) = ctxt.conflict_only_by_trait.get(&b) {
+                for (ti, assoc_typs) in impls {
+                    traverse_generic_bounds(ctxt, state, &ti.x.typ_bounds, false);
+                    for t in ti.x.trait_typ_args.iter().chain(assoc_typs.iter()) {
+                        let _ = crate::ast_visitor::typ_visitor_check::<(), _>(t, &mut |t| {
+                            traverse_typ(ctxt, state, t);
+                            Ok(())
+                        });
+                    }
+                }
+            }
             continue;
         }
         if let Some(i) = state.worklist_trait_impls.pop() {
@@ -1033,7 +1048,17 @@ pub fn prune_krate_for_module_or_krate(
             external_types: _no_pruning_of_external_types,
             path_as_rust_names: _no_pruning_of_past_as_rust_names,
             arch: _no_pruning_of_arch,
+            conflict_only_trait_impls,
+            conflict_only_assoc_type_impls: _,
         } = &**current_crate;
+        // (the traits of this crate's conflict-only impls, so that the check sees them)
+        for i in conflict_only_trait_impls {
+            reach(
+                &mut state.reached_bound_traits,
+                &mut state.worklist_bound_traits,
+                &i.x.trait_path,
+            );
+        }
         for f in functions {
             reach(&mut state.reached_functions, &mut state.worklist_functions, &f.x.name);
         }
@@ -1361,7 +1386,21 @@ pub fn prune_krate_for_module_or_krate(
             }
         }
     }
+    let mut conflict_only_by_trait: HashMap<TraitName, Vec<(TraitImpl, Vec<Typ>)>> = HashMap::new();
+    for i in krate.conflict_only_trait_impls.iter() {
+        let assoc_typs: Vec<Typ> = krate
+            .conflict_only_assoc_type_impls
+            .iter()
+            .filter(|a| a.x.impl_path == i.x.impl_path)
+            .map(|a| a.x.typ.clone())
+            .collect();
+        conflict_only_by_trait
+            .entry(i.x.trait_path.clone())
+            .or_default()
+            .push((i.clone(), assoc_typs));
+    }
     let ctxt = Ctxt {
+        conflict_only_by_trait,
         drop_fns,
         module: module.clone(),
         function_map,
@@ -1466,6 +1505,9 @@ pub fn prune_krate_for_module_or_krate(
         external_types: krate.external_types.clone(),
         path_as_rust_names: krate.path_as_rust_names.clone(),
         arch: krate.arch.clone(),
+        // (not pruned: the trait-conflict check skips those whose types are pruned)
+        conflict_only_trait_impls: krate.conflict_only_trait_impls.clone(),
+        conflict_only_assoc_type_impls: krate.conflict_only_assoc_type_impls.clone(),
     };
     let mut spec_fn_types: Vec<usize> = state.spec_fn_types.into_iter().collect();
     spec_fn_types.sort();

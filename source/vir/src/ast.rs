@@ -2155,9 +2155,9 @@ pub struct TraitImplX {
     pub auto_imported: bool,
     // Is a blanket implementation declared by external_trait_extension:
     pub external_trait_blanket: bool,
-    /// -V alloc-check: the impl has bounds on auto traits (`Send`, `Sync`, `Unpin`), which are not
-    /// in `typ_bounds`, so `typ_bounds` overstates where the impl applies (an impl may not have
-    /// other bounds that Verus leaves out, `traits::check_trait_impl_bounds`)
+    /// The impl has bounds on auto traits (`Send`, `Sync`, `Unpin`), which are not in
+    /// `typ_bounds`, so `typ_bounds` overstates where the impl applies. Such an impl is rejected
+    /// (`traits::check_trait_impl_bounds`), or not imported when it is outside `verus!`.
     pub has_auto_trait_bounds: bool,
 }
 
@@ -2210,4 +2210,12 @@ pub struct KrateX {
     pub arch: Arch,
     /// All opaque type constructors
     pub opaque_types: OpaqueTypes,
+    /// Trait impls (outside `verus!`, or of other crates) that the model does not use, because
+    /// Verus leaves out some of their bounds (on `Send`, `Sync`, `Unpin`, or higher-ranked
+    /// lifetimes), so they would apply to more types in the model than in Rust. Only the
+    /// trait-conflict check sees them (with those bounds left out), so that it still finds the
+    /// impls that overlap them in the model.
+    pub conflict_only_trait_impls: Vec<TraitImpl>,
+    /// The associated types of `conflict_only_trait_impls`
+    pub conflict_only_assoc_type_impls: Vec<AssocTypeImpl>,
 }

@@ -1,7 +1,7 @@
 use crate::rustc_trait_selection::infer::TyCtxtInferExt;
 use rustc_hir::def_id::DefId;
 use rustc_middle::traits::ImplSource;
-use rustc_middle::ty::{GenericArgsRef, TraitRef, TyCtxt, TypingEnv};
+use rustc_middle::ty::{GenericArgsRef, TraitRef, TyCtxt, TypeVisitableExt, TypingEnv};
 use rustc_span::Span;
 use rustc_trait_selection::traits::BuiltinImplSource;
 use vir::ast::VirErr;
@@ -22,6 +22,42 @@ pub(crate) enum ResolutionResult<'tcx> {
         resolved_item: ResolvedItem<'tcx>,
     },
     Builtin(BuiltinImplSource),
+}
+
+/// `resolve_trait_item` in the environment of `env_src`; when that leaves the item unresolved
+/// because a where-clause of `env_src` satisfies the bound, resolve it without that where-clause
+/// (see `rust_to_vir_base::env_without_bound`)
+pub(crate) fn resolve_trait_item_in<'tcx>(
+    span: Span,
+    ctxt: &crate::context::Context<'tcx>,
+    env_src: DefId,
+    trait_item_id: DefId,
+    args: GenericArgsRef<'tcx>,
+) -> Result<ResolutionResult<'tcx>, VirErr> {
+    let tcx = ctxt.tcx;
+    let typing_env = TypingEnv::non_body_analysis(tcx, env_src);
+    let res = resolve_trait_item(span, tcx, typing_env, trait_item_id, args)?;
+    // (not with aliases, which `resolve_trait_item` normalizes, which could need the where-clause)
+    if res == ResolutionResult::Unresolved && !args.has_aliases() {
+        let Some(trait_def_id) = tcx.trait_of_assoc(trait_item_id) else { return Ok(res) };
+        let trait_ref = TraitRef::new(
+            tcx,
+            trait_def_id,
+            tcx.mk_args(&args[..tcx.generics_of(trait_def_id).count()]),
+        );
+        if let Some(env) = crate::rust_to_vir_base::env_without_bound(tcx, env_src, trait_ref) {
+            // (only into an impl whose functions are in VIR; otherwise the call stays dynamic,
+            // and `get_impl_paths` still gives it the edge to the impl)
+            if let Ok(ImplSource::UserDefined(u)) =
+                tcx.codegen_select_candidate(env.as_query_input(trait_ref))
+            {
+                if crate::rust_to_vir_base::is_verus_impl(ctxt, u.impl_def_id) {
+                    return resolve_trait_item(span, tcx, env, trait_item_id, args);
+                }
+            }
+        }
+    }
+    Ok(res)
 }
 
 pub(crate) fn resolve_trait_item<'tcx>(

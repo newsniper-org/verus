@@ -1,7 +1,7 @@
 use crate::attributes::{GhostBlockAttr, get_ghost_block_opt};
 use crate::context::{AtomicallyCtxt, BodyCtxt, HeaderSetting};
 use crate::erase::{LoopSpecKind, MiscCall, ResolvedCall};
-use crate::resolve_traits::{ResolutionResult, ResolvedItem, resolve_trait_item};
+use crate::resolve_traits::{ResolutionResult, ResolvedItem, resolve_trait_item_in};
 use crate::reveal_hide::RevealHideResult;
 use crate::rust_to_vir_base::{
     bitwidth_and_signedness_of_integer_type, is_smt_arith, is_type_std_rc_or_arc_or_ref,
@@ -233,8 +233,7 @@ fn fn_call_or_assoc_const_to_vir<'tcx>(
     let target_kind = if tcx.trait_of_assoc(f).is_none() {
         vir::ast::CallTargetKind::Static
     } else {
-        let typing_env = TypingEnv::non_body_analysis(tcx, bctx.fun_id);
-        let res = resolve_trait_item(expr.span, tcx, typing_env, f, node_substs)?;
+        let res = resolve_trait_item_in(expr.span, &bctx.ctxt, bctx.fun_id, f, node_substs)?;
         match res {
             ResolutionResult::Resolved {
                 impl_def_id: _,
@@ -444,9 +443,8 @@ fn into_forward<'tcx>(
     };
     // `Into<U> for T` has the arguments (T, U); `From<T> for U` has (U, T)
     let from_substs = tcx.mk_args(&[node_substs[1], node_substs[0]]);
-    let typing_env = TypingEnv::non_body_analysis(tcx, bctx.fun_id);
     let ResolutionResult::Resolved { resolved_item: ResolvedItem::FromImpl(did, res_args), .. } =
-        resolve_trait_item(span, tcx, typing_env, from_fn, from_substs)?
+        resolve_trait_item_in(span, &bctx.ctxt, bctx.fun_id, from_fn, from_substs)?
     else {
         return Ok(None);
     };
@@ -544,11 +542,9 @@ pub(crate) fn call_overloaded_method<'tcx>(
     trait_args: &'tcx rustc_middle::ty::GenericArgs<'tcx>,
 ) -> Result<vir::ast::Expr, VirErr> {
     let tcx = bctx.ctxt.tcx;
-    let typing_env = TypingEnv::non_body_analysis(tcx, bctx.fun_id);
-
     let trait_fun = Arc::new(FunX { path: bctx.ctxt.def_id_to_vir_path(trait_fun_id) });
 
-    let res = resolve_trait_item(span, tcx, typing_env, trait_fun_id, trait_args)?;
+    let res = resolve_trait_item_in(span, &bctx.ctxt, bctx.fun_id, trait_fun_id, trait_args)?;
     let target_kind = match res {
         ResolutionResult::Resolved { resolved_item: ResolvedItem::FromImpl(did, args), .. } => {
             let typs = mk_typ_args(bctx, args, did, span)?;

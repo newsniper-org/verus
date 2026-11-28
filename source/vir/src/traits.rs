@@ -357,9 +357,15 @@ fn unknown_assoc_typ_in_bound(
 /// checked by rustc where the function is instantiated), so an overlap of impls in the model is an
 /// overlap of the real impls.
 ///
-/// Bounds on auto traits (`Send`, `Sync`, `Unpin`) are not in VIR either
-/// (`TraitImplX::has_auto_trait_bounds`), and the same happens with an `impl !Send`; that is not
-/// rejected here. Impls of traits that are not declared to Verus are not modeled and not checked.
+/// Bounds on auto traits (`Send`, `Sync`, `Unpin`) are not in VIR either, so a trait impl with
+/// one (`TraitImplX::has_auto_trait_bounds`) is rejected too: with
+/// `impl<C: Iterator + Send> T for S<C>`, `impl T for S<I>` and an `I` that is not `Send` (an
+/// `impl !Send for I`, or a field `&'static dyn L` of a local trait `L`), `ensures false`
+/// verified. Such impls outside `verus!` are not imported
+/// (`rust_verify::rust_to_vir_base::is_unmodeled_auto_trait`). Impls with higher-ranked
+/// lifetimes (`for<'a>`), which VIR does not have either, are rejected or not imported when they
+/// are translated (`rust_verify::rust_to_vir_impl::higher_ranked_in_trait_impl`). Impls of traits
+/// that are not declared to Verus are not modeled and not checked.
 pub fn check_trait_impl_bounds(krate: &Krate) -> Result<(), VirErr> {
     let declared = declared_assoc_typs(krate);
     let undeclared_trait = |span: &Span, path: &Path| {
@@ -375,6 +381,13 @@ pub fn check_trait_impl_bounds(krate: &Krate) -> Result<(), VirErr> {
     for i in krate.trait_impls.iter() {
         if !declared.contains_key(&i.x.trait_path) {
             continue;
+        }
+        if i.x.has_auto_trait_bounds {
+            return Err(error(
+                &i.span,
+                "a trait impl that Verus uses cannot have a bound on `Send`, `Sync` or `Unpin`: Verus does not model these traits, so it would use the impl also for types that do not satisfy the bound",
+            )
+            .help("remove the bound, or mark the impl `#[verifier::external]` so that Verus does not use it"));
         }
         for b in i.x.typ_bounds.iter() {
             if let GenericBoundX::Trait(TraitId::Path(path), _) = &**b {

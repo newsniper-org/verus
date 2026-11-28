@@ -614,6 +614,13 @@ impl<'tcx> Query<'tcx> {
         let (check, diags) = vir::well_formed::check_crate_final(&krate, &pre_crate.warning_ctx);
         self.emit_diags(diags);
         let () = check.map_err(|e| self.emit_error(e))?;
+        // (needs the functions, which the initial check does not have)
+        crate::rust_to_vir_impl::check_trait_impls_complete(
+            &pre_crate.ctxt,
+            &krate,
+            &other_vir_crates,
+        )
+        .map_err(|e| self.emit_error(e))?;
 
         vir::well_formed::finish_dyn_compatability_checks(&krate, all_dyn_compatability_checks)
             .map_err(|e| self.emit_errors(e))?;

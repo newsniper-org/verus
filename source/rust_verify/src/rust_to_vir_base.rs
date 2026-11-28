@@ -300,6 +300,106 @@ fn instantiate_pred_clauses<'tcx>(
     clauses
 }
 
+/// In a function of an impl or a trait, rustc satisfies a bound from the function's where-clauses
+/// (`ImplSource::Param`) when it can, even when an impl satisfies it too. That dictionary comes
+/// from whoever calls the function through the trait, so the call graph had no edge for it, and
+/// recursion through it was not seen: in `impl<C> Tr for W<C>`, a
+/// `proof fn lem() where Self: Tr` that calls `call::<W<C>>()` (which calls `A::lem()`), or
+/// `Self::lem()`, verified `ensures false`. So the bound is selected again in the function's
+/// environment without the where-clauses that state it; when that selects an impl, the impl is the
+/// dictionary (by coherence), and it is used here and in `resolve_traits::resolve_trait_item_in`
+/// (which makes `Self::lem()` a static call). Only for functions of impls and traits: the
+/// where-clauses of other functions are satisfied by their callers, which have the edges.
+pub(crate) fn env_without_bound<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    param_env_src: DefId,
+    trait_ref: rustc_middle::ty::TraitRef<'tcx>,
+) -> Option<TypingEnv<'tcx>> {
+    if !matches!(
+        tcx.def_kind(param_env_src),
+        rustc_hir::def::DefKind::AssocFn | rustc_hir::def::DefKind::AssocConst { .. }
+    ) {
+        return None;
+    }
+    let parent = tcx.parent(param_env_src);
+    if !matches!(
+        tcx.def_kind(parent),
+        rustc_hir::def::DefKind::Impl { .. } | rustc_hir::def::DefKind::Trait
+    ) {
+        return None;
+    }
+    let target = tcx.erase_and_anonymize_regions(trait_ref);
+    let is_target = |c: Clause<'tcx>| match c.kind().skip_binder() {
+        ClauseKind::Trait(tp) => tcx.erase_and_anonymize_regions(tp.trait_ref) == target,
+        _ => false,
+    };
+    // Only a bound that the function's own where-clauses give (or imply), and that the impl or
+    // trait around it does not: the impl's where-clauses are supplied wherever the impl is
+    // selected (with edges), and a trait's `Self: Trait` is the impl that a default method is
+    // inherited by (`trait_inherit_default_name`)
+    let own: Vec<Clause<'tcx>> =
+        tcx.clauses_of(param_env_src).clauses.iter().map(|(c, _)| *c).collect();
+    if !rustc_infer::traits::util::elaborate(tcx, own).any(|c| is_target(c)) {
+        return None;
+    }
+    if tcx.param_env(parent).caller_bounds().any(|c| is_target(c)) {
+        return None;
+    }
+    let kept: Vec<Clause<'tcx>> =
+        tcx.param_env(param_env_src).caller_bounds().filter(|c| !is_target(*c)).collect();
+    let param_env = rustc_middle::ty::ParamEnv::new(tcx, kept);
+    let env = TypingEnv::new(param_env, rustc_middle::ty::TypingMode::non_body_analysis());
+    // (a query that reports overflow instead of aborting, before `codegen_select_candidate`)
+    use crate::rustc_trait_selection::infer::InferCtxtExt;
+    use crate::rustc_trait_selection::infer::TyCtxtInferExt;
+    let infcx = tcx.infer_ctxt().build(rustc_middle::ty::TypingMode::non_body_analysis());
+    if !infcx
+        .type_implements_trait(trait_ref.def_id, trait_ref.args, param_env)
+        .must_apply_modulo_regions()
+    {
+        return None;
+    }
+    Some(env)
+}
+
+/// A local trait impl inside `verus!` that is not `#[verifier::external]`: its functions are in
+/// VIR, so a call can be resolved to them statically
+pub(crate) fn is_verus_impl<'tcx>(
+    ctxt: &crate::context::Context<'tcx>,
+    impl_def_id: DefId,
+) -> bool {
+    let Some(local) = impl_def_id.as_local() else { return false };
+    let attrs = ctxt.tcx.hir_attrs(ctxt.tcx.local_def_id_to_hir_id(local));
+    let verus_macro =
+        ctxt.get_verifier_attrs_no_check(attrs).map(|v| v.verus_macro).unwrap_or(false);
+    let external =
+        crate::attributes::get_external_attrs(attrs, None).map(|e| e.external).unwrap_or(true);
+    verus_macro && !external
+}
+
+fn reselect_without_bound<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    param_env_src: DefId,
+    trait_ref: rustc_middle::ty::TraitRef<'tcx>,
+) -> Option<
+    Result<
+        &'tcx rustc_middle::traits::ImplSource<'tcx, ()>,
+        rustc_middle::traits::CodegenObligationError,
+    >,
+> {
+    let env = env_without_bound(tcx, param_env_src, trait_ref)?;
+    let trait_ref = if trait_ref.has_aliases() {
+        tcx.try_normalize_erasing_regions(env, rustc_middle::ty::Unnormalized::new_wip(trait_ref))
+            .unwrap_or(trait_ref)
+    } else {
+        trait_ref
+    };
+    match tcx.codegen_select_candidate(env.as_query_input(trait_ref)) {
+        c @ Ok(rustc_middle::traits::ImplSource::UserDefined(_)) => Some(c),
+        _ => None,
+    }
+}
+
 pub(crate) fn get_impl_paths<'tcx>(
     tcx: TyCtxt<'tcx>,
     verus_items: &crate::verus_items::VerusItems,
@@ -386,9 +486,21 @@ pub(crate) fn get_impl_paths_for_clauses<'tcx>(
                 let candidate_query_input = typing_env.as_query_input(trait_refs);
                 tcx.codegen_select_candidate(candidate_query_input)
             });
+            // (`reselected`: rustc itself used the where-clause, so this is only for the edges)
+            let (candidate, reselected) = match candidate {
+                Ok(rustc_middle::traits::ImplSource::Param(_)) => {
+                    match reselect_without_bound(tcx, param_env_src, trait_refs) {
+                        Some(c) => (c, true),
+                        None => (candidate, false),
+                    }
+                }
+                _ => (candidate, false),
+            };
             match candidate {
                 Ok(rustc_middle::traits::ImplSource::UserDefined(u)) => {
-                    err_for_builtin_tracked_ghost_deref(tcx, verus_items, u.impl_def_id, span)?;
+                    if !reselected {
+                        err_for_builtin_tracked_ghost_deref(tcx, verus_items, u.impl_def_id, span)?;
+                    }
 
                     let impl_path = def_id_to_vir_path(
                         tcx,
@@ -466,6 +578,7 @@ pub(crate) fn get_impl_paths_for_clauses<'tcx>(
                                 || Some(trait_def_id) == tcx.lang_items().tuple_trait()
                                 || Some(trait_def_id) == tcx.lang_items().pointee_trait()
                                 || Some(trait_def_id) == tcx.lang_items().sync_trait()
+                                || Some(trait_def_id) == tcx.lang_items().unpin_trait()
                                 || Some(trait_def_id) == tcx.lang_items().destruct_trait()
                                 || matches!(
                                     verus_items::get_rust_item(tcx, trait_def_id),
@@ -804,6 +917,24 @@ pub(crate) fn mid_arg_filter_for_external_impls<'tcx>(
         }
     }
     all_types_supported
+}
+
+/// The auto traits whose bounds Verus leaves out of VIR (`check_generic_bound`): `Send`, `Sync`
+/// and `Unpin`. A trait impl with such a bound would apply to more types in the model than in
+/// Rust. Two impls that rustc keeps apart only by such a bound (because of an `impl !Send`, or a
+/// field `dyn L` of a local trait `L`, which is never `Send`) would then overlap in the model,
+/// and the trait-conflict check, which sees only the impls in VIR, can miss it; `ensures false`
+/// verified, also through std's `impl<F: Future + Unpin> Future for Box<F>`. So such an impl is
+/// rejected where Verus would use it (inside `verus!`, or made by `assume_specification`:
+/// `vir::traits::check_trait_impl_bounds`, `TraitImplX::has_auto_trait_bounds`), and an imported
+/// one goes only to the trait-conflict check (`KrateX::conflict_only_trait_impls`), which then
+/// finds the impls that overlap it in the model. (Leaving such an impl out altogether hid it from
+/// that check too: `impl<C: Send> T for S<C>` outside `verus!` with a broadcast lemma whose `A: Send`
+/// rustc used to resolve `S<A>: T` verified `ensures false`.)
+pub(crate) fn is_unmodeled_auto_trait<'tcx>(tcx: TyCtxt<'tcx>, trait_def_id: DefId) -> bool {
+    Some(trait_def_id) == tcx.lang_items().unpin_trait()
+        || Some(trait_def_id) == tcx.lang_items().sync_trait()
+        || Some(trait_def_id) == tcx.get_diagnostic_item(rustc_span::sym::Send)
 }
 
 // Return true if we support the generics and therefore can use a trait impl that mentions it
@@ -1275,6 +1406,12 @@ pub(crate) fn mid_ty_to_vir_ghost<'tcx>(
             if preds.len() != 1 {
                 unsupported_err!(span, "dyn with more than one trait");
             }
+            if !preds[0].bound_vars().is_empty() {
+                // VIR has no binders: `dyn for<'a> Tr<&'a u8>` would be the same type as
+                // `dyn Tr<&'static u8>`, which rustc tells apart (two impls for them did not
+                // overlap for rustc but did in the model, and `ensures false` verified)
+                unsupported_err!(span, "dyn with a higher-ranked lifetime (`dyn for<'a> ..`)");
+            }
             match preds[0].skip_binder() {
                 ExistentialPredicate::Trait(trait_ref) => {
                     let trait_did = trait_ref.def_id;
@@ -1674,11 +1811,10 @@ pub(crate) fn check_generic_bound<'tcx>(
     trait_def_id: DefId,
     args: &[GenericArg<'tcx>],
 ) -> Result<Option<vir::ast::GenericBound>, VirErr> {
-    if Some(trait_def_id) == tcx.lang_items().unpin_trait()
-        || Some(trait_def_id) == tcx.lang_items().sync_trait()
-        || Some(trait_def_id) == tcx.get_diagnostic_item(rustc_span::sym::Send)
-    {
+    if is_unmodeled_auto_trait(tcx, trait_def_id) {
         // TODO: when we have full support for auto traits, return Some, not None here
+        // (a trait impl with such a bound is rejected or not imported, see
+        // `is_unmodeled_auto_trait`)
         Ok(None)
     } else if Some(trait_def_id) == tcx.lang_items().destruct_trait() {
         // Every type is `Destruct` outside of const contexts (since Rust 1.100, std puts

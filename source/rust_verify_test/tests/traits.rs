@@ -2760,6 +2760,7 @@ test_verify_one_file! {
 }
 
 test_verify_one_file! {
+    // (rejected before the trait-conflict check: impls with auto-trait bounds are not used)
     #[test] test_specialize_dispatch_by_bound_send verus_code! {
         use vstd::prelude::*;
         struct S;
@@ -2772,11 +2773,12 @@ test_verify_one_file! {
             assert(<S as T>::f() == 200); // FAILS
             assert(false);
         }
-    } => Err(err) => assert_vir_error_msg(err, "conflicting implementations")
-    // TODO: } => Err(err) => assert_one_fails(err)
+    } => Err(err) => assert_vir_error_msg(err, "a trait impl that Verus uses cannot have a bound on `Send`, `Sync` or `Unpin`")
+    // TODO (when Verus models auto traits): } => Err(err) => assert_one_fails(err)
 }
 
 test_verify_one_file! {
+    // (rejected before the trait-conflict check: impls with auto-trait bounds are not used)
     #[test] test_specialize_dispatch_by_bound_sync verus_code! {
         use vstd::prelude::*;
         struct S;
@@ -2789,11 +2791,12 @@ test_verify_one_file! {
             assert(<S as T>::f() == 200); // FAILS
             assert(false);
         }
-    } => Err(err) => assert_vir_error_msg(err, "conflicting implementations")
-    // TODO: } => Err(err) => assert_one_fails(err)
+    } => Err(err) => assert_vir_error_msg(err, "a trait impl that Verus uses cannot have a bound on `Send`, `Sync` or `Unpin`")
+    // TODO (when Verus models auto traits): } => Err(err) => assert_one_fails(err)
 }
 
 test_verify_one_file! {
+    // (rejected before the trait-conflict check: impls with auto-trait bounds are not used)
     #[test] test_specialize_dispatch_by_bound_unpin verus_code! {
         use vstd::prelude::*;
         struct S;
@@ -2806,8 +2809,8 @@ test_verify_one_file! {
             assert(<S as T>::f() == 200); // FAILS
             assert(false);
         }
-    } => Err(err) => assert_vir_error_msg(err, "conflicting implementations")
-    // TODO: } => Err(err) => assert_one_fails(err)
+    } => Err(err) => assert_vir_error_msg(err, "a trait impl that Verus uses cannot have a bound on `Send`, `Sync` or `Unpin`")
+    // TODO (when Verus models auto traits): } => Err(err) => assert_one_fails(err)
 }
 
 test_verify_one_file! {
@@ -2816,24 +2819,17 @@ test_verify_one_file! {
 
         trait T1 { spec fn f() -> int; }
         trait T2 { spec fn f() -> int; }
-        trait T3 { spec fn f() -> int; }
-        trait T4 { spec fn f() -> int; }
         trait T5 { spec fn f() -> int; }
         impl<A: Clone> T1 for A { spec fn f() -> int { 1 } }
         impl<A: Copy> T2 for A { spec fn f() -> int { 2 } }
-        impl<A: Send> T3 for A { spec fn f() -> int { 3 } }
-        impl<A: Sync> T4 for A { spec fn f() -> int { 4 } }
+        // (impls with `Send`/`Sync` bounds are rejected: impl_auto_trait_bound_*)
         impl<A: core::marker::Tuple> T5 for A { spec fn f() -> int { 5 } }
 
         proof fn test() {
             assert(1 == <bool as T1>::f());
             assert(2 == <bool as T2>::f());
-            assert(3 == <bool as T3>::f());
-            assert(4 == <bool as T4>::f());
             assert(1 == <(u8, u8) as T1>::f());
             assert(2 == <(u8, u8) as T2>::f());
-            assert(3 == <(u8, u8) as T3>::f());
-            assert(4 == <(u8, u8) as T4>::f());
             assert(5 == <(u8, u8) as T5>::f());
             assert(false); // FAILS
         }
@@ -4340,6 +4336,7 @@ test_verify_one_file! {
 }
 
 test_verify_one_file! {
+    // (`impl<W: Send> Sr for Y<W>` is now rejected, so the cycle through it cannot be built)
     #[test] test_recursion_through_sync_impl_is_checked verus_code! {
         use vstd::std_specs::alloc::*;
         trait Tr {
@@ -4385,10 +4382,11 @@ test_verify_one_file! {
         proof fn test() {
             let r = Y::<X<A1, B1>>::f();
         }
-    } => Err(err) => assert_vir_error_msg(err, "found a cyclic self-reference in a definition")
+    } => Err(err) => assert_vir_error_msg(err, "a trait impl that Verus uses cannot have a bound on `Send`, `Sync` or `Unpin`")
 }
 
 test_verify_one_file! {
+    // (`impl<W: Send> Sr for Y<W>` is now rejected, so the cycle through it cannot be built)
     #[test] test_recursion_through_send_impl_is_checked verus_code! {
         use vstd::std_specs::alloc::*;
         trait Tr {
@@ -4434,7 +4432,7 @@ test_verify_one_file! {
         proof fn test() {
             let r = Y::<X<A1, B1>>::f();
         }
-    } => Err(err) => assert_vir_error_msg(err, "found a cyclic self-reference in a definition")
+    } => Err(err) => assert_vir_error_msg(err, "a trait impl that Verus uses cannot have a bound on `Send`, `Sync` or `Unpin`")
 }
 
 test_verify_one_file! {
@@ -5591,4 +5589,732 @@ test_verify_one_file! {
             }
         }
     } => Err(err) => assert_vir_error_msg(err, "cannot use external trait `test_crate::Tr` as a bound without declaring the trait")
+}
+
+// Bounds on `Send`, `Sync` and `Unpin` are not in VIR, so a trait impl with one would apply to
+// more types in the model than in Rust. With an `I` that is not `Send`, rustc keeps the two
+// impls below apart, but they overlap in the model, and the trait-conflict check could not see
+// the overlap (`I`'s `Iterator` impl is not in VIR): `ensures false` verified.
+test_verify_one_file! {
+    #[test] impl_auto_trait_bound_negative_impl code! {
+        use vstd::prelude::*;
+        pub struct Foreign;
+        verus! {
+        pub trait Val { spec fn v() -> int; }
+        impl Val for bool { open spec fn v() -> int { 1 } }
+        impl Val for u16 { open spec fn v() -> int { 2 } }
+        pub trait T { type X: Val; }
+        pub struct S<C>(pub C);
+        pub struct I;
+        impl<C: Iterator + Send> T for S<C> { type X = bool; }
+        impl T for S<I> { type X = u16; }
+        proof fn g<A: Iterator>() where S<A>: T
+            ensures <<S<A> as T>::X as Val>::v() == 1
+        {
+        }
+        proof fn bad()
+            ensures false
+        {
+            g::<I>();
+        }
+        }
+        impl Iterator for I {
+            type Item = Foreign;
+            fn next(&mut self) -> Option<Foreign> { None }
+        }
+        impl !Send for I {}
+    } => Err(err) => assert_vir_error_msg(err, "a trait impl that Verus uses cannot have a bound on `Send`, `Sync` or `Unpin`")
+}
+
+test_verify_one_file! {
+    // stable Rust, no negative impl: a `dyn L` of a local trait `L` is never `Send`
+    #[test] impl_auto_trait_bound_dyn_field code! {
+        use vstd::prelude::*;
+        pub struct Foreign;
+        pub trait L {}
+        verus! {
+        pub trait Val { spec fn v() -> int; }
+        impl Val for bool { open spec fn v() -> int { 1 } }
+        impl Val for u16 { open spec fn v() -> int { 2 } }
+        pub trait T { type X: Val; }
+        pub struct S<C>(pub C);
+        #[verifier::external_body]
+        pub struct I { d: &'static dyn L }
+        impl<C: Iterator + Send> T for S<C> { type X = bool; }
+        impl T for S<I> { type X = u16; }
+        proof fn g<A: Iterator>() where S<A>: T
+            ensures <<S<A> as T>::X as Val>::v() == 1
+        {
+        }
+        proof fn bad()
+            ensures false
+        {
+            g::<I>();
+        }
+        }
+        impl Iterator for I {
+            type Item = Foreign;
+            fn next(&mut self) -> Option<Foreign> { None }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "a trait impl that Verus uses cannot have a bound on `Send`, `Sync` or `Unpin`")
+}
+
+test_verify_one_file! {
+    // the bound is on another type, in a where-clause
+    #[test] impl_auto_trait_bound_where_clause_dyn_field code! {
+        use vstd::prelude::*;
+        pub struct Foreign;
+        pub trait L {}
+        pub struct Wrap<B>(pub B, pub &'static dyn L);
+        verus! {
+        pub trait Val { spec fn v() -> int; }
+        impl Val for bool { open spec fn v() -> int { 1 } }
+        impl Val for u16 { open spec fn v() -> int { 2 } }
+        pub trait T { type X: Val; }
+        pub struct P<A, B>(pub A, pub B);
+        pub struct I;
+        impl<B> T for P<I, B> where Wrap<B>: Sync { type X = bool; }
+        impl<D: Iterator> T for P<D, u8> { type X = u16; }
+        proof fn g<D: Iterator>() where P<D, u8>: T
+            ensures <<P<D, u8> as T>::X as Val>::v() == 2
+        {
+        }
+        proof fn bad()
+            ensures false
+        {
+            g::<I>();
+        }
+        }
+        impl Iterator for I {
+            type Item = Foreign;
+            fn next(&mut self) -> Option<Foreign> { None }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "a trait impl that Verus uses cannot have a bound on `Send`, `Sync` or `Unpin`")
+}
+
+test_verify_one_file! {
+    // an impl outside `verus!` with such a bound is not imported, so Verus does not use it
+    #[test] impl_auto_trait_bound_outside_verus_not_imported code! {
+        use vstd::prelude::*;
+        pub struct Foreign;
+        pub trait L {}
+        verus! {
+        pub trait Val { spec fn v() -> int; }
+        impl Val for bool { open spec fn v() -> int { 1 } }
+        impl Val for u16 { open spec fn v() -> int { 2 } }
+        pub trait MySend {}
+        pub trait T { type X: Val; }
+        pub struct S<C>(pub C);
+        #[verifier::external_body]
+        pub struct I { d: &'static dyn L }
+        impl<C: Iterator + MySend> T for S<C> { type X = bool; }
+        impl T for S<I> { type X = u16; }
+        proof fn g<A: Iterator>() where S<A>: T
+            ensures <<S<A> as T>::X as Val>::v() == 1 // FAILS
+        {
+        }
+        proof fn bad()
+            ensures false
+        {
+            g::<I>();
+        }
+        }
+        impl<C: Send> MySend for C {}
+        impl Iterator for I {
+            type Item = Foreign;
+            fn next(&mut self) -> Option<Foreign> { None }
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file! {
+    // `#[verifier::external]` keeps such an impl out of Verus
+    #[test] impl_auto_trait_bound_external_ok verus_code! {
+        use vstd::prelude::*;
+        pub trait T { fn f(&self) -> u8; }
+        pub struct S<C>(pub C);
+        #[verifier::external]
+        impl<C: Send> T for S<C> { fn f(&self) -> u8 { 0 } }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // std's `impl<F: ?Sized + Future + Unpin> Future for Box<F>` is not imported: with it (and
+    // `Unpin` left out), `Box<F>: Future` followed from `F: Future` in the model for an `F` that
+    // is not `Unpin` (here: an unsized struct whose last field is a `dyn L` of a local trait)
+    #[test] std_future_box_unpin_impl_not_imported code! {
+        use vstd::prelude::*;
+        pub struct Foreign;
+        verus! {
+        pub trait Val { spec fn v() -> int; }
+        impl Val for bool { open spec fn v() -> int { 1 } }
+        impl Val for u16 { open spec fn v() -> int { 2 } }
+        pub trait L {}
+        pub trait T { type X: Val; }
+        pub struct S<C>(pub C);
+        #[verifier::external_body]
+        pub struct F { d: dyn L }
+        impl<C: core::future::Future> T for S<C> { type X = bool; }
+        impl T for S<Box<F>> { type X = u16; }
+        proof fn g<A: core::future::Future + ?Sized>() where S<Box<A>>: T
+            ensures <<S<Box<A>> as T>::X as Val>::v() == 1 // FAILS
+        {
+        }
+        proof fn bad()
+            ensures false
+        {
+            g::<F>();
+        }
+        }
+        impl core::future::Future for F {
+            type Output = Foreign;
+            fn poll(self: core::pin::Pin<&mut Self>, _cx: &mut core::task::Context<'_>) -> core::task::Poll<Foreign> {
+                core::task::Poll::Pending
+            }
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
+// VIR has no higher-ranked binders (`for<'a>`). rustc keeps two impls apart when they overlap
+// only up to such binders (the leak check); in the model they overlap, and the trait-conflict
+// check could miss it: `ensures false` verified.
+test_verify_one_file! {
+    #[test] impl_higher_ranked_dyn_in_header code! {
+        use vstd::prelude::*;
+        pub struct Foreign;
+        verus! {
+        pub trait Val { spec fn v() -> int; }
+        impl Val for bool { open spec fn v() -> int { 1 } }
+        impl Val for u16 { open spec fn v() -> int { 2 } }
+        pub trait Tr<A> {}
+        pub trait U { type X: Val; }
+        pub struct P<A, B>(pub A, pub B);
+        pub struct I;
+        impl<C: Iterator> U for P<C, Box<dyn for<'a> Tr<&'a u8>>> { type X = bool; }
+        impl U for P<I, Box<dyn Tr<&'static u8>>> { type X = u16; }
+        // (`proof fn g<D: Iterator>() where P<D, Box<dyn for<'a> Tr<&'a u8>>>: U` with
+        // `ensures <<P<D, ..> as U>::X as Val>::v() == 1`, called with `I`, proved `false`; such a
+        // `dyn` type is now rejected anywhere, test dyn_higher_ranked_unsupported)
+        }
+        impl Iterator for I {
+            type Item = Foreign;
+            fn next(&mut self) -> Option<Foreign> { None }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "a trait impl that Verus uses cannot have a type with a higher-ranked lifetime")
+}
+
+test_verify_one_file! {
+    #[test] impl_higher_ranked_where_clause code! {
+        use vstd::prelude::*;
+        pub struct Foreign;
+        verus! {
+        pub trait Val { spec fn v() -> int; }
+        impl Val for bool { open spec fn v() -> int { 1 } }
+        impl Val for u16 { open spec fn v() -> int { 2 } }
+        pub trait Tr<'a> { type Z; }
+        pub trait T { type X: Val; }
+        pub struct W<C>(pub C);
+        pub struct M;
+        impl<C> T for W<C> where for<'a> C: Tr<'a> { type X = bool; }
+        impl T for W<M> { type X = u16; }
+        proof fn g<A: Tr<'static>>() where W<A>: T
+            ensures <<W<A> as T>::X as Val>::v() == 1
+        {
+        }
+        proof fn bad()
+            ensures false
+        {
+            g::<M>();
+        }
+        }
+        impl Tr<'static> for M { type Z = Foreign; }
+    } => Err(err) => assert_vir_error_msg(err, "a trait impl that Verus uses cannot have a higher-ranked bound")
+}
+
+test_verify_one_file! {
+    // higher-ranked bounds on functions (and impls that no other impl overlaps) are fine
+    #[test] higher_ranked_bounds_on_functions_ok verus_code! {
+        use vstd::prelude::*;
+        pub trait Pred<A> { spec fn holds(&self, a: A) -> bool; }
+        pub open spec fn all_hold<F: for<'a> Pred<&'a u8>>(f: F, s: Seq<u8>) -> bool {
+            forall|i: int| 0 <= i < s.len() ==> f.holds(&s[i])
+        }
+        proof fn use_it<F: for<'a> Pred<&'a u8>>(f: F, s: Seq<u8>)
+            requires all_hold(f, s), s.len() > 0,
+        {
+            assert(f.holds(&s[0]));
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // a higher-ranked `Fn` bound is not allowed on a user's trait impl either (only on std's and
+    // vstd's, such as `Filter`'s): see fn_bound_with_fixed_lifetime
+    #[test] impl_higher_ranked_fn_bound_rejected verus_code! {
+        use vstd::prelude::*;
+        pub trait Pick { spec fn holds(&self) -> bool; }
+        pub struct Keep<F>(pub F);
+        impl<F: FnMut(&u8) -> bool> Pick for Keep<F> {
+            open spec fn holds(&self) -> bool { true }
+        }
+        proof fn use_it<F: FnMut(&u8) -> bool>(k: Keep<F>) {
+            assert(k.holds());
+        }
+    } => Err(err) => assert_vir_error_msg(err, "a trait impl that Verus uses cannot have a higher-ranked bound")
+}
+
+test_verify_one_file! {
+    // `spec_fn(&'static u8) -> bool` implements `Fn` for `'static` only. A bound that fixes the
+    // lifetime gave the model `Fn(&u8)`, which the first impl requires for every lifetime:
+    // `ensures false` verified. Now the first impl is rejected.
+    #[test] fn_bound_with_fixed_lifetime verus_code! {
+        use vstd::prelude::*;
+        pub trait Val { spec fn v() -> int; }
+        impl Val for bool { open spec fn v() -> int { 1 } }
+        impl Val for u16 { open spec fn v() -> int { 2 } }
+        pub trait T { type X: Val; }
+        pub struct W<C>(pub C);
+        impl<C: Fn(&u8) -> bool> T for W<C> { type X = bool; }
+        impl T for W<spec_fn(&'static u8) -> bool> { type X = u16; }
+        proof fn g<D: Fn(&'static u8) -> bool>() where W<D>: T
+            ensures <<W<D> as T>::X as Val>::v() == 1
+        {
+        }
+        proof fn bad()
+            ensures false
+        {
+            g::<spec_fn(&'static u8) -> bool>();
+        }
+    } => Err(err) => assert_vir_error_msg(err, "a trait impl that Verus uses cannot have a higher-ranked bound")
+}
+
+test_verify_one_file! {
+    #[test] dyn_higher_ranked_unsupported verus_code! {
+        use vstd::prelude::*;
+        pub trait Tr<A> {}
+        fn f(x: Box<dyn for<'a> Tr<&'a u8>>) {}
+    } => Err(err) => assert_vir_error_msg(err, "dyn with a higher-ranked lifetime")
+}
+
+test_verify_one_file! {
+    // A broadcast lemma's axiom is used for any type that satisfies its bounds in VIR. Here rustc
+    // resolved `S<A>: T<X = bool>` in the body with the impl outside `verus!`, using `A: Send`.
+    #[test] broadcast_lemma_auto_trait_bound_rejected code! {
+        use vstd::prelude::*;
+        pub trait L {}
+        verus! {
+        pub trait Val { spec fn v() -> int; }
+        impl Val for bool { open spec fn v() -> int { 1 } }
+        pub trait T { type X: Val; }
+        pub struct S<C>(pub C);
+        pub open spec fn get_x<A>(a: A) -> int where S<A>: T { <<S<A> as T>::X as Val>::v() }
+        proof fn wit<A>(a: A) where S<A>: T<X = bool> ensures get_x::<A>(a) == 1 {}
+        pub broadcast proof fn lem<A: Send>(a: A)
+            ensures #[trigger] get_x::<A>(a) == 1,
+        {
+            wit::<A>(a);
+        }
+        }
+        impl<C: Send> T for S<C> { type X = bool; }
+    } => Err(err) => assert_vir_error_msg(err, "a broadcast lemma cannot have a bound on `Send`, `Sync` or `Unpin`")
+}
+
+test_verify_one_file! {
+    // An impl outside `verus!` with such a bound is not in the model, but the trait-conflict check
+    // sees it (so leaving it out does not hide an overlap)
+    #[test] impl_auto_trait_bound_outside_verus_conflict_checked code! {
+        use vstd::prelude::*;
+        pub trait L {}
+        verus! {
+        pub trait Val { spec fn v() -> int; }
+        impl Val for u16 { open spec fn v() -> int { 2 } }
+        pub trait T { type X: Val; }
+        pub struct S<C>(pub C);
+        #[verifier::external_body]
+        pub struct I { d: &'static dyn L }
+        impl T for S<I> { type X = u16; }
+        }
+        impl<C: Send> T for S<C> { type X = u16; }
+    } => Err(err) => assert_vir_error_msg(err, "conflicting implementations")
+}
+
+test_verify_one_file_with_options! {
+    // An impl that Verus does not verify of a trait that Verus verifies: calls through the trait
+    // used `lem`'s `ensures false` for `J` without checking it. `--no-cheating` rejects it.
+    #[test] no_cheating_unverified_impl_of_verified_trait ["--no-cheating"] => code! {
+        use vstd::prelude::*;
+        verus! {
+        pub trait Tr { fn lem() ensures false; }
+        pub struct J;
+        fn g<A: Tr>() ensures false { A::lem(); }
+        fn bad() ensures false { g::<J>(); }
+        }
+        impl Tr for J { fn lem() {} }
+    } => Err(err) => assert_vir_error_msg(err, "with --no-cheating, an impl of")
+}
+
+test_verify_one_file_with_options! {
+    #[test] no_cheating_external_impl_of_verified_trait ["--no-cheating"] => verus_code! {
+        use vstd::prelude::*;
+        pub trait Tr { proof fn lem() ensures false; }
+        pub struct J;
+        #[verifier::external]
+        impl Tr for J { proof fn lem() {} }
+    } => Err(err) => assert_vir_error_msg(err, "with --no-cheating, an impl of")
+}
+
+test_verify_one_file! {
+    // `verus!` puts this attribute only on the blanket impl of `external_trait_extension`; on
+    // another impl, its items were not verified, but the trait's specifications were used for it
+    #[test] handwritten_external_trait_blanket_rejected verus_code! {
+        use vstd::prelude::*;
+        pub trait Tr { proof fn lem() ensures false; }
+        pub struct J;
+        #[verus::internal(external_trait_blanket)]
+        impl Tr for J { proof fn lem() {} }
+        proof fn bad() ensures false { J::lem(); }
+    } => Err(err) => assert_vir_error_msg(err, "is only for the blanket impl that `verus!` makes")
+}
+
+test_verify_one_file! {
+    // a coinductive trait lets an impl's bounds assume the impl itself
+    #[test] coinductive_trait_rejected verus_code! {
+        use vstd::prelude::*;
+        #[rustc_coinductive]
+        pub trait Tr { spec fn f() -> int; }
+        pub struct W<C>(pub C);
+        impl<C> Tr for W<C> where W<C>: Tr {
+            open spec fn f() -> int { <W<C> as Tr>::f() + 1 }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "Verus does not support coinductive traits")
+}
+
+test_verify_one_file! {
+    // `X: Val` became unconditional when VIR left out `where Self: Send`
+    #[test] assoc_type_where_clause_unsupported verus_code! {
+        use vstd::prelude::*;
+        pub trait Val {}
+        pub trait Tr { type X: Val where Self: Send; }
+    } => Err(err) => assert_vir_error_msg(err, "where-clauses on `Send`, `Sync` or `Unpin`")
+}
+
+test_verify_one_file_with_options! {
+    // `Structural` makes exec `==` SMT equality; outside `verus!` its impl is not checked
+    #[test] no_cheating_structural_outside_verus ["--no-cheating"] => code! {
+        use vstd::prelude::*;
+        verus! {
+        pub struct S;
+        fn claims_equal() -> (r: bool) ensures r { S == S }
+        }
+        impl PartialEq for S { fn eq(&self, _other: &S) -> bool { false } }
+        unsafe impl Structural for S {}
+    } => Err(err) => assert_vir_error_msg(err, "with --no-cheating, an impl of `Structural` must be inside `verus!`")
+}
+
+test_verify_one_file_with_options! {
+    // the derived `eq` is not verified, so a specification for it is trusted
+    #[test] no_cheating_spec_impl_for_derived_partial_eq ["--no-cheating"] => verus_code! {
+        use vstd::prelude::*;
+        #[derive(PartialEq, Eq)]
+        pub struct S;
+        impl vstd::std_specs::cmp::PartialEqSpecImpl for S {
+            open spec fn obeys_eq_spec() -> bool { true }
+            open spec fn eq_spec(&self, other: &S) -> bool { false }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "with --no-cheating, this specification is for an impl of `core::cmp::PartialEq` that Verus does not verify")
+}
+
+test_verify_one_file_with_options! {
+    // an impl item turned into something else (here a `broadcast group` named like the method) was
+    // left out of VIR, and calls through the trait used the trait's `ensures false`
+    #[test] no_cheating_trait_impl_missing_method ["--no-cheating"] => verus_code! {
+        use vstd::prelude::*;
+        pub trait Tr { proof fn lem() ensures false; }
+        pub struct J;
+        impl Tr for J {
+            broadcast group lem {
+            }
+        }
+        proof fn g<A: Tr>() ensures false { A::lem(); }
+        proof fn bad() ensures false { g::<J>(); }
+    } => Err(err) => assert_vir_error_msg(err, "with --no-cheating, `lem` must be a function that Verus verifies")
+}
+
+test_verify_one_file_with_options! {
+    // a trait const of an impl that Verus does not verify is used by verified code
+    #[test] no_cheating_unverified_impl_trait_const ["--no-cheating"] => code! {
+        use vstd::prelude::*;
+        verus! {
+        pub trait Tr { const C: u8; }
+        pub struct J;
+        }
+        impl Tr for J { const C: u8 = 3; }
+    } => Err(err) => assert_vir_error_msg(err, "with --no-cheating, an impl of")
+}
+
+test_verify_one_file_with_options! {
+    // what `#[derive(Structural)]` and `#[derive(StructuralEq)]` make inside `verus!` is checked
+    #[test] no_cheating_derived_structural_eq_ok ["--no-cheating"] => verus_code! {
+        use vstd::prelude::*;
+        #[derive(PartialEq, Eq, StructuralEq)]
+        pub struct S(pub u8, pub bool);
+        #[derive(PartialEq, Eq, Structural)]
+        pub struct R(pub u8);
+        pub fn test_s() {
+            let b = S(3, true) == S(3, false);
+            assert(!b);
+            let c = S(3, true).eq(&S(3, true));
+            assert(c);
+            let d = R(1) == R(1);
+            assert(d);
+        }
+    } => Ok(())
+}
+
+test_verify_one_file_with_options! {
+    // `#[automatically_derived]` written by hand does not make a specification trusted
+    #[test] no_cheating_handwritten_automatically_derived_spec ["--no-cheating"] => verus_code! {
+        use vstd::prelude::*;
+        #[derive(PartialEq, Eq, Structural)]
+        pub struct S(pub u8);
+        #[automatically_derived]
+        impl vstd::std_specs::cmp::PartialEqSpecImpl for S {
+            open spec fn obeys_eq_spec() -> bool { true }
+            open spec fn eq_spec(&self, other: &S) -> bool { false }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "with --no-cheating, this specification is for an impl of `core::cmp::PartialEq`")
+}
+
+test_verify_one_file! {
+    // `impl Sub for W` gets its supertrait `W: Tr` from the blanket impl, whose bound `W: Sub` is
+    // `impl Sub for W` again; the blanket impl's `lem` got `C: Tr` from `C: Sub` and called itself
+    #[test] supertrait_satisfied_through_impl_itself_rejected verus_code! {
+        use vstd::prelude::*;
+        pub trait Tr { proof fn lem() ensures false; }
+        pub trait Sub: Tr {}
+        pub struct W;
+        proof fn call<A: Tr>() ensures false { A::lem(); }
+        impl<C: Sub> Tr for C { proof fn lem() { call::<C>(); } }
+        impl Sub for W {}
+        proof fn bad() ensures false { call::<W>(); }
+    } => Err(err) => assert_vir_error_msg(err, "Verus does not support a trait impl whose supertraits are satisfied through the impl itself")
+}
+
+test_verify_one_file! {
+    // rustc satisfies `W<C>: Tr` from the method's own where-clause, which had no edge in the
+    // call graph
+    #[test] method_where_clause_hides_recursion verus_code! {
+        use vstd::prelude::*;
+        pub trait Tr { proof fn lem() where Self: Tr ensures false; }
+        pub struct W<C>(pub C);
+        proof fn call<A: Tr>() ensures false { A::lem(); }
+        impl<C> Tr for W<C> {
+            proof fn lem() where Self: Tr { call::<W<C>>(); }
+        }
+        proof fn bad() ensures false { call::<W<u8>>(); }
+    } => Err(err) => assert_vir_error_msg(err, "found a cyclic self-reference in a definition")
+}
+
+test_verify_one_file! {
+    #[test] method_where_clause_hides_self_call verus_code! {
+        use vstd::prelude::*;
+        pub trait Tr { proof fn lem() where Self: Tr ensures false; }
+        pub struct W<C>(pub C);
+        impl<C> Tr for W<C> {
+            proof fn lem() where Self: Tr { Self::lem(); }
+        }
+        proof fn bad() ensures false { W::<u8>::lem(); }
+    } => Err(err) => assert_vir_error_msg(err, "found a cyclic self-reference in a definition")
+}
+
+test_verify_one_file! {
+    // a call to another function of the same impl stays a call to that function
+    #[test] method_where_clause_sibling_call_ok verus_code! {
+        use vstd::prelude::*;
+        pub trait Tr {
+            proof fn a() ensures true;
+            proof fn b() where Self: Tr ensures true;
+        }
+        pub struct W<C>(pub C);
+        impl<C> Tr for W<C> {
+            proof fn a() { }
+            proof fn b() where Self: Tr { Self::a(); }
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] external_coinductive_trait_rejected code! {
+        use vstd::prelude::*;
+        #[rustc_coinductive]
+        pub trait Tr { type X; }
+        verus! {
+        #[verifier::external_trait_specification]
+        pub trait ExTr {
+            type ExternalTraitSpecificationFor: Tr;
+            type X;
+        }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "Verus does not support coinductive traits")
+}
+
+test_verify_one_file! {
+    // rustc allows a where-clause that the impl entails; the method then builds that dictionary
+    // from the impl itself, without an edge in the call graph
+    #[test] impl_method_extra_where_clause_rejected verus_code! {
+        use vstd::prelude::*;
+        pub trait Tr { proof fn lem<E>() ensures false; }
+        pub struct W<C>(pub C);
+        proof fn call<A: Tr, E>() ensures false { A::lem::<E>(); }
+        impl<C> Tr for W<C> {
+            proof fn lem<E>() where W<E>: Tr { call::<W<E>, E>(); }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "a trait method implementation cannot have a where-clause that the trait's declaration of the method does not have")
+}
+
+test_verify_one_file! {
+    // a where-clause that the declaration has too is fine
+    #[test] impl_method_same_where_clause_ok verus_code! {
+        use vstd::prelude::*;
+        pub trait Tr { fn f(&self) -> u8 where Self: Sized; }
+        pub struct W;
+        impl Tr for W { fn f(&self) -> u8 where Self: Sized { 0 } }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // exec `==` is SMT equality for a `Structural` type, so each field must be `Structural`
+    #[test] structural_handwritten_nonstructural_field verus_code! {
+        use vstd::prelude::*;
+        pub struct Foo;
+        impl PartialEq for Foo { fn eq(&self, other: &Foo) -> bool { false } }
+        #[derive(PartialEq)]
+        pub struct S(pub Foo);
+        unsafe impl Structural for S {}
+        pub fn claims_equal() -> (r: bool) ensures r { S(Foo) == S(Foo) }
+    } => Err(err) => assert_vir_error_msg(err, "`Structural` requires each field to be `Structural`")
+}
+
+test_verify_one_file! {
+    // the derived `PartialEq` was checked at `S<!>`, not at the impl's `S<NotEq>`
+    #[test] structural_handwritten_instance verus_code! {
+        use vstd::prelude::*;
+        pub struct NotEq;
+        #[derive(PartialEq, Eq)]
+        pub struct S<T>(pub T);
+        impl PartialEq for S<NotEq> { fn eq(&self, other: &S<NotEq>) -> bool { false } }
+        unsafe impl Structural for S<NotEq> {}
+        pub fn claims_equal() -> (r: bool) ensures r { S(NotEq) == S(NotEq) }
+    } => Err(err) => assert_vir_error_msg(err, "`Structural` requires each field to be `Structural`")
+}
+
+test_verify_one_file! {
+    #[test] structural_derived_generic_ok verus_code! {
+        use vstd::prelude::*;
+        #[derive(PartialEq, Eq, Structural)]
+        pub struct S<T>(pub T);
+        pub fn equal() -> (r: bool) ensures r { S(3u8) == S(3u8) }
+    } => Ok(())
+}
+
+test_verify_one_file_with_options! {
+    // an associated type with a trait bound passes on its value's dictionary, which Verus does not
+    // follow in an impl that it does not verify
+    #[test] no_cheating_unverified_impl_bounded_assoc_type ["--no-cheating"] => code! {
+        use vstd::prelude::*;
+        verus! {
+        pub trait Tr { proof fn lem() ensures false; }
+        pub trait Sub { type A: Tr; }
+        pub struct V<C>(pub C);
+        pub struct W<D>(pub D);
+        proof fn call<A: Tr>() ensures false { A::lem(); }
+        impl<C: Sub> Tr for V<C> { proof fn lem() { call::<<C as Sub>::A>(); } }
+        }
+        impl<D> Sub for W<D> { type A = V<W<D>> where V<W<D>>: Tr; }
+    } => Err(err) => assert_vir_error_msg(err, "with --no-cheating, an impl of")
+}
+
+test_verify_one_file! {
+    // an `Unpin` supertrait with an impl outside `verus!`
+    #[test] unpin_supertrait_impl_outside_verus_ok code! {
+        use vstd::prelude::*;
+        verus! {
+        pub trait Tr: Unpin { fn f(&self) -> u8; }
+        pub struct S;
+        }
+        impl Tr for S { fn f(&self) -> u8 { 0 } }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // a default method calls another of the same trait, which a blanket impl implements: the trait's own `Self: Ext` is not selected again
+    #[test] regression_ext_default_methods_blanket_impl_ok verus_code! {
+        use vstd::prelude::*;
+        pub trait Base { spec fn base(&self) -> int; }
+        pub trait Ext: Base + Sized {
+            open spec fn a(&self) -> int { self.base() + 1 }
+            open spec fn b(&self) -> int { self.a() + 1 }
+            fn ea(&self) -> u8 { 1 }
+            fn eb(&self) -> u8 { self.ea() }
+        }
+        impl<X: Base> Ext for X {}
+        pub struct S;
+        impl Base for S { open spec fn base(&self) -> int { 0 } }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // an impl method bound written with the associated type's value
+    #[test] regression_impl_method_normalized_projection_bound_ok verus_code! {
+        use vstd::prelude::*;
+        pub trait Container {
+            type Elem;
+            fn process<F: Fn(Self::Elem) -> bool>(&self, f: F) -> u8;
+        }
+        pub struct V;
+        impl Container for V {
+            type Elem = u8;
+            fn process<F: Fn(u8) -> bool>(&self, f: F) -> u8 { 0 }
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // an impl method bound that the declared bound implies
+    #[test] regression_impl_method_elaborated_bound_ok verus_code! {
+        use vstd::prelude::*;
+        pub trait Tr { fn f<U: Ord>(u: U) -> u8; }
+        pub struct S;
+        impl Tr for S { fn f<U: Ord + PartialOrd>(u: U) -> u8 { 0 } }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // an impl method bound that the impl has too
+    #[test] regression_impl_method_bound_of_impl_header_ok verus_code! {
+        use vstd::prelude::*;
+        pub trait Tr { fn f(&self) -> u8; }
+        pub struct S<T>(pub T);
+        impl<T: Clone> Tr for S<T> { fn f(&self) -> u8 where T: Clone { 0 } }
+    } => Ok(())
+}
+
+test_verify_one_file_with_options! {
+    // a specification for a `Structural` type's derived `PartialEq`, written by hand, generic
+    #[test] no_cheating_spec_impl_for_structural_type_ok ["--no-cheating"] => verus_code! {
+        use vstd::prelude::*;
+        #[derive(PartialEq, Eq, Structural)]
+        pub struct Pair<T>(pub T, pub T);
+        impl<T: PartialEq + Structural> vstd::std_specs::cmp::PartialEqSpecImpl for Pair<T> {
+            open spec fn obeys_eq_spec() -> bool { true }
+            open spec fn eq_spec(&self, other: &Pair<T>) -> bool { self == other }
+        }
+        #[derive(PartialEq, Eq, Structural)]
+        pub struct S(pub u8);
+        impl vstd::std_specs::cmp::PartialEqSpecImpl for S {
+            open spec fn obeys_eq_spec() -> bool { true }
+            open spec fn eq_spec(&self, other: &S) -> bool { self == other }
+        }
+        fn t() -> (r: bool) ensures r { S(1).eq(&S(1)) }
+    } => Ok(())
 }

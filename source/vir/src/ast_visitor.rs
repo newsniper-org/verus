@@ -1487,6 +1487,8 @@ pub(crate) trait AstVisitor<R: Returner, Err, Scope: Scoper> {
             path_as_rust_names,
             arch,
             opaque_types,
+            conflict_only_trait_impls,
+            conflict_only_assoc_type_impls,
         } = &**krate;
         let functions = R::map_vec(functions, &mut |f| self.visit_function(f))?;
         let datatypes = R::map_vec(datatypes, &mut |d| self.visit_datatype(d))?;
@@ -1508,12 +1510,14 @@ pub(crate) trait AstVisitor<R: Returner, Err, Scope: Scoper> {
                 path_as_rust_names: path_as_rust_names.clone(),
                 arch: arch.clone(),
                 opaque_types: opaque_types.clone(),
+                conflict_only_trait_impls: conflict_only_trait_impls.clone(),
+                conflict_only_assoc_type_impls: conflict_only_assoc_type_impls.clone(),
             })
         })
     }
 }
 
-pub(crate) fn typ_visitor_check<E, MF>(typ: &Typ, mf: &mut MF) -> Result<(), E>
+pub fn typ_visitor_check<E, MF>(typ: &Typ, mf: &mut MF) -> Result<(), E>
 where
     MF: FnMut(&Typ) -> Result<(), E>,
 {

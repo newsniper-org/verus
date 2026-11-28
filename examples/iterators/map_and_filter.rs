@@ -1,3 +1,8 @@
+// rust_verify/tests/example.rs expect-errors
+// (fork: Verus rejects the trait impls below with `F: FnMut(&Iter::Item) -> bool`. VIR leaves out
+// the `for<'a>` of such a bound, so the model would use the impls also for a callable that takes
+// only `&'static` arguments, such as `spec_fn(&'static u8) -> bool`, and `ensures false` verified
+// with an impl of this form. See "Trait impls that Verus cannot model" in fork-changes.md.)
 #![allow(unused_imports)]
 
 use vstd::prelude::*;

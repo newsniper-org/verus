@@ -30,6 +30,8 @@ pub fn sort_krate(krate: &Krate) -> Krate {
         external_types,
         path_as_rust_names,
         arch,
+        conflict_only_trait_impls,
+        conflict_only_assoc_type_impls,
     } = &**krate;
     let mut functions = functions.clone();
     let mut datatypes = datatypes.clone();
@@ -70,5 +72,7 @@ pub fn sort_krate(krate: &Krate) -> Krate {
         external_types,
         path_as_rust_names: path_as_rust_names.clone(),
         arch: arch.clone(),
+        conflict_only_trait_impls: conflict_only_trait_impls.clone(),
+        conflict_only_assoc_type_impls: conflict_only_assoc_type_impls.clone(),
     })
 }
