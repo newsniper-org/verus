@@ -108,7 +108,7 @@ proof fn t_apply(x: int, y: int) {
 - After a `split()` without blocks, the steps that follow run *in each part*.
 
 **Try it.** In the second assertion, remove `apply(lemma_f(f(x)));`. The `have` fails, and the note
-says `from the tactic step `have``.
+says ``from the tactic step `have` ``.
 
 ## Step 3: `forall` and `==>`, `intro()`
 
@@ -630,7 +630,7 @@ only say rlimits and `isolate`, so applied or not, it cannot make a wrong progra
              rlimit = 10
    ```
 
-3. Paste it in, and it applies: `note: 1 hint from `…/.verus-hints` applied`.
+3. Paste it in, and it applies: ``note: 1 hint from `…/.verus-hints` applied``.
 
 4. When the function changes, the hash no longer matches: the hint is not applied, and a warning
    shows the new hash. In CI, pass `-V hints-locked` to make this an error:
@@ -683,7 +683,7 @@ note: triage (2/3): postcondition not satisfied: not proved alone: the solver an
 
 | Error | Meaning and what to do |
 |---|---|
-| `note: from the tactic step `X` (..)` | an assertion that step made failed; the parenthesis says which part or case |
+| ``note: from the tactic step `X` (..)`` | an assertion that step made failed; the parenthesis says which part or case |
 | "`split`: the goal `..` is not a conjunction (`&&`, `&&&`), an `<==>` or an `if`" | the goal has the wrong shape; for a call, put `unfold(f)` first, and look at the goal with `show()` |
 | "write the type of `k` where `k` is bound" | write the type of the variable of an induction on a datatype (`let k: List = ..`) |
 | "`induct(i)`: `i` is an `int`; write `induct(i, from(lo))`" | an `int` needs a start |

@@ -1003,6 +1003,37 @@ checks already reject most calls of std functions that take callbacks, since the
 specifications have no `deallocates_when` condition. This check does not depend on that, and it
 also covers strict functions of other crates that are instantiated with this crate's types.
 
+## Specifications of functions of `core`
+
+With `-V alloc-check`, a specification (`assume_specification`) of a function of `core` counts
+no allocations and no deallocations unless it says otherwise, when the function is one that
+cannot reach an allocator:
+
+* it is a function of the real `core` (the crate of the `Sized` lang item, named `core` and
+  coming from the sysroot as above), not of the crate being verified (`--is-core`), and it is
+  not a foreign function (`core::arch::nvptx::malloc` is one), an intrinsic, a function of
+  `core::arch`, or C-variadic;
+* it has no type parameters, of its own or of its impl (lifetimes and constants are fine), so
+  it is not given code to call through a trait bound;
+* the types of its parameters and result (and its impl's type and trait arguments) are
+  *plain*: `bool`, `char`, numbers, `str`, `!`, references and raw pointers to plain types,
+  slices, arrays and tuples of plain types, and types of `core` without a destructor whose
+  fields are plain (`PhantomData<T>` when `T` is). Pointers are followed to what they point
+  to. So function pointers, closures, `dyn`, type parameters and types of other crates are not
+  plain, nor are `Waker` and `Context` (a vtable of function pointers), `Formatter`
+  (`&mut dyn Write`), `fmt::Arguments` (pointers to argument formatters) and `io::Error` (a
+  destructor, and a hook behind a pointer).
+
+```rust
+assume_specification[ u32::rotate_left ](x: u32, n: u32) -> u32;
+// counts as `allocates 0 deallocates 0`
+```
+
+A stated bound is kept (`allocates 1` stays `allocates 1`). The default says nothing about
+unwinding: a `no_unwind` caller (as `-V alloc-check-strict` requires) can call such a function
+only if its specification states `no_unwind`. vstd states its bounds on `core` functions
+explicitly; the default is for a crate's own specifications.
+
 ## Libraries and other crates
 
 A bound in an imported crate is trusted only if that crate was verified with `-V alloc-check`,
@@ -1065,6 +1096,13 @@ What `-V alloc-check` trusts:
   cannot take one of these names, except that a crate verified with `--is-vstd` is `vstd` (it
   then trusts its own `external_body` drops and opaque types; `--no-cheating` rejects
   `--is-vstd`);
+* for the default bound of a specification of a function of `core` (see "Specifications of
+  functions of `core`"): that `core` has no allocator, and that the C functions it calls
+  (`memcpy`, `memmove`, `memset`, `memcmp`, `bcmp`, `strlen`, the math functions and the
+  compiler's helpers) do not call one, so a program must not replace them with ones that do (the
+  verified code relies on this too, since rustc calls `memcpy` for moves); and that no function of
+  `core` with a plain signature calls code through a pointer or integer it is given (checked
+  against the sources of `core` 1.100; `Waker` and `io::Error`, which do, are not plain);
 * vstd's impls of the operator markers (`FipAdd`, `FipOrd`, ...) for the primitive types;
 * the toolchain's std (its trusted drops and opaque types);
 * Verus's own macros (`verus!`, `#[verus_spec]` and the others of `verus_builtin_macros`, and

@@ -185,6 +185,9 @@ The new checks run only when their option is given (`-V alloc-check`, `-V alloc-
   not declared to Verus was already an error.
 * **`no_unwind when true`** is `no_unwind`, as the [reference](./reference-unwind-sig.md) says,
   so `-V alloc-check-strict` accepts it.
+* **Specifications of `core` functions** count no allocations and no deallocations by default
+  under `-V alloc-check` when the function cannot reach an allocator: no type parameters, a plain
+  signature, not foreign (see [Specifications of functions of `core`](./reference-allocates.md#specifications-of-functions-of-core)).
 * **vstd.** Besides the modules above, the std specifications carry `allocates` bounds, and
   `vstd::std_specs::ptr` specifies `ptr::NonNull` (taken from upstream pull request #3258, which
   was not merged at the base commit).

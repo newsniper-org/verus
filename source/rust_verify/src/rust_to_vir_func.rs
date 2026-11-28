@@ -2638,6 +2638,32 @@ pub(crate) fn finish_function<'tcx>(
         header.allocates =
             Some(vir::ast_util::mk_int_lit_from_usize(&ctxt.spans.to_air_span(sig.span), 0));
     }
+    // -V alloc-check: a specification of a function of `core` whose signature is plain (see
+    // `core_plain_fn`) counts no allocations and no deallocations unless it says otherwise: `core`
+    // has no allocator, and such a signature carries neither user code nor an allocator handle
+    if ctxt.cmd_line_args.alloc_check
+        && mode == Mode::Exec
+        && vattrs.external_fn_specification
+        && !is_external_const
+        && matches!(kind, FunctionKind::Static | FunctionKind::ForeignTraitMethodImpl { .. })
+        && external_id.is_some_and(|f| core_plain_fn(ctxt.tcx, f))
+    {
+        let span = ctxt.spans.to_air_span(sig.span);
+        if header.allocates.is_none() && header.allocates_cond.is_none() {
+            header.allocates = Some(vir::ast_util::mk_int_lit_from_usize(&span, 0));
+        }
+        if header.deallocations.is_none() && header.deallocates.is_none() {
+            // (as `deallocates 0` is written: the count and its condition `0 < 0`)
+            let zero = vir::ast_util::mk_int_lit_from_usize(&span, 0);
+            header.deallocates = Some(vir::ast_util::mk_ineq(
+                &span,
+                &zero,
+                &vir::ast_util::mk_int_lit_from_usize(&span, 0),
+                vir::ast::InequalityOp::Lt,
+            ));
+            header.deallocations = Some(zero);
+        }
+    }
     let body = if vattrs.external_body || vattrs.external_fn_specification || header.no_method_body
     {
         None
@@ -4200,4 +4226,119 @@ pub(crate) fn alloc_checked_whole_crate(args: &crate::config::Args) -> bool {
         && args.verify_module.is_empty()
         && args.verify_only_module.is_empty()
         && args.verify_function.is_none()
+}
+
+/// -V alloc-check: is `f` a function of `core` whose specification counts no allocations and no
+/// deallocations by default? `core` has no allocator (allocating needs `alloc`'s `__rust_alloc`
+/// and so on), so a function of `core` can call one only through code it is given: a type
+/// parameter's trait methods, a closure, a `dyn` object, a function pointer, or one hidden in
+/// data (`Waker`'s vtable, `fmt::Arguments`, `io::Error`'s hook). So `f` must be:
+/// * a function of the real `core` (the crate of the `Sized` lang item, named `core`, not the
+///   crate being verified), not a foreign item (`core::arch::nvptx::malloc` is one), not an
+///   intrinsic, not in `core::arch`, and not C-variadic;
+/// * without type parameters, its own or its impl's (lifetimes and consts are fine);
+/// * with a plain signature, impl type and trait arguments (`plain_core_ty`).
+/// What this relies on beyond the types (the C symbols that `core` calls, such as `memcpy` and
+/// `strlen`, do not call the Rust allocator; checked against the sources of `core` 1.100) is
+/// listed in the guide (reference-allocates.md, "Trust and limitations").
+pub(crate) fn core_plain_fn<'tcx>(tcx: TyCtxt<'tcx>, f: DefId) -> bool {
+    let Some(sized) = tcx.lang_items().sized_trait() else { return false };
+    let core = sized.krate;
+    if f.krate != core || f.is_local() || tcx.crate_name(core).as_str() != "core" {
+        return false;
+    }
+    if !matches!(tcx.def_kind(f), rustc_hir::def::DefKind::Fn | rustc_hir::def::DefKind::AssocFn)
+        || tcx.is_foreign_item(f)
+        || tcx.intrinsic(f).is_some()
+    {
+        return false;
+    }
+    let in_arch =
+        tcx.def_path(f).data.iter().any(|d| {
+            d.data.get_opt_name().is_some_and(|n| matches!(n.as_str(), "arch" | "core_arch"))
+        });
+    if in_arch {
+        return false;
+    }
+    if rustc_middle::ty::GenericArgs::identity_for_item(tcx, f).types().next().is_some() {
+        return false;
+    }
+    let env = TypingEnv::non_body_analysis(tcx, f);
+    let poly = tcx.fn_sig(f).instantiate_identity().skip_normalization();
+    if poly.skip_binder().c_variadic() {
+        return false;
+    }
+    let sig = tcx.instantiate_bound_regions_with_erased(poly);
+    let Ok(sig) =
+        tcx.try_normalize_erasing_regions(env, rustc_middle::ty::Unnormalized::new_wip(sig))
+    else {
+        return false;
+    };
+    let mut tys: Vec<rustc_middle::ty::Ty<'tcx>> = sig.inputs_and_output.iter().collect();
+    if let Some(imp) = tcx.impl_of_assoc(f) {
+        tys.push(tcx.type_of(imp).instantiate_identity().skip_normalization());
+        if let Some(tr) = tcx.impl_opt_trait_ref(imp) {
+            tys.extend(tr.skip_binder().args.types());
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    tys.into_iter()
+        .all(|t| plain_core_ty(tcx, env, core, t, &mut seen, 0) && !t.needs_drop(tcx, env))
+}
+
+/// A plain type: `bool`, `char`, a number, `str`, `!`, a reference or raw pointer to a plain type,
+/// a slice, array or tuple of plain types, or a type of `core` without a destructor whose fields
+/// are plain (`PhantomData<T>` when `T` is plain). Pointers are followed to what they point to:
+/// `fmt::Arguments` is pointers to `rt::Argument`, which holds a function pointer. Not plain: type
+/// parameters, function pointers, function items, closures, coroutines, `dyn`, foreign types,
+/// opaque types, and types of other crates.
+fn plain_core_ty<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    env: TypingEnv<'tcx>,
+    core: rustc_hir::def_id::CrateNum,
+    ty: rustc_middle::ty::Ty<'tcx>,
+    seen: &mut std::collections::HashSet<rustc_middle::ty::Ty<'tcx>>,
+    depth: usize,
+) -> bool {
+    if depth > 64 {
+        return false;
+    }
+    let ty = tcx.erase_and_anonymize_regions(ty);
+    let Ok(ty) =
+        tcx.try_normalize_erasing_regions(env, rustc_middle::ty::Unnormalized::new_wip(ty))
+    else {
+        return false;
+    };
+    // (a type seen before is being checked further up: the result is the conjunction)
+    if !seen.insert(ty) {
+        return true;
+    }
+    let mut rec = |t: rustc_middle::ty::Ty<'tcx>| plain_core_ty(tcx, env, core, t, seen, depth + 1);
+    match ty.kind() {
+        TyKind::Bool
+        | TyKind::Char
+        | TyKind::Int(_)
+        | TyKind::Uint(_)
+        | TyKind::Float(_)
+        | TyKind::Str
+        | TyKind::Never => true,
+        TyKind::Ref(_, t, _) | TyKind::RawPtr(t, _) | TyKind::Slice(t) | TyKind::Array(t, _) => {
+            rec(*t)
+        }
+        TyKind::Pat(t, _) => rec(*t),
+        TyKind::Tuple(ts) => ts.iter().all(|t| rec(t)),
+        TyKind::Adt(adt, args) => {
+            if adt.did().krate != core {
+                return false;
+            }
+            if adt.has_dtor(tcx) || adt.async_destructor(tcx).is_some() {
+                return false;
+            }
+            if Some(adt.did()) == tcx.lang_items().phantom_data() {
+                return args.types().all(|t| rec(t));
+            }
+            adt.all_fields().all(|fd| rec(fd.ty(tcx, args).skip_normalization()))
+        }
+        _ => false,
+    }
 }

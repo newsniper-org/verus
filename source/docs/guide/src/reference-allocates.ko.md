@@ -930,6 +930,33 @@ impl이면 그 impl 자신의 bound로 이어 갑니다(`Vec<L>: PartialEq`에�
 검증기의 검사가 이미 거부합니다. vstd 명세에 `deallocates_when` 조건이 없기 때문입니다. 이 검사는 그것에
 기대지 않고, 이 crate의 타입으로 인스턴스화한 다른 crate의 엄격한 함수도 다룹니다.
 
+## `core` 함수의 명세
+
+`-V alloc-check`에서, `core` 함수의 명세(`assume_specification`)는 그 함수가 할당기에 닿을 수 없는
+함수이면, 따로 쓰지 않는 한 할당도 해제도 세지 않습니다.
+
+* 진짜 `core`의 함수입니다(`Sized` lang item의 crate이고, 이름이 `core`이며, 위처럼 sysroot에서 온 것).
+  검증하는 crate(`--is-core`)의 함수가 아니고, foreign 함수(`core::arch::nvptx::malloc`이 그런 것),
+  intrinsic, `core::arch`의 함수, C 가변 인자 함수도 아닙니다.
+* 자기나 impl의 타입 매개변수가 없습니다(lifetime과 상수는 괜찮습니다). 그래서 trait bound를 통해
+  부를 코드를 받지 않습니다.
+* 매개변수와 결과의 타입(과 impl의 타입, trait 인자)이 *평범*합니다. `bool`, `char`, 수, `str`, `!`,
+  평범한 타입에 대한 참조와 raw pointer, 평범한 타입의 slice·배열·tuple, 그리고 소멸자가 없고 필드가
+  평범한 `core`의 타입(`T`가 평범하면 `PhantomData<T>`)입니다. 포인터는 가리키는 것까지 따라갑니다.
+  그래서 함수 포인터, 클로저, `dyn`, 타입 매개변수, 다른 crate의 타입은 평범하지 않습니다. `Waker`와
+  `Context`(함수 포인터 vtable), `Formatter`(`&mut dyn Write`), `fmt::Arguments`(인자 formatter를
+  가리키는 포인터), `io::Error`(소멸자, 그리고 포인터 뒤의 hook)도 그렇습니다.
+
+```rust
+assume_specification[ u32::rotate_left ](x: u32, n: u32) -> u32;
+// `allocates 0 deallocates 0`으로 셉니다
+```
+
+쓴 상한은 그대로 둡니다(`allocates 1`은 `allocates 1`). 이 기본값은 unwinding에 대해서는 아무것도
+말하지 않습니다. (`-V alloc-check-strict`가 요구하는 것처럼) `no_unwind`인 호출자는 명세에 `no_unwind`가
+있는 함수만 부를 수 있습니다. vstd는 `core` 함수의 상한을 명시적으로 씁니다. 이 기본값은 crate가 스스로
+쓰는 명세를 위한 것입니다.
+
 ## 라이브러리와 다른 crate
 
 import한 crate의 상한은 그 crate가 다음 조건으로 검증되었을 때만 신뢰합니다.
@@ -986,6 +1013,12 @@ overflow가 unwind할 수 있는 `panic!`이기 때문입니다. 그래서 실�
   내부 테스트 모드에서는 넘기지 않으므로, 그때는 명령줄에 준 것을 신뢰합니다. -V alloc-check로 검증하는
   crate는 이 이름을 쓸 수 없습니다. 다만 `--is-vstd`로 검증하는 crate는 `vstd`입니다(그때는 자기
   `external_body` drop과 불투명 타입을 신뢰하며, `--no-cheating`은 `--is-vstd`를 거부합니다)
+* `core` 함수 명세의 기본 상한에 대해("`core` 함수의 명세" 참고): `core`에는 할당기가 없고, `core`가
+  부르는 C 함수(`memcpy`, `memmove`, `memset`, `memcmp`, `bcmp`, `strlen`, 수학 함수, 컴파일러 보조
+  함수)도 할당기를 부르지 않는다는 것. 그래서 프로그램이 이것들을 할당하는 것으로 바꿔서는 안 됩니다(검증된
+  코드도 이것에 기댑니다. rustc가 move에 `memcpy`를 부르기 때문입니다). 그리고 평범한 시그니처의 `core`
+  함수가 받은 포인터나 정수를 통해 코드를 부르지 않는다는 것(`core` 1.100의 소스로 확인했습니다. 그렇게
+  하는 `Waker`와 `io::Error`는 평범하지 않습니다)
 * vstd가 기본 타입에 대해 제공하는 연산자 표시 trait(`FipAdd`, `FipOrd` 등)의 impl
 * toolchain의 std(신뢰하는 drop과 불투명 타입)
 * Verus 자신의 매크로(`verus!`, `#[verus_spec]` 등 `verus_builtin_macros`의 매크로와 vstd의 매크로).

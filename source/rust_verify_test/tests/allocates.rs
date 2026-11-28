@@ -3207,3 +3207,68 @@ test_verify_one_file_with_options! {
         }
     } => Err(err) => assert_vir_error_msg(err, "must be `no_unwind`")
 }
+
+// A specification of a function of `core` whose signature is plain counts no allocations and no
+// deallocations unless it says otherwise (`core` has no allocator)
+test_verify_one_file_with_options! {
+    #[test] alloc_check_core_plain_default ["vstd", "-V alloc-check"] => verus_code! {
+        use vstd::prelude::*;
+        pub assume_specification[ u8::is_ascii_digit ](x: &u8) -> bool;
+        pub assume_specification[ u32::rotate_left ](x: u32, n: u32) -> u32;
+        pub assume_specification[ char::to_digit ](c: char, radix: u32) -> Option<u32>;
+        pub assume_specification[ core::hint::spin_loop ]();
+        pub assume_specification[ <u32 as core::convert::From<char>>::from ](c: char) -> u32;
+        fn f(c: char) -> (r: bool)
+            allocates 0
+            deallocates 0
+        {
+            let a = 7u8.is_ascii_digit();
+            let b = 3u32.rotate_left(2);
+            let d = c.to_digit(10);
+            let e = u32::from(c);
+            core::hint::spin_loop();
+            a
+        }
+    } => Ok(())
+}
+
+test_verify_one_file_with_options! {
+    // a stated bound is kept
+    #[test] alloc_check_core_plain_default_stated_bound_kept ["vstd", "-V alloc-check"] => verus_code! {
+        use vstd::prelude::*;
+        pub assume_specification[ u32::swap_bytes ](x: u32) -> u32 allocates 1;
+        fn f() -> (r: u32) allocates 0 { 3u32.swap_bytes() }
+    } => Err(err) => assert_error_msgs(err, &["postcondition not satisfied"])
+}
+
+test_verify_one_file_with_options! {
+    // a type parameter can bring in code that allocates
+    #[test] alloc_check_core_default_not_generic ["vstd", "-V alloc-check"] => verus_code! {
+        use vstd::prelude::*;
+        pub assume_specification<T>[ core::convert::identity::<T> ](x: T) -> T;
+        fn f() -> (r: u8) allocates 0 { core::convert::identity(3u8) }
+    } => Err(err) => assert_vir_error_msg(err, "has no `allocates` specification")
+}
+
+test_verify_one_file_with_options! {
+    // `Formatter` holds a `&mut dyn Write`
+    #[test] alloc_check_core_default_not_formatter ["vstd", "-V alloc-check"] => verus_code! {
+        use vstd::prelude::*;
+        pub assume_specification<'a>[ core::fmt::Formatter::<'a>::pad ](f: &mut core::fmt::Formatter<'a>, s: &str) -> core::fmt::Result;
+        fn f(fm: &mut core::fmt::Formatter) -> (r: core::fmt::Result) allocates 0 { fm.pad("x") }
+    } => Err(err) => assert_vir_error_msg(err, "has no `allocates` specification")
+}
+
+test_verify_one_file_with_options! {
+    // `io::Error` hides a hook and boxed errors behind a pointer (and has a destructor)
+    #[test] alloc_check_core_default_not_io_error ["vstd", "-V alloc-check"] => verus_code! {
+        use vstd::prelude::*;
+        #[verifier::external_type_specification]
+        #[verifier::external_body]
+        pub struct ExIoError(std::io::Error);
+        #[verifier::external_type_specification]
+        pub struct ExErrorKind(std::io::ErrorKind);
+        pub assume_specification[ std::io::Error::kind ](e: &std::io::Error) -> std::io::ErrorKind;
+        fn f(e: &std::io::Error) -> (r: std::io::ErrorKind) allocates 0 { e.kind() }
+    } => Err(err) => assert_vir_error_msg(err, "has no `allocates` specification")
+}

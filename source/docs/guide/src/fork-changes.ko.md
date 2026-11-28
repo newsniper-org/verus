@@ -163,6 +163,9 @@ tactic 관련 기능을 예제를 따라 한 단계씩 익히려면 [따라 하�
   오류였습니다.
 * **`no_unwind when true`**는 [참조 문서](./reference-unwind-sig.md)대로 `no_unwind`입니다. 그래서
   `-V alloc-check-strict`가 받아들입니다.
+* **`core` 함수의 명세**는 `-V alloc-check`에서, 그 함수가 할당기에 닿을 수 없으면(타입 매개변수가 없고,
+  시그니처가 평범하며, foreign이 아님) 기본으로 할당도 해제도 세지 않습니다([`core` 함수의
+  명세](./reference-allocates.ko.md#core-함수의-명세) 참고).
 * **vstd.** 위의 모듈 말고도, std 명세에 `allocates` 상한이 붙었습니다. `vstd::std_specs::ptr`는
   `ptr::NonNull`을 명세합니다. 기준 커밋 시점에 병합되지 않았던 업스트림 pull request #3258에서 가져왔습니다.
 

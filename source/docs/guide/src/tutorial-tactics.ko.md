@@ -107,7 +107,7 @@ proof fn t_apply(x: int, y: int) {
 - 블록 없는 `split()` 뒤의 step은 *각 부분마다* 실행됩니다.
 
 **해 보기.** 두 번째 assertion에서 `apply(lemma_f(f(x)));`를 지워 보세요. `have`가 실패하고, note가
-`from the tactic step `have``라고 알려 줍니다.
+``from the tactic step `have` ``라고 알려 줍니다.
 
 ## 3단계: `forall`과 `==>` — `intro()`
 
@@ -621,7 +621,7 @@ rlimit은 기계와 solver에 따라 달라서 소스에 박아 두기 곤란할
              rlimit = 10
    ```
 
-3. 그대로 붙여 넣으면 적용됩니다: `note: 1 hint from `…/.verus-hints` applied`.
+3. 그대로 붙여 넣으면 적용됩니다: ``note: 1 hint from `…/.verus-hints` applied``.
 
 4. 함수를 고치면 hash가 맞지 않아 hint가 적용되지 않고, 경고가 새 hash를 보여 줍니다. CI에서는
    `-V hints-locked`를 주면 이것이 오류가 됩니다.
@@ -673,7 +673,7 @@ note: triage (2/3): postcondition not satisfied: not proved alone: the solver an
 
 | 오류 | 뜻과 대처 |
 |---|---|
-| `note: from the tactic step `X` (..)` | 그 step이 만든 assertion이 실패했습니다. 괄호 안이 어느 부분·경우인지입니다 |
+| ``note: from the tactic step `X` (..)`` | 그 step이 만든 assertion이 실패했습니다. 괄호 안이 어느 부분·경우인지입니다 |
 | "`split`: the goal `..` is not a conjunction (`&&`, `&&&`), an `<==>` or an `if`" | goal 모양이 맞지 않습니다. 함수 호출이면 `unfold(f)`를 앞에 두고, `show()`로 goal을 보세요 |
 | "write the type of `k` where `k` is bound" | datatype 귀납의 변수에 타입을 써 주세요(`let k: List = ..`) |
 | "`induct(i)`: `i` is an `int`; write `induct(i, from(lo))`" | `int`에는 시작점이 필요합니다 |
