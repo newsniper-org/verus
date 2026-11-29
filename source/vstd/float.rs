@@ -119,6 +119,51 @@ impl FloatBitsProperties for f64 {
     }
 }
 
+// fork (fip+float): f16 (IEEE binary16: sign bit 0x8000, infinity 0x7c00)
+#[cfg(verus_keep_ghost)]
+impl FloatBitsProperties for f16 {
+    type Bits = u16;
+
+    open spec fn to_bits_spec(&self) -> u16 {
+        f16_to_bits(*self)
+    }
+
+    open spec fn to_bits_abs_spec(&self) -> u16 {
+        let bits = self.to_bits_spec();
+        if bits >= 0x8000 {
+            (bits - 0x8000) as u16
+        } else {
+            bits
+        }
+    }
+
+    // Sign bit is true (may apply to zero, subnormal, normal, infinite, NaN)
+    open spec fn is_sign_negative_spec(&self) -> bool {
+        self.to_bits_spec() >= 0x8000
+    }
+
+    open spec fn is_finite_spec(&self) -> bool {
+        self.to_bits_abs_spec() < 0x7c00
+    }
+
+    open spec fn is_infinite_spec(&self) -> bool {
+        self.to_bits_abs_spec() == 0x7c00
+    }
+
+    open spec fn is_nan_spec(&self) -> bool {
+        self.to_bits_abs_spec() > 0x7c00
+    }
+
+    #[verifier::inline]
+    open spec fn bits_eq(self, other: f16) -> bool {
+        self == other
+    }
+
+    open spec fn same_value(self, other: f16) -> bool {
+        self.bits_eq(other) || (self.is_nan_spec() && other.is_nan_spec())
+    }
+}
+
 /// `bits_eq` is the equality of the bit patterns.
 pub proof fn lemma_f32_bits_eq(a: f32, b: f32)
     ensures
@@ -188,6 +233,55 @@ pub proof fn lemma_f64_ieee_eq(a: f64, b: f64)
         a.ieee_eq(b) ==> a.same_value(b) || (a.ieee_is_zero() && b.ieee_is_zero()),
 {
 }
+
+/// `bits_eq` is the equality of the bit patterns.
+#[cfg(verus_keep_ghost)]
+pub proof fn lemma_f16_bits_eq(a: f16, b: f16)
+    ensures
+        a.bits_eq(b) <==> a.to_bits_spec() == b.to_bits_spec(),
+{
+}
+
+/// `same_value` is an equivalence relation.
+#[cfg(verus_keep_ghost)]
+pub proof fn lemma_f16_same_value_equivalence(a: f16, b: f16, c: f16)
+    ensures
+        a.same_value(a),
+        a.same_value(b) == b.same_value(a),
+        a.same_value(b) && b.same_value(c) ==> a.same_value(c),
+{
+}
+
+/// The bit-level predicates above are the IEEE classification of `f16`.
+#[cfg(verus_keep_ghost)]
+pub proof fn lemma_f16_ieee_classification(a: f16)
+    ensures
+        a.is_nan_spec() == a.ieee_is_nan(),
+        a.is_infinite_spec() == a.ieee_is_infinite(),
+        a.is_finite_spec() == !(a.ieee_is_nan() || a.ieee_is_infinite()),
+{
+}
+
+/// IEEE `==` (`ieee_eq`) is `same_value` on non-NaN values, except that `-0.0` equals `0.0`.
+#[cfg(verus_keep_ghost)]
+pub proof fn lemma_f16_ieee_eq(a: f16, b: f16)
+    ensures
+        a.ieee_eq(b) <==> !a.is_nan_spec() && !b.is_nan_spec() && (a.bits_eq(b) || (a.ieee_is_zero()
+            && b.ieee_is_zero())),
+        a.same_value(b) && !a.is_nan_spec() ==> a.ieee_eq(b),
+        a.ieee_eq(b) ==> a.same_value(b) || (a.ieee_is_zero() && b.ieee_is_zero()),
+{
+}
+
+#[cfg(verus_keep_ghost)]
+pub assume_specification[ <f16 as Clone>::clone ](f: &f16) -> (res: f16)
+    ensures
+        res == f,
+    allocates
+        0int,
+    deallocates
+        0,
+;
 
 pub assume_specification[ <f32 as Clone>::clone ](f: &f32) -> (res: f32)
     ensures

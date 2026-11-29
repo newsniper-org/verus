@@ -6,7 +6,10 @@
     feature(negative_impls),
     feature(unboxed_closures),
     feature(fn_traits),
-    feature(tuple_trait)
+    feature(tuple_trait),
+    // fork (fip+float): f16 (every f16 item below is under `cfg(verus_keep_ghost)`, so that a
+    // plain stable build does not see it)
+    feature(f16)
 )]
 #![cfg_attr(
     // register_tool is only allowed at crate root. Disable this trait during `test_is_core`:
@@ -1269,6 +1272,11 @@ unsafe impl Decimal for f64 {
     #[cfg_attr(verus_keep_ghost, verifier::external)]
     const CONST_DEFAULT: Self = 0.0;
 }
+#[cfg(verus_keep_ghost)]
+unsafe impl Decimal for f16 {
+    #[verifier::external]
+    const CONST_DEFAULT: Self = 0.0;
+}
 
 #[cfg_attr(verus_keep_ghost, rustc_diagnostic_item = "verus::verus_builtin::Chainable")]
 #[cfg_attr(verus_keep_ghost, verifier::sealed)]
@@ -1277,6 +1285,8 @@ unsafe impl<T: Integer> Chainable for T {}
 unsafe impl Chainable for real {}
 unsafe impl Chainable for f32 {}
 unsafe impl Chainable for f64 {}
+#[cfg(verus_keep_ghost)]
+unsafe impl Chainable for f16 {}
 
 // spec literals of the form "33", which could have any Integer type
 #[cfg(verus_keep_ghost)]
@@ -1765,6 +1775,8 @@ impl_ord!([
 impl_ord_self_rhs!([real]);
 impl_ord_self_rhs!([f32]);
 impl_ord_self_rhs!([f64]);
+#[cfg(verus_keep_ghost)]
+impl_ord_self_rhs!([f16]);
 
 impl_unary_op!(SpecNeg, spec_neg, int, [
     int nat
@@ -1775,6 +1787,8 @@ impl_unary_op!(SpecNeg, spec_neg, int, [
 impl_unary_op!(SpecNeg, spec_neg, real, [real]);
 impl_unary_op!(SpecNeg, spec_neg, f32, [f32]);
 impl_unary_op!(SpecNeg, spec_neg, f64, [f64]);
+#[cfg(verus_keep_ghost)]
+impl_unary_op!(SpecNeg, spec_neg, f16, [f16]);
 
 impl_binary_op!(SpecAdd, spec_add, int, [
     int
@@ -1839,6 +1853,15 @@ impl_binary_op_rhs!(SpecAdd, spec_add, Self, Self, [f64]);
 impl_binary_op_rhs!(SpecSub, spec_sub, Self, Self, [f64]);
 impl_binary_op_rhs!(SpecMul, spec_mul, Self, Self, [f64]);
 impl_binary_op_rhs!(SpecEuclideanOrRealDiv, spec_euclidean_or_real_div, Self, Self, [f64]);
+
+#[cfg(verus_keep_ghost)]
+impl_binary_op_rhs!(SpecAdd, spec_add, Self, Self, [f16]);
+#[cfg(verus_keep_ghost)]
+impl_binary_op_rhs!(SpecSub, spec_sub, Self, Self, [f16]);
+#[cfg(verus_keep_ghost)]
+impl_binary_op_rhs!(SpecMul, spec_mul, Self, Self, [f16]);
+#[cfg(verus_keep_ghost)]
+impl_binary_op_rhs!(SpecEuclideanOrRealDiv, spec_euclidean_or_real_div, Self, Self, [f16]);
 
 impl_binary_op_rhs!(SpecBitAnd, spec_bitand, Self, Self, [
     usize u8 u16 u32 u64 u128
@@ -2171,6 +2194,38 @@ impl_ieee_float_cast!(f32, [u8 u16 u32 u64 u128 usize]);
 impl_ieee_float_cast!(f32, [i8 i16 i32 i64 i128 isize]);
 impl_ieee_float_cast!(f64, [u8 u16 u32 u64 u128 usize]);
 impl_ieee_float_cast!(f64, [i8 i16 i32 i64 i128 isize]);
+
+// fork (fip+float): f16
+#[cfg(verus_keep_ghost)]
+mod ieee_f16 {
+    use super::*;
+    impl_ieee_float!([f16]);
+    impl_ieee_float_cast!(f16, [real f32 f64]);
+    impl_ieee_float_cast!(f32, [f16]);
+    impl_ieee_float_cast!(f64, [f16]);
+    impl_ieee_float_cast!(real, [f16]);
+    impl_ieee_float_cast!(f16, [u8 u16 u32 u64 u128 usize]);
+    impl_ieee_float_cast!(f16, [i8 i16 i32 i64 i128 isize]);
+    impl_ieee_float_cast!(u8, [f16]);
+    impl_ieee_float_cast!(u16, [f16]);
+    impl_ieee_float_cast!(u32, [f16]);
+    impl_ieee_float_cast!(u64, [f16]);
+    impl_ieee_float_cast!(u128, [f16]);
+    impl_ieee_float_cast!(usize, [f16]);
+    impl_ieee_float_cast!(i8, [f16]);
+    impl_ieee_float_cast!(i16, [f16]);
+    impl_ieee_float_cast!(i32, [f16]);
+    impl_ieee_float_cast!(i64, [f16]);
+    impl_ieee_float_cast!(i128, [f16]);
+    impl_ieee_float_cast!(isize, [f16]);
+}
+
+#[cfg(verus_keep_ghost)]
+#[verifier::spec]
+#[rustc_diagnostic_item = "verus::verus_builtin::f16_to_bits"]
+pub fn f16_to_bits(_f: f16) -> u16 {
+    unimplemented!()
+}
 
 //
 //

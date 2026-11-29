@@ -10,6 +10,8 @@
 #![allow(unused_features)] // silences spurious warnings for features that cause errors when omitted
 #![allow(rustdoc::invalid_rust_codeblocks)]
 #![cfg_attr(verus_keep_ghost, feature(atomic_internals))]
+// fork (fip+float): f16 specs (every f16 item is under `cfg(verus_keep_ghost)`)
+#![cfg_attr(verus_keep_ghost, feature(f16))]
 #![cfg_attr(verus_keep_ghost, feature(generic_atomic))]
 #![cfg_attr(verus_keep_ghost, feature(core_intrinsics))]
 #![cfg_attr(any(verus_keep_ghost, feature = "allocator"), feature(allocator_ext))]

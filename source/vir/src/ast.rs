@@ -890,6 +890,8 @@ pub enum Constant {
     ByteStr(Arc<Vec<u8>>),
     // Hold unicode values here
     Char(char),
+    /// (fork) Rust representation of f16 constant as u16 bits
+    Float16(u16),
     /// Rust representation of f32 constant as u32 bits
     Float32(u32),
     /// Rust representation of f64 constant as u64 bits
