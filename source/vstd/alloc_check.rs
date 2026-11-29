@@ -102,6 +102,12 @@ unsafe impl AllocFreeDrop for f16 {
 
 }
 
+// fork (fip+float): bfloat16, a `Copy` struct of a u16
+#[cfg(verus_keep_ghost)]
+unsafe impl AllocFreeDrop for core::num::f16b {
+
+}
+
 unsafe impl<'a, T: ?Sized> AllocFreeDrop for &'a T {
 
 }
@@ -406,6 +412,12 @@ unsafe impl NoDeallocDrop for f16 {
 
 }
 
+// fork (fip+float)
+#[cfg(verus_keep_ghost)]
+unsafe impl NoDeallocDrop for core::num::f16b {
+
+}
+
 unsafe impl<'a, T: ?Sized> NoDeallocDrop for &'a T {
 
 }
@@ -704,6 +716,22 @@ unsafe impl<T> FipStrictFrom<T> for T {
 
 }
 
+// fork (fip+float): `From<f16b> for f32` shifts the bits
+#[cfg(verus_keep_ghost)]
+unsafe impl FbipFrom<core::num::f16b> for f32 {
+
+}
+
+#[cfg(verus_keep_ghost)]
+unsafe impl FipFrom<core::num::f16b> for f32 {
+
+}
+
+#[cfg(verus_keep_ghost)]
+unsafe impl FipStrictFrom<core::num::f16b> for f32 {
+
+}
+
 } // verus!
 // (std's `clone` of these types returns a copy of the value, and so does its `clone_from`; their
 // drops do nothing)
@@ -713,6 +741,13 @@ op_marker_impls!([FbipClone, FipClone, FipStrictClone] [
 // fork (fip+float)
 #[cfg(verus_keep_ghost)]
 op_marker_impls!([FbipClone, FipClone, FipStrictClone][f16]);
+// fork (fip+float): bfloat16's `clone` copies, and its `eq`/`partial_cmp` (and so the provided
+// `ne`/`lt`/..) compare without allocating
+#[cfg(verus_keep_ghost)]
+op_marker_impls!([
+    FbipClone, FipClone, FipStrictClone; FbipPartialEq, FipPartialEq, FipStrictPartialEq;
+    FbipPartialOrd, FipPartialOrd, FipStrictPartialOrd
+] [core::num::f16b]);
 
 verus! {
 
