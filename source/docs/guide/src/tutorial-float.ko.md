@@ -1,4 +1,4 @@
-# 따라 하기: 부동소수점 — 세 가지 동등, 분류, 비교, `bit_vector`, 상수 패턴 (fork, `fip+float`)
+# 따라 하기: 부동소수점 — 세 가지 동등, 분류, 비교, `bit_vector`, 상수 패턴, exec 코드 (fork, `fip+float`)
 
 > **fork 확장.** 이 문서는 이 fork의 `fip+float` 브랜치가 `f32`·`f64`에 더한 것을 직접 따라 하며 익히는
 > 안내서입니다. 규칙을 모두 적은 문서는 [부동소수점](./reference-float.ko.md)입니다. 영어판은
@@ -18,7 +18,7 @@
 cd source
 source ../tools/activate
 ./target-verus/release/verus ../examples/guide/float_tutorial.rs --crate-type lib
-#   verification results:: 14 verified, 0 errors
+#   verification results:: 22 verified, 0 errors
 ./target-verus/release/verus ../examples/guide/float_tutorial_errors.rs --crate-type lib
 #   verification results:: 0 verified, 4 errors
 ```
@@ -221,7 +221,91 @@ fn which(x: f32) -> (r: u8)
 - 범위 패턴(`0.0..=1.0`)은 아직 지원하지 않습니다(오류).
 - upstream은 실수 상수 패턴을 모두 거부합니다(#3194, #3195).
 
-## 7단계: 일부러 실패해 보기
+## 7단계: exec 코드
+
+exec 코드의 연산은 spec 연산으로 명세되어 있습니다(vstd의 `float_exec`, 기본으로 켜져 있음).
+
+```rust
+fn add(a: f32, b: f32) -> (r: f32)
+    ensures
+        r.same_value(a.ieee_add(b)),
+{
+    a + b
+}
+
+fn less(a: f64, b: f64) -> (r: bool)
+    ensures
+        r == a.ieee_lt(b),  // exactly; false if either is a NaN
+{
+    a < b
+}
+
+fn negate(x: f32) -> (r: f32)
+    ensures
+        r == -x,  // the sign bit flipped, also of a NaN
+{
+    -x
+}
+
+fn add_small(x: f32, y: f32) -> (z: f32)
+    requires
+        1.0f32 <= x <= 2.0f32,
+        4.0f32 <= y <= 8.0f32,
+    ensures
+        5.0f32 <= z <= 10.0f32,
+{
+    let z = x + y;
+    // `x + y` is not a NaN here, so `z` is exactly `x.ieee_add(y)`
+    assert(5.0f32 <= x.ieee_add(y) <= 10.0f32) by (bit_vector)
+        requires
+            1.0f32 <= x <= 2.0f32,
+            4.0f32 <= y <= 8.0f32,
+    ;
+    z
+}
+```
+
+- `+`, `-`, `*`, `/`(그리고 `+=` 등)의 결과는 IEEE 결과와 `same_value`까지 같습니다. 결과가 NaN이 아니면
+  정확히 같고, NaN이면 부호와 payload는 Rust가 정하지 않습니다.
+- `==`, `<` 등과 `partial_cmp`는 IEEE 비교와 정확히 같고, `-x`는 `ieee_neg`(부호 bit를 뒤집음, NaN도)와
+  정확히 같습니다.
+- IEEE 결과가 NaN이 아니면 `same_value`에서 정확한 값이 나옵니다. NaN이 아니라는 것은 `by(bit_vector)`로
+  보입니다.
+
+`as` 변환:
+
+```rust
+fn to_byte(x: f32) -> (r: u8)
+    ensures
+        x.ieee_is_nan() ==> r == 0,
+        x >= 256.0f32 ==> r == 255,
+        x <= -1.0f32 ==> r == 0,
+{
+    x as u8
+}
+
+fn from_int(n: i32) -> (r: f64)
+    ensures
+        r == n as f64,  // exactly (an i32 fits in an f64)
+{
+    n as f64
+}
+
+fn sign_bit(x: f32) -> (r: bool)
+    ensures
+        r == x.is_sign_negative_spec(),  // the sign bit, also of a NaN
+{
+    x.is_sign_negative()
+}
+```
+
+- 정수는 가장 가까운 실수(같은 거리면 짝수 쪽)로 정확히 바뀝니다.
+- 실수는 0 쪽으로 버린 정수가 됩니다. NaN은 0이고, 범위를 벗어난 값(무한대 포함)은 최솟값이나 최댓값이 됩니다.
+- `f32`↔`f64`는 `same_value`까지 정확합니다(NaN은 어떤 NaN으로 남음).
+- bit만 보거나 바꾸는 메서드는 정확합니다: `to_bits`, `from_bits`, `is_nan`, `is_sign_negative`, `abs`,
+  `copysign` 등.
+
+## 8단계: 일부러 실패해 보기
 
 `examples/guide/float_tutorial_errors.rs`의 예입니다. 각 `// FAILS` 줄이 실패합니다.
 
@@ -264,16 +348,16 @@ proof fn e_same_value(a: f32, b: f32)
 }
 ```
 
-**exec 연산의 결과.** exec 코드에서 실수의 `+`, `*`, `==` 등은 아직 명세가 없습니다. 그래서 결과에 대해
-아무것도 증명할 수 없습니다. 다음 단계(P2)에서 산술은 `same_value`로, 비교는 정확히 이을 예정입니다.
+**NaN 결과가 매번 같다고 기대하기.** 같은 연산을 두 번 돌려도 bit가 다른 두 NaN이 나올 수 있습니다(Rust,
+RFC 3514). 그래서 `x == y`(bit 동등)는 따라 나오지 않습니다. `x.same_value(y)`로 쓰거나, 결과가 NaN이 아닐
+때는 검증됩니다.
 
 ```rust
-fn add(a: f32, b: f32) -> (r: f32)
-    ensures
-        // exec `+` on floats has no specification yet
-        r.same_value(a.ieee_add(b)),  // FAILS
-{
-    a + b
+fn twice(a: f32, b: f32) {
+    let x = a + b;
+    let y = a + b;
+    // if `a + b` is a NaN, the two runs may give NaNs with different bits
+    assert(x == y);  // FAILS
 }
 ```
 
@@ -290,5 +374,7 @@ fn add(a: f32, b: f32) -> (r: f32)
 | 크기 비교 | `a < b` (= `a.ieee_lt(b)`) |
 | bit 연산이 든 사실 | `assert(..) by(bit_vector)`와 `f32_to_bits` |
 | 실수 상수로 분기 | `match x { 0.0 => .., _ => .. }` (IEEE `==`) |
+| exec `a + b`의 결과 | `r.same_value(a.ieee_add(b))`(NaN이 아니면 정확히 같음) |
+| exec `a < b`의 결과 | `r == a.ieee_lt(b)` |
 
 더 자세한 규칙과 신뢰 범위는 [부동소수점](./reference-float.ko.md)에 있습니다.

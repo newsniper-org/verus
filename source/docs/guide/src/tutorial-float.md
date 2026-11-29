@@ -1,4 +1,4 @@
-# Walkthrough: floating point — three equalities, classification, comparisons, `bit_vector`, constant patterns (fork, `fip+float`)
+# Walkthrough: floating point — three equalities, classification, comparisons, `bit_vector`, constant patterns, exec code (fork, `fip+float`)
 
 > **Fork extension.** This walkthrough shows, step by step, what this fork's `fip+float` branch
 > adds for `f32` and `f64`. The full rules are in [Floating point](./reference-float.md). A Korean
@@ -18,7 +18,7 @@ In a built repository (branch `fip+float`):
 cd source
 source ../tools/activate
 ./target-verus/release/verus ../examples/guide/float_tutorial.rs --crate-type lib
-#   verification results:: 14 verified, 0 errors
+#   verification results:: 22 verified, 0 errors
 ./target-verus/release/verus ../examples/guide/float_tutorial_errors.rs --crate-type lib
 #   verification results:: 0 verified, 4 errors
 ```
@@ -224,7 +224,93 @@ fn which(x: f32) -> (r: u8)
 - Range patterns (`0.0..=1.0`) are not supported yet (an error).
 - Upstream rejects all float constant patterns (#3194, #3195).
 
-## Step 7: failing on purpose
+## Step 7: exec code
+
+The operations of exec code are specified in terms of the spec operations (vstd's `float_exec`,
+on by default):
+
+```rust
+fn add(a: f32, b: f32) -> (r: f32)
+    ensures
+        r.same_value(a.ieee_add(b)),
+{
+    a + b
+}
+
+fn less(a: f64, b: f64) -> (r: bool)
+    ensures
+        r == a.ieee_lt(b),  // exactly; false if either is a NaN
+{
+    a < b
+}
+
+fn negate(x: f32) -> (r: f32)
+    ensures
+        r == -x,  // the sign bit flipped, also of a NaN
+{
+    -x
+}
+
+fn add_small(x: f32, y: f32) -> (z: f32)
+    requires
+        1.0f32 <= x <= 2.0f32,
+        4.0f32 <= y <= 8.0f32,
+    ensures
+        5.0f32 <= z <= 10.0f32,
+{
+    let z = x + y;
+    // `x + y` is not a NaN here, so `z` is exactly `x.ieee_add(y)`
+    assert(5.0f32 <= x.ieee_add(y) <= 10.0f32) by (bit_vector)
+        requires
+            1.0f32 <= x <= 2.0f32,
+            4.0f32 <= y <= 8.0f32,
+    ;
+    z
+}
+```
+
+- `+`, `-`, `*`, `/` (and `+=`, ...) give the IEEE result up to `same_value`: exactly, unless the
+  result is a NaN; a NaN result has a sign and payload that Rust leaves open.
+- `==`, `<`, ... and `partial_cmp` are exactly the IEEE comparisons, and `-x` is exactly `ieee_neg`
+  (the sign bit flipped, also of a NaN).
+- When the IEEE result is not a NaN, `same_value` gives the exact value: `by(bit_vector)` shows it
+  is not a NaN.
+
+`as` casts:
+
+```rust
+fn to_byte(x: f32) -> (r: u8)
+    ensures
+        x.ieee_is_nan() ==> r == 0,
+        x >= 256.0f32 ==> r == 255,
+        x <= -1.0f32 ==> r == 0,
+{
+    x as u8
+}
+
+fn from_int(n: i32) -> (r: f64)
+    ensures
+        r == n as f64,  // exactly (an i32 fits in an f64)
+{
+    n as f64
+}
+
+fn sign_bit(x: f32) -> (r: bool)
+    ensures
+        r == x.is_sign_negative_spec(),  // the sign bit, also of a NaN
+{
+    x.is_sign_negative()
+}
+```
+
+- An integer becomes the nearest float (ties to even), exactly.
+- A float becomes an integer rounded toward zero; NaN becomes 0, and out-of-range values (and the
+  infinities) saturate to the minimum or maximum.
+- `f32` to `f64` and back is exact up to `same_value` (a NaN stays some NaN).
+- Methods that only look at or change the bits are exact: `to_bits`, `from_bits`, `is_nan`,
+  `is_sign_negative`, `abs`, `copysign`, ...
+
+## Step 8: failing on purpose
 
 The examples of `examples/guide/float_tutorial_errors.rs`: each `// FAILS` line fails.
 
@@ -268,17 +354,16 @@ proof fn e_same_value(a: f32, b: f32)
 }
 ```
 
-**The results of exec operations.** `+`, `*`, `==` and the others on floats in exec code have no
-specification yet, so nothing can be proved about their results. The next stage (P2) relates
-arithmetic up to `same_value` and comparisons exactly.
+**Expecting a NaN result to be the same every time.** Running the same operation twice can give
+two NaNs with different bits (Rust, RFC 3514), so `x == y` (bit equality) does not follow. It
+verifies with `x.same_value(y)`, or when the result is not a NaN.
 
 ```rust
-fn add(a: f32, b: f32) -> (r: f32)
-    ensures
-        // exec `+` on floats has no specification yet
-        r.same_value(a.ieee_add(b)),  // FAILS
-{
-    a + b
+fn twice(a: f32, b: f32) {
+    let x = a + b;
+    let y = a + b;
+    // if `a + b` is a NaN, the two runs may give NaNs with different bits
+    assert(x == y);  // FAILS
 }
 ```
 
@@ -295,5 +380,7 @@ fn add(a: f32, b: f32) -> (r: f32)
 | order | `a < b` (= `a.ieee_lt(b)`) |
 | facts with bit operations | `assert(..) by(bit_vector)` with `f32_to_bits` |
 | branch on a float constant | `match x { 0.0 => .., _ => .. }` (IEEE `==`) |
+| the result of exec `a + b` | `r.same_value(a.ieee_add(b))` (exact when not a NaN) |
+| the result of exec `a < b` | `r == a.ieee_lt(b)` |
 
 More rules and what is trusted: [Floating point](./reference-float.md).
