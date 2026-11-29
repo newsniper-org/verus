@@ -197,6 +197,13 @@ impl ToDebugSNode for u8 {
     }
 }
 
+// fork (fip+float): `Constant::Float16`
+impl ToDebugSNode for u16 {
+    fn to_node(&self, _opts: &ToDebugSNodeOpts) -> Node {
+        Node::Atom(self.to_string())
+    }
+}
+
 impl ToDebugSNode for u32 {
     fn to_node(&self, _opts: &ToDebugSNodeOpts) -> Node {
         Node::Atom(self.to_string())

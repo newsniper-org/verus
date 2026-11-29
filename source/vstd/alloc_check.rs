@@ -96,6 +96,12 @@ unsafe impl AllocFreeDrop for f64 {
 
 }
 
+// fork (fip+float)
+#[cfg(verus_keep_ghost)]
+unsafe impl AllocFreeDrop for f16 {
+
+}
+
 unsafe impl<'a, T: ?Sized> AllocFreeDrop for &'a T {
 
 }
@@ -391,6 +397,12 @@ unsafe impl NoDeallocDrop for f32 {
 }
 
 unsafe impl NoDeallocDrop for f64 {
+
+}
+
+// fork (fip+float)
+#[cfg(verus_keep_ghost)]
+unsafe impl NoDeallocDrop for f16 {
 
 }
 
@@ -698,6 +710,9 @@ unsafe impl<T> FipStrictFrom<T> for T {
 op_marker_impls!([FbipClone, FipClone, FipStrictClone] [
     u8 u16 u32 u64 u128 usize i8 i16 i32 i64 i128 isize bool char f32 f64
 ]);
+// fork (fip+float)
+#[cfg(verus_keep_ghost)]
+op_marker_impls!([FbipClone, FipClone, FipStrictClone][f16]);
 
 verus! {
 
