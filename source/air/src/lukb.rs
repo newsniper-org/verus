@@ -573,7 +573,7 @@ mod tests {
         assert!(decl_to_lukb(&bv).starts_with("# fallback (const):"));
     }
 
-    fn mk<A>(name: &str, a: A) -> Arc<BinderX<A>> {
+    fn mk<A: Clone>(name: &str, a: A) -> Arc<BinderX<A>> {
         Arc::new(BinderX { name: Arc::new(name.to_string()), a })
     }
 
