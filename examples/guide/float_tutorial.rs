@@ -139,4 +139,69 @@ fn which(x: f32) -> (r: u8)
 }
 
 // ANCHOR_END: match_consts
+// ANCHOR: exec
+fn add(a: f32, b: f32) -> (r: f32)
+    ensures
+        r.same_value(a.ieee_add(b)),
+{
+    a + b
+}
+
+fn less(a: f64, b: f64) -> (r: bool)
+    ensures
+        r == a.ieee_lt(b),  // exactly; false if either is a NaN
+{
+    a < b
+}
+
+fn negate(x: f32) -> (r: f32)
+    ensures
+        r == -x,  // the sign bit flipped, also of a NaN
+{
+    -x
+}
+
+fn add_small(x: f32, y: f32) -> (z: f32)
+    requires
+        1.0f32 <= x <= 2.0f32,
+        4.0f32 <= y <= 8.0f32,
+    ensures
+        5.0f32 <= z <= 10.0f32,
+{
+    let z = x + y;
+    // `x + y` is not a NaN here, so `z` is exactly `x.ieee_add(y)`
+    assert(5.0f32 <= x.ieee_add(y) <= 10.0f32) by (bit_vector)
+        requires
+            1.0f32 <= x <= 2.0f32,
+            4.0f32 <= y <= 8.0f32,
+    ;
+    z
+}
+
+// ANCHOR_END: exec
+// ANCHOR: exec_cast
+fn to_byte(x: f32) -> (r: u8)
+    ensures
+        x.ieee_is_nan() ==> r == 0,
+        x >= 256.0f32 ==> r == 255,
+        x <= -1.0f32 ==> r == 0,
+{
+    x as u8
+}
+
+fn from_int(n: i32) -> (r: f64)
+    ensures
+        r == n as f64,  // exactly (an i32 fits in an f64)
+{
+    n as f64
+}
+
+fn sign_bit(x: f32) -> (r: bool)
+    ensures
+        r == x.is_sign_negative_spec(),  // the sign bit, also of a NaN
+{
+    x.is_sign_negative()
+}
+
+// ANCHOR_END: exec_cast
 } // verus!
