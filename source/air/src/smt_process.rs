@@ -119,19 +119,58 @@ impl SmtProcess {
         {
             Ok(child) => child,
             Err(err) => {
-                eprintln!(
-                    "{}",
+                let executable = solver_info.executable();
+                let var = solver_info.env_path_var;
+                let name = solver_info.executable_name;
+                // Say where the solver was looked for. As in `std::process::Command`, a name
+                // without a separator is searched for (in the PATH), and anything else is a path;
+                // a relative path is resolved against the current directory, which is not
+                // `source/` for every caller (a test runs in its package's directory).
+                let set = match std::env::var_os(var) {
+                    Some(value) if value.to_str().is_none() => {
+                        format!("{var} is set but is not valid UTF-8, so it was ignored")
+                    }
+                    Some(value) if value.is_empty() => format!("{var} is set but empty"),
+                    Some(_) => format!("from {var}"),
+                    None => format!("{var} is not set"),
+                };
+                let lookup = if executable.is_empty() {
+                    String::new()
+                } else if !executable.contains(std::path::is_separator) {
+                    if cfg!(windows) {
+                        "searched in the program's directory, the system directories and the PATH"
+                            .to_string()
+                    } else {
+                        "searched in the PATH".to_string()
+                    }
+                } else if std::path::Path::new(&executable).is_relative() {
+                    match std::env::current_dir() {
+                        Ok(dir) => format!("relative to the current directory `{}`", dir.display()),
+                        Err(_) => "relative to the current directory".to_string(),
+                    }
+                } else {
+                    String::new()
+                };
+                let detail = if lookup.is_empty() { set } else { format!("{set}; {lookup}") };
+                let message = format!(
+                    "error: could not execute {name} process at `{executable}` ({detail}): {err}"
+                );
+                let help = if std::env::var_os(var).is_some() {
                     format!(
-                        "error: could not execute {} process ({})",
-                        solver_info.executable_name, err
+                        "help: {var} must be the path of the {name} executable (or a name to search for in the PATH)"
                     )
-                    .red()
-                );
-                eprintln!(
-                    "help: {name} needs to be in the PATH, or the environment variable {var} must be set to the path of the {name} executable",
-                    name = solver_info.executable_name,
-                    var = solver_info.env_path_var
-                );
+                } else {
+                    format!(
+                        "help: {name} needs to be in the PATH, or the environment variable {var} must be set to the path of the {name} executable"
+                    )
+                };
+                // In a test binary, `exit` would also discard the output libtest has captured, so
+                // the message would never be shown: fail the test with it instead.
+                if cfg!(test) {
+                    panic!("{}\n{}", message, help);
+                }
+                eprintln!("{}", message.red());
+                eprintln!("{}", help);
                 std::process::exit(128);
             }
         };

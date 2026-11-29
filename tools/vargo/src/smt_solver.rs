@@ -85,10 +85,20 @@ impl SmtSolverBinary {
                     SmtSolverType::Cvc5 => return None,
                 }
             }
-            if std::env::var(solver_type.env_var_name()).is_err() && path.is_file() {
-                std::env::set_var(solver_type.env_var_name(), path);
-            }
-            Some(path.to_path_buf())
+            // Pass the solver on as an absolute path, also when the variable was set to a relative
+            // one: cargo runs each test binary in its package's directory (`source/air`, ..), where
+            // the default `./z3` does not resolve, so the solver could not be started there. A
+            // bare name the user set (no directory, so a PATH lookup) is left as it is.
+            let user_bare_name = std::env::var(solver_type.env_var_name()).is_ok()
+                && !file_name.contains(std::path::is_separator);
+            let path = match std::path::absolute(path) {
+                Ok(abs) if path.is_file() && !user_bare_name => {
+                    std::env::set_var(solver_type.env_var_name(), &abs);
+                    abs
+                }
+                _ => path.to_path_buf(),
+            };
+            Some(path)
         };
         let path = find_path_inner();
         if matches!(solver_type, SmtSolverType::Z3) {
