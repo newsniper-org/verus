@@ -3,6 +3,8 @@ pub mod alloc;
 
 pub mod array;
 pub mod atomic;
+// fork (fip+float): core::num::f16b (bfloat16)
+pub mod bfloat;
 pub mod bits;
 pub mod borrow;
 pub mod char;
