@@ -1378,22 +1378,64 @@ pub(crate) fn ieee_float_prelude() -> Vec<Node> {
     )
     .into_iter()
     .chain(crate::def::IEEE_FLOAT_FORMATS.iter().flat_map(|f| ieee_float_definitions(*f)))
+    .chain(ieee_float_cast_types())
     .collect()
 }
 
-/// The default encoding's definitions of the Bool-valued ieee operations of one format, on the
-/// bit pattern `x` (an Int, as floats are encoded): the classification predicates and the
-/// comparisons. They agree with `by(bit_vector)`, where these are SMT-LIB's `fp.isNaN`, `fp.eq`,
-/// `fp.lt`, .. of `to_fp` of the bits, which also depend only on the bits. (The operations that
-/// return a float stay undefined: there, `fp.to_ieee_bv` gives every NaN result one unknown bit
-/// pattern, which no definition on the bits could match.) With S the sign bit, INF the bits of
-/// +infinity and MINN those of the smallest normal number:
+/// The result of an ieee cast has the target type: a bit pattern of the float's width, an
+/// integer in the target's range, or a real. This holds in `by(bit_vector)`, where the result of
+/// a cast is a bitvector of the target's width. One axiom per target type that a cast can have
+/// (rust_verify only casts to and from these), so that no other type is claimed to be inhabited.
+fn ieee_float_cast_types() -> Vec<Node> {
+    let ieee_float_cast = str_to_node(IEEE_FLOAT_CAST);
+    let has_type = str_to_node(HAS_TYPE);
+    let type_id_float = str_to_node(TYPE_ID_FLOAT);
+    let type_id_uint = str_to_node(TYPE_ID_UINT);
+    let type_id_sint = str_to_node(TYPE_ID_SINT);
+    let mut targets: Vec<(String, Node)> = Vec::new();
+    for (width, _, _) in crate::def::IEEE_FLOAT_FORMATS {
+        let w = str_to_node(&width.to_string());
+        targets.push((format!("float{width}"), nodes!([type_id_float][w])));
+    }
+    for bits in [8u32, 16, 32, 64, 128] {
+        let b = str_to_node(&bits.to_string());
+        targets.push((format!("uint{bits}"), nodes!([type_id_uint][b])));
+        targets.push((format!("sint{bits}"), nodes!([type_id_sint][b])));
+    }
+    targets.push(("usize".to_string(), str_to_node(TYPE_ID_USIZE)));
+    targets.push(("isize".to_string(), str_to_node(TYPE_ID_ISIZE)));
+    targets.push(("real".to_string(), str_to_node(TYPE_ID_REAL)));
+    targets
+        .into_iter()
+        .map(|(name, t)| {
+            let q = str_to_node(&format!("prelude_ieee_float_cast_type_{name}"));
+            let k = str_to_node(&format!("skolem_prelude_ieee_float_cast_type_{name}"));
+            nodes!(axiom (forall ((f [str_to_node(TYPE)]) (x Poly)) (!
+                ([has_type] ([ieee_float_cast] f [t.clone()] x) [t])
+                :pattern (([ieee_float_cast] f [t] x))
+                :qid [q]
+                :skolemid [k]
+            )))
+        })
+        .collect()
+}
+
+/// The default encoding's definitions of the ieee operations of one format that depend only on the
+/// bits, on the bit pattern `x` (an Int, as floats are encoded): the classification predicates, the
+/// comparisons and negation. They agree with `by(bit_vector)`, where the predicates are SMT-LIB's
+/// `fp.isNaN`, `fp.eq`, `fp.lt`, .. of `to_fp` of the bits, and negation flips the sign bit of the
+/// bits (bitvector_to_air.rs), also of a NaN, as IEEE 754 and Rust's `-` do. (The arithmetic
+/// operations stay undefined: there, `fp.to_ieee_bv` gives every NaN result one unknown bit
+/// pattern, which no definition on the bits could match. Their results, and negation's, are bit
+/// patterns of the format.) With S the sign bit, INF the bits of +infinity and MINN those of the
+/// smallest normal number:
 /// * nan: INF < x < S or S + INF < x; inf: x = INF or x = S + INF; zero: x = 0 or x = S;
 /// * subnormal: 0 < x < MINN or S < x < S + MINN; normal: MINN <= x < INF or S + MINN <= x < S + INF;
 /// * negative: S <= x <= S + INF (SMT-LIB's isNegative, false on NaN, true on -0);
 ///   positive: x <= INF;
 /// * eq: neither is NaN, and the bits are equal or both are zero;
-/// * lt: neither is NaN, not both zero, and by sign then magnitude; le = lt or eq; gt, ge swapped.
+/// * lt: neither is NaN, not both zero, and by sign then magnitude; le = lt or eq; gt, ge swapped;
+/// * neg: x + S if x < S, else x - S.
 fn ieee_float_definitions((width, exp_bits, sig_bits): (u32, u32, u32)) -> Vec<Node> {
     let type_id_float = str_to_node(TYPE_ID_FLOAT);
     let num = |n: u128| str_to_node(&n.to_string());
@@ -1418,6 +1460,8 @@ fn ieee_float_definitions((width, exp_bits, sig_bits): (u32, u32, u32)) -> Vec<N
     let le = str_to_node(IEEE_FLOAT_LE);
     let gt = str_to_node(IEEE_FLOAT_GT);
     let ge = str_to_node(IEEE_FLOAT_GE);
+    let neg = str_to_node(IEEE_FLOAT_NEG);
+    let u_inv = str_to_node(U_INV);
     let nan_x = nodes!(or (and (< [n_inf] x) (< x [n_s])) (< [n_s_inf] x));
     let nan_y = nodes!(or (and (< [n_inf] y) (< y [n_s])) (< [n_s_inf] y));
     let zero_x = nodes!(or (= x 0) (= x [n_s]));
@@ -1466,7 +1510,41 @@ fn ieee_float_definitions((width, exp_bits, sig_bits): (u32, u32, u32)) -> Vec<N
         binary(&le, "le", nodes!(or[lt_body][eq_body])),
         binary(&gt, "gt", nodes!([lt] [t] y x)),
         binary(&ge, "ge", nodes!([le] [t] y x)),
+        unary(&neg, "neg", nodes!(ite (< x [n_s]) (+ x [n_s]) (- x [n_s]))),
     ]
+    .into_iter()
+    .chain(
+        [
+            IEEE_FLOAT_NEG,
+            IEEE_FLOAT_FLOOR,
+            IEEE_FLOAT_CEIL,
+            IEEE_FLOAT_ROUND,
+            IEEE_FLOAT_ROUND_TIES_EVEN,
+            IEEE_FLOAT_TRUNC,
+        ]
+        .iter()
+        .map(|name| {
+            let f = str_to_node(name);
+            let op = format!("{}_range", name.trim_start_matches("ieee_float_"));
+            nodes!(axiom (forall ((x Int)) (!
+                (=> ([u_inv] [w] x) ([u_inv] [w] ([f] [t] x)))
+                :pattern (([f] [t] x))
+                :qid {q(&op)}
+                :skolemid {k(&op)}
+            )))
+        }),
+    )
+    .chain([IEEE_FLOAT_ADD, IEEE_FLOAT_SUB, IEEE_FLOAT_MUL, IEEE_FLOAT_DIV].iter().map(|name| {
+        let f = str_to_node(name);
+        let op = format!("{}_range", name.trim_start_matches("ieee_float_"));
+        nodes!(axiom (forall ((x Int) (y Int)) (!
+            (=> (and ([u_inv] [w] x) ([u_inv] [w] y)) ([u_inv] [w] ([f] [t] x y)))
+            :pattern (([f] [t] x y))
+            :qid {q(&op)}
+            :skolemid {k(&op)}
+        )))
+    }))
+    .collect()
 }
 
 fn datatype_height_axiom(
