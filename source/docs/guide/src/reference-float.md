@@ -2,7 +2,7 @@
 
 > A walkthrough with examples: [Walkthrough: floating point](./tutorial-float.md).
 
-This page describes what the fork's `fip+float` branch adds for `f32` and `f64`. The work is in
+This page describes what the fork's `fip+float` branch adds for `f16`, `f32` and `f64`. The work is in
 progress: so far the specification language (equalities, classification, comparisons, negation),
 constant patterns, and the specifications of the executable operations (`+`, `<`, `as`, `abs`, ...
 in exec code). A generic model of floats of any format is planned next.
@@ -144,7 +144,7 @@ Not specified yet:
 - Operators whose operands are references of different types: `&f32 + f32`, `f32 * &f32`,
   `x += &y` (rejected with a precondition that cannot be proved) and comparisons of `&&f32`. Dereference
   first: `*a + b`, `*a < *b`.
-- `f16` and `f128`.
+- `f128`.
 
 ### Assuming exact IEEE results (opt-in)
 
@@ -160,6 +160,21 @@ their order or the operation. Rust does not guarantee that: two runs of `a + b` 
 NaNs, and x86_64 and AArch64 pass a NaN operand's payload on. So use it only where no arithmetic
 NaN occurs, or where its bits do not matter. With `float_exec`, it also covers the operators: upstream lowers `a + b` to
 `add_ensures` (#3068), which the module's axioms on `add_spec` alone do not reach.
+
+## `f16`
+
+`f16` (IEEE binary16: 5 exponent bits, 10 stored mantissa bits) has everything above: the ieee
+operations and their definitions on the bits, `f16_to_bits` (vstd: `to_bits_spec`), literals,
+constant patterns, `by(bit_vector)`, and the exec specifications. It is unstable in Rust, so a
+crate that uses it needs `#![feature(f16)]`.
+
+- A decimal literal of type `f16` (spec `spec_literal_decimal::<f16>(..)`, or exec `1.1f16`) is
+  rounded once, from the decimal digits straight to binary16, as rustc does. Rounding through `f32`
+  or `f64` first could give a different value.
+- Every finite `f16` is at most 65504 in magnitude, so an `as` cast to `u16` or wider, or to `i32`
+  or wider, saturates only at the infinities. 65520 and more round to infinity.
+- The rounding methods (`floor`, `ceil`, `round`, `round_ties_even`, `trunc`) of `f16` are in
+  `core`, so their specifications need no `std`.
 
 ## What is trusted
 
