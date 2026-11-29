@@ -15,6 +15,12 @@
 //!   in both encodings).
 //! * `as`: integer to float exactly (round to nearest, ties to even); float to float up to
 //!   `same_value`; float to integer saturating, with NaN to 0, and otherwise rounded toward zero.
+//! * Methods: those that only look at or change the bits exactly (`to_bits`, `from_bits`,
+//!   `is_nan`, `is_sign_negative`, `abs`, `copysign`, `total_cmp`, ..); `max`, `min`, `clamp` and
+//!   `signum` as Rust documents them (which leaves the sign of some zeros and NaNs open); and
+//!   the rounding methods of std (`floor`, `ceil`, `round`, `round_ties_even`, `trunc`) up to
+//!   `same_value`. `sqrt` and `mul_add` have no spec operation to be related to yet, and `%`
+//!   (truncated remainder, not IEEE's `fp.rem`) is not supported.
 //!
 //! Each axiom also carries the operator trait's own contract (`obeys_add_spec() ==> o ==
 //! x.add_spec(y)`, ..), which holds for `x.add(y)` already, so that a module assuming
@@ -38,7 +44,7 @@ use super::std_specs::ops::{
 use core::cmp::Ordering;
 
 macro_rules! float_exec_specs {
-    ($fN:ty, $uN:ty, $mod:ident, $sign:literal) => {
+    ($fN:ty, $uN:ty, $mod:ident, $sign:literal, $max_bits:literal, $one:literal) => {
         verus! {
 
         pub mod $mod {
@@ -48,29 +54,34 @@ macro_rules! float_exec_specs {
 
             pub broadcast axiom fn axiom_add_ensures(x: $fN, y: $fN, o: $fN)
                 ensures
-                    #[trigger] add_ensures::<$fN>(x, y, o) ==> o.same_value(x.ieee_add(y)) && (<$fN as AddSpec>::obeys_add_spec() ==> o == x.add_spec(y)),
+                    #[trigger] add_ensures::<$fN>(x, y, o) ==> o.same_value(x.ieee_add(y))
+                        && (<$fN as AddSpec>::obeys_add_spec() ==> o == x.add_spec(y)),
             ;
 
             pub broadcast axiom fn axiom_sub_ensures(x: $fN, y: $fN, o: $fN)
                 ensures
-                    #[trigger] sub_ensures::<$fN>(x, y, o) ==> o.same_value(x.ieee_sub(y)) && (<$fN as SubSpec>::obeys_sub_spec() ==> o == x.sub_spec(y)),
+                    #[trigger] sub_ensures::<$fN>(x, y, o) ==> o.same_value(x.ieee_sub(y))
+                        && (<$fN as SubSpec>::obeys_sub_spec() ==> o == x.sub_spec(y)),
             ;
 
             pub broadcast axiom fn axiom_mul_ensures(x: $fN, y: $fN, o: $fN)
                 ensures
-                    #[trigger] mul_ensures::<$fN>(x, y, o) ==> o.same_value(x.ieee_mul(y)) && (<$fN as MulSpec>::obeys_mul_spec() ==> o == x.mul_spec(y)),
+                    #[trigger] mul_ensures::<$fN>(x, y, o) ==> o.same_value(x.ieee_mul(y))
+                        && (<$fN as MulSpec>::obeys_mul_spec() ==> o == x.mul_spec(y)),
             ;
 
             pub broadcast axiom fn axiom_div_ensures(x: $fN, y: $fN, o: $fN)
                 ensures
-                    #[trigger] div_ensures::<$fN>(x, y, o) ==> o.same_value(x.ieee_div(y)) && (<$fN as DivSpec>::obeys_div_spec() ==> o == x.div_spec(y)),
+                    #[trigger] div_ensures::<$fN>(x, y, o) ==> o.same_value(x.ieee_div(y))
+                        && (<$fN as DivSpec>::obeys_div_spec() ==> o == x.div_spec(y)),
             ;
 
             // negation: exactly the sign bit flipped
 
             pub broadcast axiom fn axiom_neg_ensures(x: $fN, o: $fN)
                 ensures
-                    #[trigger] neg_ensures::<$fN>(x, o) ==> o == x.ieee_neg() && (<$fN as NegSpec>::obeys_neg_spec() ==> o == x.neg_spec()),
+                    #[trigger] neg_ensures::<$fN>(x, o) ==> o == x.ieee_neg()
+                        && (<$fN as NegSpec>::obeys_neg_spec() ==> o == x.neg_spec()),
             ;
 
             // The operator methods have no precondition on floats (`x.add(y)`, `x.neg()`, ..).
@@ -301,7 +312,189 @@ macro_rules! float_exec_specs {
             #[cfg(not(verus_verify_core))]
             pub assume_specification[ <$fN>::copysign ](x: $fN, sign: $fN) -> (r: $fN)
                 ensures
-                    r.to_bits_spec() as int == x.to_bits_abs_spec() as int + if sign.is_sign_negative_spec() { $sign as int } else { 0int },
+                    r.to_bits_spec() as int == x.to_bits_abs_spec() as int
+                        + if sign.is_sign_negative_spec() { $sign as int } else { 0int },
+                opens_invariants none
+                no_unwind
+                allocates
+                    0int,
+                deallocates
+                    0,
+            ;
+
+            // `max`/`min`: if one argument is a NaN, the other is returned; two NaNs give some NaN;
+            // of two equal values (`0.0` and `-0.0`), either may be returned.
+            #[cfg(not(verus_verify_core))]
+            pub assume_specification[ <$fN>::max ](x: $fN, y: $fN) -> (r: $fN)
+                ensures
+                    x.is_nan_spec() && y.is_nan_spec() ==> r.is_nan_spec(),
+                    x.is_nan_spec() && !y.is_nan_spec() ==> r == y,
+                    !x.is_nan_spec() && y.is_nan_spec() ==> r == x,
+                    !x.is_nan_spec() && !y.is_nan_spec() ==> (r == x || r == y) && r.ieee_eq(
+                        if x.ieee_lt(y) {
+                            y
+                        } else {
+                            x
+                        },
+                    ),
+                opens_invariants none
+                no_unwind
+                allocates
+                    0int,
+                deallocates
+                    0,
+            ;
+
+            #[cfg(not(verus_verify_core))]
+            pub assume_specification[ <$fN>::min ](x: $fN, y: $fN) -> (r: $fN)
+                ensures
+                    x.is_nan_spec() && y.is_nan_spec() ==> r.is_nan_spec(),
+                    x.is_nan_spec() && !y.is_nan_spec() ==> r == y,
+                    !x.is_nan_spec() && y.is_nan_spec() ==> r == x,
+                    !x.is_nan_spec() && !y.is_nan_spec() ==> (r == x || r == y) && r.ieee_eq(
+                        if y.ieee_lt(x) {
+                            y
+                        } else {
+                            x
+                        },
+                    ),
+                opens_invariants none
+                no_unwind
+                allocates
+                    0int,
+                deallocates
+                    0,
+            ;
+
+            // `clamp` panics if a bound is a NaN or `min > max`. A NaN `x` gives a NaN; a zero
+            // result may have either sign when the inputs have zeros of both signs.
+            #[cfg(not(verus_verify_core))]
+            pub assume_specification[ <$fN>::clamp ](x: $fN, min: $fN, max: $fN) -> (r: $fN)
+                requires
+                    !min.is_nan_spec(),
+                    !max.is_nan_spec(),
+                    min.ieee_le(max),
+                ensures
+                    x.is_nan_spec() ==> r.is_nan_spec(),
+                    !x.is_nan_spec() ==> r.ieee_eq(
+                        if x.ieee_lt(min) {
+                            min
+                        } else if x.ieee_gt(max) {
+                            max
+                        } else {
+                            x
+                        },
+                    ),
+                opens_invariants none
+                no_unwind
+                allocates
+                    0int,
+                deallocates
+                    0,
+            ;
+
+            // `signum` of a NaN is `NAN`, whose bits Rust does not specify.
+            #[cfg(not(verus_verify_core))]
+            pub assume_specification[ <$fN>::signum ](x: $fN) -> (r: $fN)
+                ensures
+                    x.is_nan_spec() ==> r.is_nan_spec(),
+                    !x.is_nan_spec() ==> r == if x.is_sign_negative_spec() {
+                        -$one
+                    } else {
+                        $one
+                    },
+                opens_invariants none
+                no_unwind
+                allocates
+                    0int,
+                deallocates
+                    0,
+            ;
+
+            /// The position of `x` in IEEE 754's totalOrder (`total_cmp`): by the bits, with the
+            /// order of the values with the sign bit set reversed, so that
+            /// -NaN < -inf < .. < -0.0 < 0.0 < .. < inf < NaN.
+            pub open spec fn total_order_key(x: $fN) -> int {
+                if (x.to_bits_spec() as int) < ($sign as int) {
+                    x.to_bits_spec() as int + $sign as int
+                } else {
+                    $max_bits as int - x.to_bits_spec() as int
+                }
+            }
+
+            #[cfg(not(verus_verify_core))]
+            pub assume_specification[ <$fN>::total_cmp ](x: &$fN, y: &$fN) -> (r: Ordering)
+                ensures
+                    r == (if total_order_key(*x) < total_order_key(*y) {
+                        Ordering::Less
+                    } else if total_order_key(*x) > total_order_key(*y) {
+                        Ordering::Greater
+                    } else {
+                        Ordering::Equal
+                    }),
+                opens_invariants none
+                no_unwind
+                allocates
+                    0int,
+                deallocates
+                    0,
+            ;
+
+            // rounding to an integral value (std): the IEEE result up to `same_value` (`round`
+            // rounds half-way cases away from zero, `round_ties_even` to even)
+
+            #[cfg(feature = "std")]
+            pub assume_specification[ <$fN>::floor ](x: $fN) -> (r: $fN)
+                ensures
+                    r.same_value(x.ieee_floor()),
+                opens_invariants none
+                no_unwind
+                allocates
+                    0int,
+                deallocates
+                    0,
+            ;
+
+            #[cfg(feature = "std")]
+            pub assume_specification[ <$fN>::ceil ](x: $fN) -> (r: $fN)
+                ensures
+                    r.same_value(x.ieee_ceil()),
+                opens_invariants none
+                no_unwind
+                allocates
+                    0int,
+                deallocates
+                    0,
+            ;
+
+            #[cfg(feature = "std")]
+            pub assume_specification[ <$fN>::round ](x: $fN) -> (r: $fN)
+                ensures
+                    r.same_value(x.ieee_round()),
+                opens_invariants none
+                no_unwind
+                allocates
+                    0int,
+                deallocates
+                    0,
+            ;
+
+            #[cfg(feature = "std")]
+            pub assume_specification[ <$fN>::round_ties_even ](x: $fN) -> (r: $fN)
+                ensures
+                    r.same_value(x.ieee_round_ties_even()),
+                opens_invariants none
+                no_unwind
+                allocates
+                    0int,
+                deallocates
+                    0,
+            ;
+
+            #[cfg(feature = "std")]
+            pub assume_specification[ <$fN>::trunc ](x: $fN) -> (r: $fN)
+                ensures
+                    r.same_value(x.ieee_trunc()),
                 opens_invariants none
                 no_unwind
                 allocates
@@ -316,14 +509,15 @@ macro_rules! float_exec_specs {
     };
 }
 
-float_exec_specs!(f32, u32, f32_exec, 0x8000_0000u32);
-float_exec_specs!(f64, u64, f64_exec, 0x8000_0000_0000_0000u64);
+float_exec_specs!(f32, u32, f32_exec, 0x8000_0000u32, 0xffff_ffffu32, 1.0f32);
+float_exec_specs!(f64, u64, f64_exec, 0x8000_0000_0000_0000u64, 0xffff_ffff_ffff_ffffu64, 1.0f64);
 
-// Casts (`ieee_float_cast` is spec `x as ..`, which the verus macro cannot tell from an integer
-// cast for a macro type parameter). `$lo`/`$hi` are floats that are exactly representable: an `x <= $lo` saturates to the
-// minimum, an `x >= $hi` to the maximum, and every `x` strictly between them rounds toward zero to
-// a value of the integer type (where `ieee_cast`, `fp.to_sbv`/`fp.to_ubv` in `by(bit_vector)`, is
-// specified). Spec `<=` and `>=` on floats are the IEEE comparisons.
+// Casts. `ieee_float_cast` is spec `x as ..`, which the verus macro cannot tell from an integer
+// cast when the type is a macro parameter. `$lo`/`$hi` are floats that are exactly representable:
+// an `x <= $lo` saturates to the minimum, an `x >= $hi` to the maximum, and every `x` strictly
+// between them rounds toward zero to a value of the integer type (where `ieee_cast`,
+// `fp.to_sbv`/`fp.to_ubv` in `by(bit_vector)`, is specified). Spec `<=` and `>=` on floats are the
+// IEEE comparisons.
 macro_rules! float_int_casts {
     ($fN:ty, $iN:ty, $to:ident, $from:ident, $lo:expr, $hi:expr) => {
         verus! {
@@ -343,7 +537,8 @@ macro_rules! float_int_casts {
 
         pub broadcast axiom fn $from(x: $iN, o: $fN)
             ensures
-                #[trigger] float_cast_spec::<$iN, $fN>(x, o) ==> o == ieee_float_cast::<$iN, $fN>(x),
+                #[trigger] float_cast_spec::<$iN, $fN>(x, o)
+                    ==> o == ieee_float_cast::<$iN, $fN>(x),
         ;
 
         } // verus!

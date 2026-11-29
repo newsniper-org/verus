@@ -391,3 +391,155 @@ test_verify_one_file_with_options! {
         }
     } => Err(err) => assert_fails(err, 2)
 }
+
+test_verify_one_file_with_options! {
+    #[test] methods ["vstd"] => verus_code! {
+        use vstd::prelude::*;
+        use vstd::float::*;
+        fn max_min(x: f32, y: f32) {
+            let m = 1.0f32.max(2.0f32);
+            assert(m == 2.0f32);
+            let n = (-1.0f32).min(-0.0f32);
+            assert(n == -1.0f32);
+            let z = (-0.0f32).min(0.0f32);
+            assert(z.ieee_is_zero());
+            let a = x.max(y);
+            assert(!x.is_nan_spec() && y.is_nan_spec() ==> a == x);
+            assert(!x.is_nan_spec() && !y.is_nan_spec() ==> x <= a && y <= a);
+        }
+        fn clamp(x: f64) {
+            let c = 5.0f64.clamp(0.0f64, 1.0f64);
+            assert(c == 1.0f64);
+            let d = x.clamp(0.0f64, 1.0f64);
+            assert(!x.is_nan_spec() ==> 0.0f64 <= d <= 1.0f64);
+            assert(x.is_nan_spec() ==> d.is_nan_spec());
+        }
+        fn signum(x: f32) {
+            let s = (-0.0f32).signum();
+            assert(s == -1.0f32);
+            let t = x.signum();
+            assert(!x.is_nan_spec() ==> (t == 1.0f32 || t == -1.0f32));
+        }
+        fn total_cmp(x: f64) {
+            let o = (-0.0f64).total_cmp(&0.0f64);
+            assert(o == core::cmp::Ordering::Less);
+            let p = f64::from_bits(0x7ff8_0000_0000_0000u64).total_cmp(&f64::from_bits(0x7ff0_0000_0000_0000u64));
+            assert(p == core::cmp::Ordering::Greater);
+            let q = x.total_cmp(&x);
+            assert(q == core::cmp::Ordering::Equal);
+        }
+        fn rounding(x: f32) {
+            let r = 2.5f32.round();
+            assert((2.5f32).ieee_round() == 3.0f32) by(bit_vector);
+            assert(r == 3.0f32);
+            let e = 2.5f32.round_ties_even();
+            assert((2.5f32).ieee_round_ties_even() == 2.0f32) by(bit_vector);
+            assert(e == 2.0f32);
+            let f = (-1.5f32).floor();
+            let c = (-1.5f32).ceil();
+            let t = (-1.5f32).trunc();
+            assert(f.same_value((-1.5f32).ieee_floor()) && c.same_value((-1.5f32).ieee_ceil()) && t.same_value((-1.5f32).ieee_trunc()));
+        }
+    } => Ok(())
+}
+
+test_verify_one_file_with_options! {
+    #[test] methods_fail ["vstd"] => verus_code! {
+        use vstd::prelude::*;
+        use vstd::float::*;
+        // either zero may be returned
+        fn max_of_zeros() {
+            let m = 0.0f32.max(-0.0f32);
+            assert(m == 0.0f32); // FAILS
+        }
+        // `signum` of a NaN is some NaN
+        fn signum_nan(x: f32)
+            requires
+                x.to_bits_spec() == 0x7fc0_0000u32,
+        {
+            let s = x.signum();
+            assert(s == x); // FAILS
+        }
+        fn clamp_nan_bound(x: f32, b: f32)
+            requires
+                b.is_nan_spec(),
+        {
+            let c = x.clamp(0.0f32, b); // FAILS
+        }
+    } => Err(err) => assert_fails(err, 3)
+}
+
+test_verify_one_file_with_options! {
+    // upstream PR #2232's opt-in module (vstd::contrib::assume_ieee_float, the same file); with
+    // float_exec it also covers the operators (upstream lowers `x + y` to `add_ensures` since #3068)
+    #[test] assume_ieee_float ["vstd"] => verus_code! {
+        use vstd::prelude::*;
+        use vstd::std_specs::cmp::{PartialEqSpec, PartialOrdSpec, PartialOrdIs};
+
+        fn test1(x: f32, y: f32) -> (z: f32)
+            requires
+                1.0f32.is_le(&x),
+                x.is_le(&2.0),
+                4.0f32.is_le(&y),
+                y.is_le(&8.0),
+            ensures
+                5.0f32.is_le(&z),
+                z.is_le(&10.0),
+        {
+            broadcast use vstd::contrib::assume_ieee_float::assume_ieee_float;
+
+            let z = x + y;
+            assert(5.0f32.ieee_le(x.ieee_add(y)) && x.ieee_add(y).ieee_le(10.0)) by(bit_vector)
+                requires
+                    1.0f32.ieee_le(x),
+                    x.ieee_le(2.0),
+                    4.0f32.ieee_le(y),
+                    y.ieee_le(8.0);
+            z
+        }
+
+        // the module makes NaN results deterministic (its assumption)
+        fn test_deterministic(x: f32, y: f32) {
+            broadcast use vstd::contrib::assume_ieee_float::assume_ieee_float;
+
+            let a = x + y;
+            let b = x + y;
+            assert(a == b);
+        }
+
+        fn test2(x: f32, y: f32) -> (z: f32)
+            requires
+                1.0f32.is_le(&x),
+                x.is_le(&2.0),
+                4.0f32.is_le(&y),
+                y.is_le(&8.0),
+            ensures
+                5.0f32.is_le(&z),
+                z.is_lt(&10.0),
+        {
+            broadcast use vstd::contrib::assume_ieee_float::assume_ieee_float;
+
+            let z = x + y;
+            assert(5.0f32.ieee_le(x.ieee_add(y)) && x.ieee_add(y).ieee_lt(10.0)) by(bit_vector) // FAILS
+                requires
+                    1.0f32.ieee_le(x),
+                    x.ieee_le(2.0),
+                    4.0f32.ieee_le(y),
+                    y.ieee_le(8.0);
+            z
+        }
+
+        fn sentinel(x: f32, y: f32)
+            ensures
+                false, // FAILS
+        {
+            broadcast use vstd::contrib::assume_ieee_float::assume_ieee_float;
+
+            let a = x + y;
+            let n = -x;
+            let e = x == y;
+            let l = x < y;
+            let m = -n;
+        }
+    } => Err(err) => assert_fails(err, 2)
+}
