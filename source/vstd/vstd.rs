@@ -44,6 +44,8 @@ pub mod compute;
 pub mod contrib;
 pub mod endian;
 pub mod float;
+// fork (fip+float): the executable float operations, linked to the spec ieee operations
+pub mod float_exec;
 pub mod function;
 #[cfg(feature = "std")]
 pub mod future;
@@ -147,6 +149,8 @@ pub broadcast group group_vstd_default {
     std_specs::manually_drop::group_manually_drop_axioms,
     std_specs::iter::group_iter_axioms,
     std_specs::nonzero::group_nonzero_axioms,
+    // fork (fip+float)
+    float_exec::group_float_exec,
     //
     // std_specs for alloc (with or without std)
     //
