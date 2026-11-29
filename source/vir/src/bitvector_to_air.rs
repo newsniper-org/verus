@@ -262,12 +262,18 @@ struct BvExpr {
     bv_typ: BvTyp,
 }
 
+fn float_typ(width: u32) -> BvTyp {
+    let (_, exp_bits, sig_bits) =
+        *crate::def::IEEE_FLOAT_FORMATS.iter().find(|(w, _, _)| *w == width).expect("f32 or f64");
+    BvTyp::Float { exp_bits, sig_bits }
+}
+
 fn f32_typ() -> BvTyp {
-    BvTyp::Float { exp_bits: 8, sig_bits: 24 }
+    float_typ(32)
 }
 
 fn f64_typ() -> BvTyp {
-    BvTyp::Float { exp_bits: 11, sig_bits: 53 }
+    float_typ(64)
 }
 
 /// `BvTyp::Float` expressions are bitvectors of width `exp_bits + sig_bits`.
@@ -488,10 +494,19 @@ fn bv_exp_to_expr(ctx: &Ctx, state: &mut State, exp: &Exp) -> Result<BvExpr, Vir
                 ));
             }
             UnaryOp::FloatToBits => {
-                return Err(error(
-                    &exp.span,
-                    "float-to-bits coercion not supported in `bit_vector` assert",
-                ));
+                // A float is already its IEEE bit pattern here, as in the default encoding (where
+                // `FloatToBits` is the identity too): only the type changes.
+                let bv = bv_exp_to_expr(ctx, state, arg)?;
+                match bv.bv_typ {
+                    BvTyp::Float { exp_bits, sig_bits } => Ok(BvExpr {
+                        expr: bv.expr,
+                        bv_typ: BvTyp::Bv(exp_bits + sig_bits, Extend::Zero),
+                    }),
+                    _ => Err(error(
+                        &exp.span,
+                        "float-to-bits coercion of a non-float in `bit_vector` assert",
+                    )),
+                }
             }
             UnaryOp::HeightTrigger => panic!("internal error: unexpected HeightTrigger"),
             UnaryOp::Trigger(_) => bv_exp_to_expr(ctx, state, arg),
