@@ -642,6 +642,17 @@ fn patexpr_unsupported_type_err<'tcx>(
     pat: &Pat<'tcx>,
 ) -> Result<(), VirErr> {
     let pat_ty = bctx.types.node_type(pat.hir_id);
+    // (fork: an `f32` or `f64` constant is matched with IEEE `==`, as rustc does, not with SMT
+    // equality: see `vir::patterns`. `ty_has_smt_equality` stays false for floats, since it also
+    // decides what exec `==` means.)
+    if matches!(
+        pat_ty.kind(),
+        rustc_middle::ty::TyKind::Float(
+            rustc_middle::ty::FloatTy::F32 | rustc_middle::ty::FloatTy::F64
+        )
+    ) {
+        return Ok(());
+    }
     if !crate::rust_to_vir_base::ty_has_smt_equality(bctx, span, pat_ty)? {
         unsupported_err!(span, format!("equality-testing this type in a pattern: {:?}", pat_ty));
     }
@@ -659,7 +670,9 @@ pub(crate) fn patexpr_to_vir<'tcx>(
     match pat_expr.kind {
         PatExprKind::Lit { lit, negated } => {
             patexpr_unsupported_type_err(bctx, span, pat)?;
-            Ok(PatternX::Expr(lit_to_vir(bctx, span, lit, negated, pat_typ, None)?))
+            // (the type, for a float literal)
+            let ty = Some(bctx.types.node_type(pat.hir_id));
+            Ok(PatternX::Expr(lit_to_vir(bctx, span, lit, negated, pat_typ, ty)?))
         }
         PatExprKind::Path(qpath) => {
             let res = bctx.types.qpath_res(&qpath, pat_expr.hir_id);
