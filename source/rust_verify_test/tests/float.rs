@@ -310,15 +310,18 @@ test_verify_one_file! {
 }
 
 test_verify_one_file! {
+    // fork (fip+float P2): exec `-x` is `ieee_neg`, the sign bit flipped
     #[test] f32_neg verus_code! {
         fn test() {
             let x: f32 = 1.0;
             let y = -x;
+            assert(f32_to_bits(y) == 0xbf80_0000u32);
 
             let x2 = &x;
             let y = -x2;
+            assert(y == -1.0f32);
         }
-    } => Err(err) => assert_vir_error_msg(err, "Verus does not currently support unary negation of floating point")
+    } => Ok(())
 }
 
 test_verify_one_file! {

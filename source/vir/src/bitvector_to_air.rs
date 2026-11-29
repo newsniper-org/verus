@@ -453,6 +453,21 @@ fn bv_exp_to_expr(ctx: &Ctx, state: &mut State, exp: &Exp) -> Result<BvExpr, Vir
                 let expr = float_to_ieee_bits(t_to, Arc::new(ExprX::Unary(op, e_from)));
                 Ok(BvExpr { expr, bv_typ: t_to })
             }
+            UnaryOp::IeeeFloat(crate::ast::IeeeFloatUnaryOp::Neg) => {
+                // Negation flips the sign bit, also of a NaN (IEEE 754 `negate`, Rust's `-`).
+                // Not `fp.neg`: SMT-LIB has a single NaN, so `fp.to_ieee_bv` of it would give
+                // `-NaN` the same bits for every NaN, and contradict the default encoding's
+                // definition on the bits (prelude.rs, `ieee_float_definitions`).
+                let BvExpr { expr, bv_typ } = bv_exp_to_expr(ctx, state, arg)?;
+                let BvTyp::Float { exp_bits, sig_bits } = bv_typ else {
+                    panic!("internal error: ieee_neg of a non-float {:?}", bv_typ)
+                };
+                let width = exp_bits + sig_bits;
+                let sign = (1u128 << (width - 1)).to_string();
+                let sign = Arc::new(ExprX::Const(Constant::BitVec(Arc::new(sign), width)));
+                let expr = Arc::new(ExprX::Binary(air::ast::BinaryOp::BitXor, expr, sign));
+                Ok(BvExpr { expr, bv_typ })
+            }
             UnaryOp::IeeeFloat(fop) => {
                 use crate::ast::IeeeFloatUnaryOp;
                 use air::ast::RoundingMode;
@@ -462,7 +477,7 @@ fn bv_exp_to_expr(ctx: &Ctx, state: &mut State, exp: &Exp) -> Result<BvExpr, Vir
                 let round = |r: RoundingMode| (false, air::ast::UnaryOp::FloatRoundToInt(r));
                 let (is_bool, op) = match fop {
                     IeeeFloatUnaryOp::Cast => unreachable!(),
-                    IeeeFloatUnaryOp::Neg => (false, air::ast::UnaryOp::FloatNeg),
+                    IeeeFloatUnaryOp::Neg => unreachable!(),
                     IeeeFloatUnaryOp::Floor => round(RoundingMode::RTN),
                     IeeeFloatUnaryOp::Ceil => round(RoundingMode::RTP),
                     IeeeFloatUnaryOp::Round => round(RoundingMode::RNA),
