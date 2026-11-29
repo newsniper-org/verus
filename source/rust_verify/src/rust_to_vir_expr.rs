@@ -3196,13 +3196,19 @@ pub(crate) fn expr_to_vir_innermost<'tcx>(
                             &typ_of_expr_adjusted(bctx, expr.span, &arg.hir_id)?,
                             Some(arg_ty),
                         )?));
-                    } else {
+                    } else if matches!(
+                        &*vir::ast_util::undecorate_typ(&expr_typ()?),
+                        TypX::Float(32 | 64)
+                    ) {
                         // `-x` flips the sign bit, also of a NaN (IEEE 754 `negate`, LLVM `fneg`),
-                        // which is what `ieee_neg` is in both encodings (prelude.rs and
-                        // bitvector_to_air.rs), so the result is that spec value exactly.
+                        // which is what `ieee_neg` is in both encodings for f32 and f64
+                        // (prelude.rs and bitvector_to_air.rs), so the result is that spec value
+                        // exactly. f16 and f128 have no ieee definitions.
                         let varg = expr_to_vir_consume(bctx, arg)?;
                         let op = UnaryOp::IeeeFloat(vir::ast::IeeeFloatUnaryOp::Neg);
                         return mk_expr(ExprX::Unary(op, varg));
+                    } else {
+                        unsupported_err!(expr.span, "unary negation of floating point values")
                     };
                 }
 
