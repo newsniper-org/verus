@@ -3,9 +3,9 @@
 > A walkthrough with examples: [Walkthrough: floating point](./tutorial-float.md).
 
 This page describes what the fork's `fip+float` branch adds for `f32` and `f64`. The work is in
-progress: so far the specification language (equalities, classification, comparisons) and
-constant patterns. The executable operations (`+`, `*`, `==`, ... on floats in exec code) are not
-yet tied to these (planned next).
+progress: so far the specification language (equalities, classification, comparisons, negation),
+constant patterns, and the specifications of the executable operations (`+`, `<`, `as`, `abs`, ...
+in exec code). A generic model of floats of any format is planned next.
 
 ## Values
 
@@ -47,10 +47,15 @@ on NaN, and true on `-0.0` (resp. `+0.0`). They differ from vstd's `is_sign_nega
 is the raw sign bit (true on a NaN with the sign bit set).
 
 The definitions are the same formulas as SMT-LIB's floating-point predicates in `by(bit_vector)`,
-checked in both encodings by the tests `float_ieee_defs.rs` (wrong definitions fail in both). The
-operations that return a float (`ieee_add`, `ieee_neg`, ...) stay uninterpreted outside
+checked in both encodings by the tests `float_ieee_defs.rs` (wrong definitions fail in both).
+
+`ieee_neg` (spec `-x`) is defined too: it flips the sign bit, also of a NaN, as IEEE 754's
+`negate` does, and `by(bit_vector)` encodes it the same way. (Upstream uses SMT-LIB's `fp.neg`
+there, which has a single NaN, so `-x` is one unknown bit pattern for every NaN `x`.) The other
+operations that return a float (`ieee_add`, `ieee_floor`, ...) stay uninterpreted outside
 `by(bit_vector)`: there, every NaN result is one unknown bit pattern, which no definition on the
-bits could match.
+bits could match. Their results are bit patterns of the format, and the result of a spec cast has
+the target type.
 
 vstd's lemmas `lemma_f32_ieee_classification`, `lemma_f32_ieee_eq`, `lemma_f32_bits_eq` and
 `lemma_f32_same_value_equivalence` (and the `f64` ones) relate the bit-level predicates of
@@ -83,9 +88,72 @@ fn zero(x: f64) -> (r: bool)
 }
 ```
 
-Range patterns on floats are still rejected. Until exec operations are tied to the definitions,
-`if x == 0.0 { .. }` in exec code proves less than `match x { 0.0 => .. }`: exec `==` on floats is
-still unspecified.
+Range patterns on floats are still rejected.
+
+## Executable operations
+
+vstd's `float_exec` (in the default broadcast group) specifies the operations of exec code by the
+spec operations:
+
+| exec | specification |
+|---|---|
+| `a + b`, `a - b`, `a * b`, `a / b` (and `+=`, ...) | `r.same_value(a.ieee_add(b))`, ... |
+| `a == b`, `!=`, `<`, `<=`, `>`, `>=` | `r == a.ieee_eq(b)`, ... (exactly) |
+| `a.partial_cmp(&b)` | `Less`/`Greater`/`Equal` by `ieee_lt`/`ieee_gt`/`ieee_eq`; `None` if either is a NaN |
+| `-x` | `r == -x`, i.e. `x.ieee_neg()` (exactly) |
+| `n as f32` (an integer `n`) | `r == n as f32` (exactly: round to nearest, ties to even) |
+| `x as f64`, `x as f32` (a float `x`) | `r.same_value(x as f64)`, ... |
+| `x as i32` (a float `x`) | NaN gives 0; `x <= -2^31` gives `i32::MIN`; `x >= 2^31` gives `i32::MAX`; otherwise `x as i32` (round toward zero). The same for the other integer types; `usize`/`isize` by `usize::BITS` |
+| `to_bits`, `from_bits`, `is_nan`, `is_infinite`, `is_finite`, `is_normal`, `is_subnormal`, `is_sign_negative`, `is_sign_positive`, `abs`, `copysign`, `total_cmp` | exactly, by the bits (`is_sign_negative` is the sign bit, not `ieee_is_negative`) |
+| `max`, `min` | a NaN argument gives the other argument; two NaNs give a NaN; otherwise the larger (smaller) by `ieee_lt`, and of `0.0` and `-0.0` either |
+| `clamp` | requires bounds that are not NaNs and `min <= max` (it panics otherwise); a NaN gives a NaN; otherwise the clamped value up to `ieee_eq` (a zero may have either sign) |
+| `signum` | `1.0` or `-1.0` by the sign bit; a NaN for a NaN |
+| `floor`, `ceil`, `round`, `round_ties_even`, `trunc` (std) | `r.same_value(x.ieee_floor())`, ... |
+
+`same_value` is as far as Rust specifies a result: a NaN result has a sign and payload that Rust
+leaves non-deterministic (RFC 3514), and two runs of the same operation can give different NaN
+bits. When the IEEE result is not a NaN, `same_value` gives the exact value, and `by(bit_vector)`
+can show that it is not a NaN:
+
+```rust
+fn add_small(x: f32, y: f32) -> (z: f32)
+    requires
+        1.0f32 <= x <= 2.0f32,
+        4.0f32 <= y <= 8.0f32,
+    ensures
+        5.0f32 <= z <= 10.0f32,
+{
+    let z = x + y;
+    assert(5.0f32 <= x.ieee_add(y) <= 10.0f32) by (bit_vector)
+        requires
+            1.0f32 <= x <= 2.0f32,
+            4.0f32 <= y <= 8.0f32,
+    ;
+    z
+}
+```
+
+So `if x == 0.0 { .. }` in exec code now proves as much as `match x { 0.0 => .. }`.
+
+Not specified yet:
+- `%`: Rust's is the truncated remainder, not IEEE's (SMT-LIB's `fp.rem`), so it has no spec
+  operation to be related to. It is rejected.
+- `sqrt` and `mul_add`: there is no spec operation for them yet.
+- The methods whose precision Rust does not specify (`powf`, `exp`, `sin`, `to_degrees`, ...).
+- `f32::NAN` and the other associated consts.
+
+### Assuming exact IEEE results (opt-in)
+
+`vstd::contrib::assume_ieee_float` (the module of upstream PR #2232, the same file) assumes in
+addition that arithmetic gives exactly `ieee_add` and so on, also the bits of a NaN:
+
+```rust
+broadcast use vstd::contrib::assume_ieee_float::assume_ieee_float;
+```
+
+Rust does not guarantee that (two runs of `a + b` may give different NaNs), so use it only where
+that is known to hold. With `float_exec`, it also covers the operators: upstream lowers `a + b` to
+`add_ensures` (#3068), which the module's axioms on `add_spec` alone do not reach.
 
 ## What is trusted
 
@@ -93,3 +161,11 @@ The definitions in the default encoding are part of the trusted base (`vir/src/p
 `ieee_float_definitions`). They are derived from one table of the formats (exponent and
 significand bits) that the `bit_vector` translation also uses, and checked against `by(bit_vector)`
 by the tests above.
+
+The specifications of the executable operations (`vstd/float_exec.rs`) are axioms. They state what
+Rust documents: IEEE 754 arithmetic rounding to nearest, ties to even; NaN results with
+unspecified bits (RFC 3514); the `as` cast rules of the Reference; and what the methods' docs say.
+One assumption goes beyond the documentation's words: that unary `-` flips the sign bit of a NaN
+too. Rust lists `-` among the operations that keep a NaN's bits "except for possibly changing the
+sign bit"; IEEE 754's `negate` and LLVM's `fneg` flip it. Targets that Rust documents as not
+IEEE-compliant (i586's x87, MIPS's NaN encoding) are not covered.

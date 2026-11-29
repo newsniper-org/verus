@@ -41,14 +41,13 @@ proof fn e_same_value(a: f32, b: f32)
 }
 
 // ANCHOR_END: same_value_fails
-// ANCHOR: exec_fails
-fn add(a: f32, b: f32) -> (r: f32)
-    ensures
-        // exec `+` on floats has no specification yet
-        r.same_value(a.ieee_add(b)),  // FAILS
-{
-    a + b
+// ANCHOR: exec_nan_fails
+fn twice(a: f32, b: f32) {
+    let x = a + b;
+    let y = a + b;
+    // if `a + b` is a NaN, the two runs may give NaNs with different bits
+    assert(x == y);  // FAILS
 }
 
-// ANCHOR_END: exec_fails
+// ANCHOR_END: exec_nan_fails
 } // verus!
