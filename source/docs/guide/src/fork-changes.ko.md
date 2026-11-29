@@ -177,7 +177,10 @@ tactic 관련 기능을 예제를 따라 한 단계씩 익히려면 [따라 하�
     `<`, `<=`, `>`, `>=`). 이 정의는 `by(bit_vector)`와 맞는지 확인합니다.
   - `f32_to_bits`, `f64_to_bits`를 `by(bit_vector)` 안에서 쓸 수 있습니다.
   - vstd에 `bits_eq`와 `same_value`가 생겼습니다.
-  - `f32`, `f64` 상수 패턴을 받고, Rust처럼 IEEE `==`로 맞춥니다([부동소수점](./reference-float.ko.md) 참고).
+  - `f32`, `f64` 상수 패턴을 받고, Rust처럼 IEEE `==`로 맞춥니다.
+  - `ieee_neg`는 두 인코딩에서 모두 부호 bit를 뒤집습니다(NaN도). exec `-x`를 지원합니다.
+  - vstd의 `float_exec`가 exec 연산을 명세합니다. 산술은 `same_value`까지, 비교와 부호 반전은 정확히, `as` 변환
+    (정수로는 포화), `to_bits`, `abs`, `max`, `floor` 같은 메서드([부동소수점](./reference-float.ko.md) 참고).
 * **`core` 함수의 명세**는 `-V alloc-check`에서, 그 함수가 할당기에 닿을 수 없으면(타입 매개변수가 없고,
   시그니처가 평범하며, foreign이 아님) 기본으로 할당도 해제도 세지 않습니다([`core` 함수의
   명세](./reference-allocates.ko.md#core-함수의-명세) 참고).
