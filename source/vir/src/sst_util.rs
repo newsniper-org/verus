@@ -438,6 +438,7 @@ impl ExpX {
                     (format!("b\"{}\"", escaped), 99)
                 }
                 Constant::Char(c) => (format!("'{}'", c), 99),
+                Constant::Float16(c) => (format!("'{}'", c), 99),
                 Constant::Float32(c) => (format!("'{}'", c), 99),
                 Constant::Float64(c) => (format!("'{}'", c), 99),
             },
