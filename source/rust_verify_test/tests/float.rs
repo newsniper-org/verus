@@ -151,50 +151,8 @@ test_verify_one_file_with_options! {
     } => Ok(())
 }
 
-test_verify_one_file_with_options! {
-    #[test] cast_int_to_f16_unsupported ["no-auto-import-verus_builtin"] => code! {
-        #![cfg_attr(verus_keep_ghost, feature(f16))]
-
-        use verus_builtin::*;
-        use verus_builtin_macros::*;
-
-        verus! {
-            fn test_i32_as_f16(n: i32) {
-                let y: f16 = n as f16;
-            }
-        }
-    } => Err(err) => assert_vir_error_msg(err, "Verus does not currently support `as` cast from `i32` to `f16`")
-}
-
-test_verify_one_file_with_options! {
-    #[test] cast_f16_to_int_unsupported ["no-auto-import-verus_builtin"] => code! {
-        #![cfg_attr(verus_keep_ghost, feature(f16))]
-
-        use verus_builtin::*;
-        use verus_builtin_macros::*;
-
-        verus! {
-            fn test_f16_as_i32(f: f16) {
-                let n: i32 = f as i32;
-            }
-        }
-    } => Err(err) => assert_vir_error_msg(err, "Verus does not currently support `as` cast from `f16`")
-}
-
-test_verify_one_file_with_options! {
-    #[test] cast_f16_to_f64_unsupported ["no-auto-import-verus_builtin"] => code! {
-        #![cfg_attr(verus_keep_ghost, feature(f16))]
-
-        use verus_builtin::*;
-        use verus_builtin_macros::*;
-
-        verus! {
-            fn test_f16_as_f64(f: f16) {
-                let d: f64 = f as f64;
-            }
-        }
-    } => Err(err) => assert_vir_error_msg(err, "Verus does not currently support `as` cast from `f16` to `f64`")
-}
+// fork (fip+float): f16 casts are supported now; their rejection tests are for f128 in
+// float_f16.rs
 
 test_verify_one_bv_file! {
     #[test] pointer_sized_float_ieee verus_code! {
@@ -850,7 +808,7 @@ test_verify_one_file! {
         proof fn generic_is_nan<T: IeeeFloat>(x: T) {
             let b = x.ieee_is_nan();
         }
-    } => Err(err) => assert_vir_error_msg(err, "IEEE floating point operations require f32 or f64 operands (got `T`)")
+    } => Err(err) => assert_vir_error_msg(err, "IEEE floating point operations require f16, f32 or f64 operands (got `T`)")
 }
 
 test_verify_one_file! {
@@ -859,5 +817,5 @@ test_verify_one_file! {
         proof fn generic_add<T: IeeeFloat>(x: T) {
             let y = x.ieee_add(x);
         }
-    } => Err(err) => assert_vir_error_msg(err, "IEEE floating point operations require f32 or f64 operands (got `T`)")
+    } => Err(err) => assert_vir_error_msg(err, "IEEE floating point operations require f16, f32 or f64 operands (got `T`)")
 }

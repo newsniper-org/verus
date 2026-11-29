@@ -264,7 +264,7 @@ struct BvExpr {
 
 fn float_typ(width: u32) -> BvTyp {
     let (_, exp_bits, sig_bits) =
-        *crate::def::IEEE_FLOAT_FORMATS.iter().find(|(w, _, _)| *w == width).expect("f32 or f64");
+        *crate::def::IEEE_FLOAT_FORMATS.iter().find(|(w, _, _)| *w == width).expect("ieee format");
     BvTyp::Float { exp_bits, sig_bits }
 }
 
@@ -310,6 +310,10 @@ fn bv_exp_to_expr(ctx: &Ctx, state: &mut State, exp: &Exp) -> Result<BvExpr, Vir
         ExpX::Const(crate::ast::Constant::Bool(b)) => {
             Ok(BvExpr { expr: Arc::new(ExprX::Const(Constant::Bool(*b))), bv_typ: BvTyp::Bool })
         }
+        ExpX::Const(crate::ast::Constant::Float16(i)) => Ok(BvExpr {
+            expr: Arc::new(ExprX::Const(Constant::BitVec(Arc::new(i.to_string()), 16))),
+            bv_typ: float_typ(16),
+        }),
         ExpX::Const(crate::ast::Constant::Float32(i)) => Ok(BvExpr {
             expr: Arc::new(ExprX::Const(Constant::BitVec(Arc::new(i.to_string()), 32))),
             bv_typ: f32_typ(),
@@ -1096,8 +1100,17 @@ fn bv_typ_for_vir_typ(state: &mut State, span: &Span, typ: &Typ) -> Result<BvTyp
     } else if let Some(t) = allowed_bitvector_type(typ) {
         match &*t {
             TypX::Bool => Ok(BvTyp::Bool),
-            TypX::Float(32) => Ok(f32_typ()),
-            TypX::Float(64) => Ok(f64_typ()),
+            TypX::Float(w) if crate::def::IEEE_FLOAT_FORMATS.iter().any(|f| f.0 == *w) => {
+                Ok(float_typ(*w))
+            }
+            TypX::Float(_) => Err(error(
+                span,
+                format!(
+                    "`bit_vector` prover cannot handle type `{:}`",
+                    crate::ast_util::typ_to_diagnostic_str(typ)
+                ),
+            )
+            .help("`bit_vector` handles the floating point types `f16`, `f32` and `f64`")),
             TypX::Real => Ok(BvTyp::Real),
             _ => unreachable!(),
         }

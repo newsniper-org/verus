@@ -5,6 +5,7 @@
 // available to cargo
 extern crate rustc_driver;
 
+extern crate rustc_apfloat;
 extern crate rustc_arena;
 extern crate rustc_ast;
 extern crate rustc_attr_ir;
