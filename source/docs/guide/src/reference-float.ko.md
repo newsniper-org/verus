@@ -139,6 +139,9 @@ fn add_small(x: f32, y: f32) -> (z: f32)
 - `sqrt`, `mul_add`: 대응하는 spec 연산이 아직 없습니다.
 - Rust가 정밀도를 정하지 않은 메서드(`powf`, `exp`, `sin`, `to_degrees` 등).
 - `f32::NAN` 등 연관 상수.
+- 피연산자가 타입이 다른 참조인 연산자: `&f32 + f32`, `f32 * &f32`, `x += &y`(증명할 수 없는 전제 조건으로
+  거부됨)와 `&&f32`의 비교. 먼저 역참조하세요: `*a + b`, `*a < *b`.
+- `f16`, `f128`.
 
 ### 정확한 IEEE 결과 가정하기(opt-in)
 
@@ -149,8 +152,9 @@ fn add_small(x: f32, y: f32) -> (z: f32)
 broadcast use vstd::contrib::assume_ieee_float::assume_ieee_float;
 ```
 
-Rust는 이것을 보장하지 않습니다(`a + b`를 두 번 돌리면 다른 NaN이 나올 수 있음). 그래서 그것이 성립한다고 아는
-곳에서만 쓰세요. `float_exec`와 함께 쓰면 연산자에도 적용됩니다. upstream은 `a + b`를 `add_ensures`로 낮추므로
+이 모듈을 켜면 `+ - * /`가 만드는 NaN은 피연산자나 그 순서, 연산과 상관없이 모두 같은 bit 패턴 하나가 됩니다.
+Rust는 이것을 보장하지 않습니다. `a + b`를 두 번 돌리면 다른 NaN이 나올 수 있고, x86_64와 AArch64는 NaN
+피연산자의 payload를 그대로 넘깁니다. 그래서 산술에서 NaN이 생기지 않거나 그 bit가 상관없을 때만 쓰세요. `float_exec`와 함께 쓰면 연산자에도 적용됩니다. upstream은 `a + b`를 `add_ensures`로 낮추므로
 (#3068), 모듈의 `add_spec` 공리만으로는 연산자에 닿지 않습니다.
 
 ## 신뢰하는 것

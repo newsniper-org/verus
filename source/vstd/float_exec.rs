@@ -84,7 +84,8 @@ macro_rules! float_exec_specs {
                         && (<$fN as NegSpec>::obeys_neg_spec() ==> o == x.neg_spec()),
             ;
 
-            // The operator methods have no precondition on floats (`x.add(y)`, `x.neg()`, ..).
+            // The operator methods have no precondition on floats (`x.add(y)`, `x.neg()`, ..,
+            // with both operands `$fN`; the impls for `&$fN` are not specified here).
 
             pub broadcast axiom fn axiom_add_req(x: $fN, y: $fN)
                 ensures
@@ -628,10 +629,12 @@ pub broadcast axiom fn axiom_from_isize(x: isize, o: f32)
         #[trigger] float_cast_spec::<isize, f32>(x, o) ==> o == x as f32,
 ;
 
-// f32 to f64 is exact, f64 to f32 rounds to nearest (ties to even); a NaN becomes some NaN.
+// f32 to f64 is exact, f64 to f32 rounds to nearest (ties to even); a NaN becomes some NaN,
+// and nothing else does (an f64 too large for f32 becomes an infinity).
 pub broadcast axiom fn axiom_to_f64(x: f32, o: f64)
     ensures
-        #[trigger] float_cast_spec::<f32, f64>(x, o) ==> o.same_value(x as f64),
+        #[trigger] float_cast_spec::<f32, f64>(x, o) ==> o.same_value(x as f64) && o.is_nan_spec()
+            == x.is_nan_spec(),
 ;
 
 pub broadcast group group_f32_casts {
@@ -739,7 +742,8 @@ pub broadcast axiom fn axiom_from_isize(x: isize, o: f64)
 
 pub broadcast axiom fn axiom_to_f32(x: f64, o: f32)
     ensures
-        #[trigger] float_cast_spec::<f64, f32>(x, o) ==> o.same_value(x as f32),
+        #[trigger] float_cast_spec::<f64, f32>(x, o) ==> o.same_value(x as f32) && o.is_nan_spec()
+            == x.is_nan_spec(),
 ;
 
 pub broadcast group group_f64_casts {
