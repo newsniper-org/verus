@@ -193,7 +193,8 @@ The new checks run only when their option is given (`-V alloc-check`, `-V alloc-
   bit, also of a NaN, in both encodings, and exec `-x` is supported; and vstd's `float_exec`
   specifies the exec operations: arithmetic up to `same_value`, comparisons and negation exactly,
   `as` casts (saturating to integers), and methods such as `to_bits`, `abs`, `max` and `floor`;
-  and `f16` has all of this too (see [Floating point](./reference-float.md)).
+  `f16` has all of this too; and bfloat16 (`core::num::f16b`) is specified by its bits and its
+  exact widening to `f32` (see [Floating point](./reference-float.md)).
 * **Specifications of `core` functions** count no allocations and no deallocations by default
   under `-V alloc-check` when the function cannot reach an allocator: no type parameters, a plain
   signature, not foreign (see [Specifications of functions of `core`](./reference-allocates.md#specifications-of-functions-of-core)).
