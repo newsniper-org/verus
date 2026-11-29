@@ -108,13 +108,14 @@ test_verify_one_file! {
 }
 
 test_verify_one_file_with_options! {
+    // fork (fip+float P2): an integer-to-float cast is deterministic (vstd::float_exec)
     #[test] cast_nondeterministic_fail ["vstd"] => verus_code! {
         fn test_nondeterministic(n: i32) {
             let x: f64 = n as f64;
             let y: f64 = n as f64;
-            assert(x == y); // FAILS: each cast is nondeterministic
+            assert(x == y);
         }
-    } => Err(err) => assert_one_fails(err)
+    } => Ok(())
 }
 
 test_verify_one_file! {
@@ -445,7 +446,7 @@ test_verify_one_file! {
             let y = a > b;
             assert(x == y); // FAILS
         }
-    } => Err(err) => assert_fails(err, 10)
+    } => Err(err) => assert_fails(err, 4) // fork (fip+float P2): comparisons are exact
 }
 
 test_verify_one_file! {
@@ -583,7 +584,7 @@ test_verify_one_file! {
             let y = a > b;
             assert(x == y); // FAILS
         }
-    } => Err(err) => assert_fails(err, 10)
+    } => Err(err) => assert_fails(err, 4) // fork (fip+float P2): comparisons are exact
 }
 
 test_verify_one_file! {

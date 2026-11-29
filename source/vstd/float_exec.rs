@@ -1,0 +1,590 @@
+//! fork (fip+float): what the executable floating-point operations compute, in terms of the spec
+//! IEEE operations of `verus_builtin` (`ieee_add`, `ieee_lt`, `ieee_neg`, .., and casts).
+//!
+//! Exec `a + b`, `a < b`, .. on `f32`/`f64` assume upstream's uninterpreted predicates
+//! (`std_specs::ops::add_ensures`, `std_specs::cmp::lt_ensures`, ..) of a fresh result, and an
+//! exec `as` cast assumes `float::float_cast_spec`. The broadcast axioms here (in
+//! `group_vstd_default`) say what those predicates mean:
+//! * Arithmetic: the result is the IEEE result (round to nearest, ties to even) up to
+//!   `same_value`: when the IEEE result is a NaN, the result is some NaN, with a sign and payload
+//!   that Rust leaves non-deterministic (RFC 3514). Each operation gets its own result, so two
+//!   runs of the same NaN-producing operation need not give the same bits.
+//! * Comparisons and `partial_cmp`: exactly the IEEE comparisons (no NaN is involved in a `bool`
+//!   or an `Option<Ordering>`).
+//! * `-x`: exactly `ieee_neg`, the sign bit flipped (also of a NaN; `ieee_neg` is defined that way
+//!   in both encodings).
+//! * `as`: integer to float exactly (round to nearest, ties to even); float to float up to
+//!   `same_value`; float to integer saturating, with NaN to 0, and otherwise rounded toward zero.
+//!
+//! Each axiom also carries the operator trait's own contract (`obeys_add_spec() ==> o ==
+//! x.add_spec(y)`, ..), which holds for `x.add(y)` already, so that a module assuming
+//! `obeys_add_spec()` for floats (`contrib::assume_ieee_float`) also covers `x + y`.
+#![allow(unused_imports)]
+use super::float::FloatBitsProperties;
+#[cfg(verus_keep_ghost)]
+use super::float::{float_cast_spec, ieee_float_cast};
+use super::prelude::*;
+#[cfg(verus_keep_ghost)]
+use super::std_specs::cmp::{PartialEqSpec, PartialOrdSpec};
+#[cfg(verus_keep_ghost)]
+use super::std_specs::cmp::{
+    eq_ensures, ge_ensures, gt_ensures, le_ensures, lt_ensures, ne_ensures, partial_cmp_ensures,
+};
+#[cfg(verus_keep_ghost)]
+use super::std_specs::ops::{
+    AddSpec, DivSpec, MulSpec, NegSpec, SubSpec, add_ensures, div_ensures, mul_ensures,
+    neg_ensures, sub_ensures,
+};
+use core::cmp::Ordering;
+
+macro_rules! float_exec_specs {
+    ($fN:ty, $uN:ty, $mod:ident, $sign:literal) => {
+        verus! {
+
+        pub mod $mod {
+            use super::*;
+
+            // arithmetic: the IEEE result up to `same_value`
+
+            pub broadcast axiom fn axiom_add_ensures(x: $fN, y: $fN, o: $fN)
+                ensures
+                    #[trigger] add_ensures::<$fN>(x, y, o) ==> o.same_value(x.ieee_add(y)) && (<$fN as AddSpec>::obeys_add_spec() ==> o == x.add_spec(y)),
+            ;
+
+            pub broadcast axiom fn axiom_sub_ensures(x: $fN, y: $fN, o: $fN)
+                ensures
+                    #[trigger] sub_ensures::<$fN>(x, y, o) ==> o.same_value(x.ieee_sub(y)) && (<$fN as SubSpec>::obeys_sub_spec() ==> o == x.sub_spec(y)),
+            ;
+
+            pub broadcast axiom fn axiom_mul_ensures(x: $fN, y: $fN, o: $fN)
+                ensures
+                    #[trigger] mul_ensures::<$fN>(x, y, o) ==> o.same_value(x.ieee_mul(y)) && (<$fN as MulSpec>::obeys_mul_spec() ==> o == x.mul_spec(y)),
+            ;
+
+            pub broadcast axiom fn axiom_div_ensures(x: $fN, y: $fN, o: $fN)
+                ensures
+                    #[trigger] div_ensures::<$fN>(x, y, o) ==> o.same_value(x.ieee_div(y)) && (<$fN as DivSpec>::obeys_div_spec() ==> o == x.div_spec(y)),
+            ;
+
+            // negation: exactly the sign bit flipped
+
+            pub broadcast axiom fn axiom_neg_ensures(x: $fN, o: $fN)
+                ensures
+                    #[trigger] neg_ensures::<$fN>(x, o) ==> o == x.ieee_neg() && (<$fN as NegSpec>::obeys_neg_spec() ==> o == x.neg_spec()),
+            ;
+
+            // The operator methods have no precondition on floats (`x.add(y)`, `x.neg()`, ..).
+
+            pub broadcast axiom fn axiom_add_req(x: $fN, y: $fN)
+                ensures
+                    #[trigger] x.add_req(y),
+            ;
+
+            pub broadcast axiom fn axiom_sub_req(x: $fN, y: $fN)
+                ensures
+                    #[trigger] x.sub_req(y),
+            ;
+
+            pub broadcast axiom fn axiom_mul_req(x: $fN, y: $fN)
+                ensures
+                    #[trigger] x.mul_req(y),
+            ;
+
+            pub broadcast axiom fn axiom_div_req(x: $fN, y: $fN)
+                ensures
+                    #[trigger] x.div_req(y),
+            ;
+
+            pub broadcast axiom fn axiom_neg_req(x: $fN)
+                ensures
+                    #[trigger] x.neg_req(),
+            ;
+
+            // comparisons: exactly the IEEE comparisons
+
+            pub broadcast axiom fn axiom_eq_ensures(x: $fN, y: $fN, o: bool)
+                ensures
+                    #[trigger] eq_ensures::<$fN>(x, y, o) ==> o == x.ieee_eq(y),
+            ;
+
+            pub broadcast axiom fn axiom_ne_ensures(x: $fN, y: $fN, o: bool)
+                ensures
+                    #[trigger] ne_ensures::<$fN>(x, y, o) ==> o == !x.ieee_eq(y),
+            ;
+
+            pub broadcast axiom fn axiom_lt_ensures(x: $fN, y: $fN, o: bool)
+                ensures
+                    #[trigger] lt_ensures::<$fN>(x, y, o) ==> o == x.ieee_lt(y),
+            ;
+
+            pub broadcast axiom fn axiom_le_ensures(x: $fN, y: $fN, o: bool)
+                ensures
+                    #[trigger] le_ensures::<$fN>(x, y, o) ==> o == x.ieee_le(y),
+            ;
+
+            pub broadcast axiom fn axiom_gt_ensures(x: $fN, y: $fN, o: bool)
+                ensures
+                    #[trigger] gt_ensures::<$fN>(x, y, o) ==> o == x.ieee_gt(y),
+            ;
+
+            pub broadcast axiom fn axiom_ge_ensures(x: $fN, y: $fN, o: bool)
+                ensures
+                    #[trigger] ge_ensures::<$fN>(x, y, o) ==> o == x.ieee_ge(y),
+            ;
+
+            pub broadcast axiom fn axiom_partial_cmp_ensures(x: $fN, y: $fN, o: Option<Ordering>)
+                ensures
+                    #[trigger] partial_cmp_ensures::<$fN>(x, y, o) ==> o == (if x.ieee_lt(y) {
+                        Some(Ordering::Less)
+                    } else if x.ieee_gt(y) {
+                        Some(Ordering::Greater)
+                    } else if x.ieee_eq(y) {
+                        Some(Ordering::Equal)
+                    } else {
+                        None
+                    }),
+            ;
+
+            pub broadcast group group_float_exec_ops {
+                axiom_add_ensures,
+                axiom_sub_ensures,
+                axiom_mul_ensures,
+                axiom_div_ensures,
+                axiom_neg_ensures,
+                axiom_add_req,
+                axiom_sub_req,
+                axiom_mul_req,
+                axiom_div_req,
+                axiom_neg_req,
+                axiom_eq_ensures,
+                axiom_ne_ensures,
+                axiom_lt_ensures,
+                axiom_le_ensures,
+                axiom_gt_ensures,
+                axiom_ge_ensures,
+                axiom_partial_cmp_ensures,
+            }
+
+            // methods that only look at or change the bits: exact
+
+            #[verifier::allow_in_spec]
+            #[cfg(not(verus_verify_core))]
+            pub assume_specification[ <$fN>::to_bits ](x: $fN) -> $uN
+                returns
+                    x.to_bits_spec(),
+                opens_invariants none
+                no_unwind
+                allocates
+                    0int,
+                deallocates
+                    0,
+            ;
+
+            #[cfg(not(verus_verify_core))]
+            pub assume_specification[ <$fN>::from_bits ](v: $uN) -> (r: $fN)
+                ensures
+                    r.to_bits_spec() == v,
+                opens_invariants none
+                no_unwind
+                allocates
+                    0int,
+                deallocates
+                    0,
+            ;
+
+            #[verifier::allow_in_spec]
+            #[cfg(not(verus_verify_core))]
+            pub assume_specification[ <$fN>::is_nan ](x: $fN) -> bool
+                returns
+                    x.is_nan_spec(),
+                opens_invariants none
+                no_unwind
+                allocates
+                    0int,
+                deallocates
+                    0,
+            ;
+
+            #[verifier::allow_in_spec]
+            #[cfg(not(verus_verify_core))]
+            pub assume_specification[ <$fN>::is_infinite ](x: $fN) -> bool
+                returns
+                    x.is_infinite_spec(),
+                opens_invariants none
+                no_unwind
+                allocates
+                    0int,
+                deallocates
+                    0,
+            ;
+
+            #[verifier::allow_in_spec]
+            #[cfg(not(verus_verify_core))]
+            pub assume_specification[ <$fN>::is_finite ](x: $fN) -> bool
+                returns
+                    x.is_finite_spec(),
+                opens_invariants none
+                no_unwind
+                allocates
+                    0int,
+                deallocates
+                    0,
+            ;
+
+            #[verifier::allow_in_spec]
+            #[cfg(not(verus_verify_core))]
+            pub assume_specification[ <$fN>::is_normal ](x: $fN) -> bool
+                returns
+                    x.ieee_is_normal(),
+                opens_invariants none
+                no_unwind
+                allocates
+                    0int,
+                deallocates
+                    0,
+            ;
+
+            #[verifier::allow_in_spec]
+            #[cfg(not(verus_verify_core))]
+            pub assume_specification[ <$fN>::is_subnormal ](x: $fN) -> bool
+                returns
+                    x.ieee_is_subnormal(),
+                opens_invariants none
+                no_unwind
+                allocates
+                    0int,
+                deallocates
+                    0,
+            ;
+
+            // The sign bit, also of a zero or a NaN (not `ieee_is_negative`, false on a NaN).
+            #[verifier::allow_in_spec]
+            #[cfg(not(verus_verify_core))]
+            pub assume_specification[ <$fN>::is_sign_negative ](x: $fN) -> bool
+                returns
+                    x.is_sign_negative_spec(),
+                opens_invariants none
+                no_unwind
+                allocates
+                    0int,
+                deallocates
+                    0,
+            ;
+
+            #[verifier::allow_in_spec]
+            #[cfg(not(verus_verify_core))]
+            pub assume_specification[ <$fN>::is_sign_positive ](x: $fN) -> bool
+                returns
+                    !x.is_sign_negative_spec(),
+                opens_invariants none
+                no_unwind
+                allocates
+                    0int,
+                deallocates
+                    0,
+            ;
+
+            // The sign bit cleared, also of a NaN.
+            #[cfg(not(verus_verify_core))]
+            pub assume_specification[ <$fN>::abs ](x: $fN) -> (r: $fN)
+                ensures
+                    r.to_bits_spec() == x.to_bits_abs_spec(),
+                opens_invariants none
+                no_unwind
+                allocates
+                    0int,
+                deallocates
+                    0,
+            ;
+
+            // The bits of `x` with the sign bit of `sign`, also for NaNs.
+            #[cfg(not(verus_verify_core))]
+            pub assume_specification[ <$fN>::copysign ](x: $fN, sign: $fN) -> (r: $fN)
+                ensures
+                    r.to_bits_spec() as int == x.to_bits_abs_spec() as int + if sign.is_sign_negative_spec() { $sign as int } else { 0int },
+                opens_invariants none
+                no_unwind
+                allocates
+                    0int,
+                deallocates
+                    0,
+            ;
+
+        }
+
+        } // verus!
+    };
+}
+
+float_exec_specs!(f32, u32, f32_exec, 0x8000_0000u32);
+float_exec_specs!(f64, u64, f64_exec, 0x8000_0000_0000_0000u64);
+
+// Casts (`ieee_float_cast` is spec `x as ..`, which the verus macro cannot tell from an integer
+// cast for a macro type parameter). `$lo`/`$hi` are floats that are exactly representable: an `x <= $lo` saturates to the
+// minimum, an `x >= $hi` to the maximum, and every `x` strictly between them rounds toward zero to
+// a value of the integer type (where `ieee_cast`, `fp.to_sbv`/`fp.to_ubv` in `by(bit_vector)`, is
+// specified). Spec `<=` and `>=` on floats are the IEEE comparisons.
+macro_rules! float_int_casts {
+    ($fN:ty, $iN:ty, $to:ident, $from:ident, $lo:expr, $hi:expr) => {
+        verus! {
+
+        pub broadcast axiom fn $to(x: $fN, o: $iN)
+            ensures
+                #[trigger] float_cast_spec::<$fN, $iN>(x, o) ==> o == (if x.ieee_is_nan() {
+                    0
+                } else if x <= $lo {
+                    <$iN>::MIN
+                } else if x >= $hi {
+                    <$iN>::MAX
+                } else {
+                    ieee_float_cast::<$fN, $iN>(x)
+                }),
+        ;
+
+        pub broadcast axiom fn $from(x: $iN, o: $fN)
+            ensures
+                #[trigger] float_cast_spec::<$iN, $fN>(x, o) ==> o == ieee_float_cast::<$iN, $fN>(x),
+        ;
+
+        } // verus!
+    };
+}
+
+pub mod f32_casts {
+    use super::*;
+
+    float_int_casts!(f32, u8, axiom_to_u8, axiom_from_u8, -1.0f32, 256.0f32);
+    float_int_casts!(f32, u16, axiom_to_u16, axiom_from_u16, -1.0f32, 65536.0f32);
+    float_int_casts!(f32, u32, axiom_to_u32, axiom_from_u32, -1.0f32, 4294967296.0f32);
+    float_int_casts!(f32, u64, axiom_to_u64, axiom_from_u64, -1.0f32, 18446744073709551616.0f32);
+    float_int_casts!(f32, i8, axiom_to_i8, axiom_from_i8, -128.0f32, 128.0f32);
+    float_int_casts!(f32, i16, axiom_to_i16, axiom_from_i16, -32768.0f32, 32768.0f32);
+    float_int_casts!(f32, i32, axiom_to_i32, axiom_from_i32, -2147483648.0f32, 2147483648.0f32);
+    float_int_casts!(
+        f32,
+        i64,
+        axiom_to_i64,
+        axiom_from_i64,
+        -9223372036854775808.0f32,
+        9223372036854775808.0f32
+    );
+    float_int_casts!(
+        f32,
+        i128,
+        axiom_to_i128,
+        axiom_from_i128,
+        -170141183460469231731687303715884105728.0f32,
+        170141183460469231731687303715884105728.0f32
+    );
+
+    verus! {
+
+// 2^128 is not an f32: every f32 below +inf is in range of u128.
+pub broadcast axiom fn axiom_to_u128(x: f32, o: u128)
+    ensures
+        #[trigger] float_cast_spec::<f32, u128>(x, o) ==> o == (if x.ieee_is_nan() {
+            0
+        } else if x <= -1.0f32 {
+            u128::MIN
+        } else if x.ieee_is_infinite() {
+            u128::MAX
+        } else {
+            x as u128
+        }),
+;
+
+pub broadcast axiom fn axiom_from_u128(x: u128, o: f32)
+    ensures
+        #[trigger] float_cast_spec::<u128, f32>(x, o) ==> o == x as f32,
+;
+
+pub broadcast axiom fn axiom_to_usize(x: f32, o: usize)
+    ensures
+        #[trigger] float_cast_spec::<f32, usize>(x, o) ==> {
+            &&& x.ieee_is_nan() ==> o == 0
+            &&& x <= -1.0f32 ==> o == 0
+            &&& usize::BITS == 32 ==> (x >= 4294967296.0f32 ==> o == usize::MAX) && (-1.0f32 < x
+                && x < 4294967296.0f32 ==> o == x as usize)
+            &&& usize::BITS == 64 ==> (x >= 18446744073709551616.0f32 ==> o == usize::MAX) && (
+            -1.0f32 < x && x < 18446744073709551616.0f32 ==> o == x as usize)
+        },
+;
+
+pub broadcast axiom fn axiom_from_usize(x: usize, o: f32)
+    ensures
+        #[trigger] float_cast_spec::<usize, f32>(x, o) ==> o == x as f32,
+;
+
+pub broadcast axiom fn axiom_to_isize(x: f32, o: isize)
+    ensures
+        #[trigger] float_cast_spec::<f32, isize>(x, o) ==> {
+            &&& x.ieee_is_nan() ==> o == 0
+            &&& usize::BITS == 32 ==> (x <= -2147483648.0f32 ==> o == isize::MIN) && (x
+                >= 2147483648.0f32 ==> o == isize::MAX) && (-2147483648.0f32 < x && x
+                < 2147483648.0f32 ==> o == x as isize)
+            &&& usize::BITS == 64 ==> (x <= -9223372036854775808.0f32 ==> o == isize::MIN) && (x
+                >= 9223372036854775808.0f32 ==> o == isize::MAX) && (-9223372036854775808.0f32 < x
+                && x < 9223372036854775808.0f32 ==> o == x as isize)
+        },
+;
+
+pub broadcast axiom fn axiom_from_isize(x: isize, o: f32)
+    ensures
+        #[trigger] float_cast_spec::<isize, f32>(x, o) ==> o == x as f32,
+;
+
+// f32 to f64 is exact, f64 to f32 rounds to nearest (ties to even); a NaN becomes some NaN.
+pub broadcast axiom fn axiom_to_f64(x: f32, o: f64)
+    ensures
+        #[trigger] float_cast_spec::<f32, f64>(x, o) ==> o.same_value(x as f64),
+;
+
+pub broadcast group group_f32_casts {
+    axiom_to_u8,
+    axiom_from_u8,
+    axiom_to_u16,
+    axiom_from_u16,
+    axiom_to_u32,
+    axiom_from_u32,
+    axiom_to_u64,
+    axiom_from_u64,
+    axiom_to_u128,
+    axiom_from_u128,
+    axiom_to_usize,
+    axiom_from_usize,
+    axiom_to_i8,
+    axiom_from_i8,
+    axiom_to_i16,
+    axiom_from_i16,
+    axiom_to_i32,
+    axiom_from_i32,
+    axiom_to_i64,
+    axiom_from_i64,
+    axiom_to_i128,
+    axiom_from_i128,
+    axiom_to_isize,
+    axiom_from_isize,
+    axiom_to_f64,
+}
+
+} // verus!
+}
+
+pub mod f64_casts {
+    use super::*;
+
+    float_int_casts!(f64, u8, axiom_to_u8, axiom_from_u8, -1.0f64, 256.0f64);
+    float_int_casts!(f64, u16, axiom_to_u16, axiom_from_u16, -1.0f64, 65536.0f64);
+    float_int_casts!(f64, u32, axiom_to_u32, axiom_from_u32, -1.0f64, 4294967296.0f64);
+    float_int_casts!(f64, u64, axiom_to_u64, axiom_from_u64, -1.0f64, 18446744073709551616.0f64);
+    float_int_casts!(
+        f64,
+        u128,
+        axiom_to_u128,
+        axiom_from_u128,
+        -1.0f64,
+        340282366920938463463374607431768211456.0f64
+    );
+    float_int_casts!(f64, i8, axiom_to_i8, axiom_from_i8, -128.0f64, 128.0f64);
+    float_int_casts!(f64, i16, axiom_to_i16, axiom_from_i16, -32768.0f64, 32768.0f64);
+    float_int_casts!(f64, i32, axiom_to_i32, axiom_from_i32, -2147483648.0f64, 2147483648.0f64);
+    float_int_casts!(
+        f64,
+        i64,
+        axiom_to_i64,
+        axiom_from_i64,
+        -9223372036854775808.0f64,
+        9223372036854775808.0f64
+    );
+    float_int_casts!(
+        f64,
+        i128,
+        axiom_to_i128,
+        axiom_from_i128,
+        -170141183460469231731687303715884105728.0f64,
+        170141183460469231731687303715884105728.0f64
+    );
+
+    verus! {
+
+pub broadcast axiom fn axiom_to_usize(x: f64, o: usize)
+    ensures
+        #[trigger] float_cast_spec::<f64, usize>(x, o) ==> {
+            &&& x.ieee_is_nan() ==> o == 0
+            &&& x <= -1.0f64 ==> o == 0
+            &&& usize::BITS == 32 ==> (x >= 4294967296.0f64 ==> o == usize::MAX) && (-1.0f64 < x
+                && x < 4294967296.0f64 ==> o == x as usize)
+            &&& usize::BITS == 64 ==> (x >= 18446744073709551616.0f64 ==> o == usize::MAX) && (
+            -1.0f64 < x && x < 18446744073709551616.0f64 ==> o == x as usize)
+        },
+;
+
+pub broadcast axiom fn axiom_from_usize(x: usize, o: f64)
+    ensures
+        #[trigger] float_cast_spec::<usize, f64>(x, o) ==> o == x as f64,
+;
+
+pub broadcast axiom fn axiom_to_isize(x: f64, o: isize)
+    ensures
+        #[trigger] float_cast_spec::<f64, isize>(x, o) ==> {
+            &&& x.ieee_is_nan() ==> o == 0
+            &&& usize::BITS == 32 ==> (x <= -2147483648.0f64 ==> o == isize::MIN) && (x
+                >= 2147483648.0f64 ==> o == isize::MAX) && (-2147483648.0f64 < x && x
+                < 2147483648.0f64 ==> o == x as isize)
+            &&& usize::BITS == 64 ==> (x <= -9223372036854775808.0f64 ==> o == isize::MIN) && (x
+                >= 9223372036854775808.0f64 ==> o == isize::MAX) && (-9223372036854775808.0f64 < x
+                && x < 9223372036854775808.0f64 ==> o == x as isize)
+        },
+;
+
+pub broadcast axiom fn axiom_from_isize(x: isize, o: f64)
+    ensures
+        #[trigger] float_cast_spec::<isize, f64>(x, o) ==> o == x as f64,
+;
+
+pub broadcast axiom fn axiom_to_f32(x: f64, o: f32)
+    ensures
+        #[trigger] float_cast_spec::<f64, f32>(x, o) ==> o.same_value(x as f32),
+;
+
+pub broadcast group group_f64_casts {
+    axiom_to_u8,
+    axiom_from_u8,
+    axiom_to_u16,
+    axiom_from_u16,
+    axiom_to_u32,
+    axiom_from_u32,
+    axiom_to_u64,
+    axiom_from_u64,
+    axiom_to_u128,
+    axiom_from_u128,
+    axiom_to_usize,
+    axiom_from_usize,
+    axiom_to_i8,
+    axiom_from_i8,
+    axiom_to_i16,
+    axiom_from_i16,
+    axiom_to_i32,
+    axiom_from_i32,
+    axiom_to_i64,
+    axiom_from_i64,
+    axiom_to_i128,
+    axiom_from_i128,
+    axiom_to_isize,
+    axiom_from_isize,
+    axiom_to_f32,
+}
+
+} // verus!
+}
+
+verus! {
+
+pub broadcast group group_float_exec {
+    f32_exec::group_float_exec_ops,
+    f64_exec::group_float_exec_ops,
+    f32_casts::group_f32_casts,
+    f64_casts::group_f64_casts,
+}
+
+} // verus!
