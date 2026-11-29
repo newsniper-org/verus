@@ -330,8 +330,8 @@ test_verify_one_file_with_options! {
             assert(a.ieee_neg().ieee_neg() == a);
             assert(b.ieee_neg().ieee_neg() == b);
         }
-        // an unsuffixed ghost `-0.0` is `spec_literal_decimal("0.0")` negated: now the same bits as
-        // the literal `-0.0f32`
+        // `spec_literal_decimal("0.0")` negated (the meaning of an unsuffixed ghost `-0.0`, which
+        // does not type-check today: E0282) has the bits of the literal `-0.0f32`
         proof fn ghost_negative_zero() {
             assert(f32_to_bits(spec_literal_decimal::<f32>("0.0").ieee_neg()) == f32_to_bits(-0.0f32));
         }
