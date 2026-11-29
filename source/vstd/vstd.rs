@@ -12,6 +12,8 @@
 #![cfg_attr(verus_keep_ghost, feature(atomic_internals))]
 // fork (fip+float): f16 specs (every f16 item is under `cfg(verus_keep_ghost)`)
 #![cfg_attr(verus_keep_ghost, feature(f16))]
+// fork (fip+float): core::num::f16b, bfloat16 (std_specs::bfloat, ghost-only)
+#![cfg_attr(verus_keep_ghost, feature(f16b))]
 #![cfg_attr(verus_keep_ghost, feature(generic_atomic))]
 #![cfg_attr(verus_keep_ghost, feature(core_intrinsics))]
 #![cfg_attr(any(verus_keep_ghost, feature = "allocator"), feature(allocator_ext))]
@@ -153,6 +155,7 @@ pub broadcast group group_vstd_default {
     std_specs::nonzero::group_nonzero_axioms,
     // fork (fip+float)
     float_exec::group_float_exec,
+    std_specs::bfloat::group_f16b_axioms,
     //
     // std_specs for alloc (with or without std)
     //
