@@ -141,6 +141,10 @@ Not specified yet:
 - `sqrt` and `mul_add`: there is no spec operation for them yet.
 - The methods whose precision Rust does not specify (`powf`, `exp`, `sin`, `to_degrees`, ...).
 - `f32::NAN` and the other associated consts.
+- Operators whose operands are references of different types: `&f32 + f32`, `f32 * &f32`,
+  `x += &y` (rejected with a precondition that cannot be proved) and comparisons of `&&f32`. Dereference
+  first: `*a + b`, `*a < *b`.
+- `f16` and `f128`.
 
 ### Assuming exact IEEE results (opt-in)
 
@@ -151,8 +155,10 @@ addition that arithmetic gives exactly `ieee_add` and so on, also the bits of a 
 broadcast use vstd::contrib::assume_ieee_float::assume_ieee_float;
 ```
 
-Rust does not guarantee that (two runs of `a + b` may give different NaNs), so use it only where
-that is known to hold. With `float_exec`, it also covers the operators: upstream lowers `a + b` to
+Under it, every NaN that `+ - * /` produce is one and the same bit pattern, whatever the operands,
+their order or the operation. Rust does not guarantee that: two runs of `a + b` may give different
+NaNs, and x86_64 and AArch64 pass a NaN operand's payload on. So use it only where no arithmetic
+NaN occurs, or where its bits do not matter. With `float_exec`, it also covers the operators: upstream lowers `a + b` to
 `add_ensures` (#3068), which the module's axioms on `add_spec` alone do not reach.
 
 ## What is trusted

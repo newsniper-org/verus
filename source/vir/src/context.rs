@@ -272,7 +272,12 @@ fn datatypes_invs(
                     match &*crate::ast_util::undecorate_typ(&field.a.0) {
                         // Should be kept in sync with vir::sst_to_air::typ_invariant
                         TypX::Int(IntRange::Int) => {}
+                        // fork (fip+float): a float field has `uInv` too (typ_invariant), so
+                        // the datatype needs the field invariant, as for an Int field; without it
+                        // `s.f` of a concrete struct had no range, and no `has_type` of its float
+                        // type, which the exec float links of vstd::float_exec require
                         TypX::Int(_)
+                        | TypX::Float(_)
                         | TypX::Dyn(..)
                         | TypX::TypParam(_)
                         | TypX::Projection { .. }
@@ -301,7 +306,6 @@ fn datatypes_invs(
                         TypX::TypeId => {}
                         TypX::Opaque { .. } => {}
                         TypX::Bool => {}
-                        TypX::Float(_) => {}
                         TypX::AnonymousClosure(..) => {}
                         TypX::Air(_) => panic!("datatypes_invs"),
                         TypX::ConstInt(_) => {}

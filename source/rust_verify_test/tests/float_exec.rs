@@ -543,3 +543,61 @@ test_verify_one_file_with_options! {
         }
     } => Err(err) => assert_fails(err, 2)
 }
+
+test_verify_one_file_with_options! {
+    // the f32/f64 fields of a concrete struct or enum have the range of their type (a datatype
+    // field invariant), so the links apply to them as to locals
+    #[test] struct_fields ["vstd"] => verus_code! {
+        use vstd::prelude::*;
+        use vstd::float::*;
+        struct S {
+            f: f32,
+            d: f64,
+        }
+        enum E {
+            A(f32),
+            B,
+        }
+        fn field(s: &S, t: &S) {
+            let r = s.f + 1.0f32;
+            assert(r.same_value(s.f.ieee_add(1.0f32)));
+            let b = s.f < t.f;
+            assert(b == s.f.ieee_lt(t.f));
+            let e = s.d == t.d;
+            assert(e == s.d.ieee_eq(t.d));
+        }
+        fn field_mut(s: &mut S) {
+            let ghost before = s.f;
+            s.f = s.f + 1.0f32;
+            assert(s.f.same_value(before.ieee_add(1.0f32)));
+        }
+        fn variant(e: E) {
+            if let E::A(x) = e {
+                let r = x + 1.0f32;
+                assert(r.same_value(x.ieee_add(1.0f32)));
+            }
+        }
+        proof fn range(s: S) {
+            assert((f32_to_bits(s.f) as int) < 0x1_0000_0000);
+            assert((f64_to_bits(s.d) as int) < 0x1_0000_0000_0000_0000);
+        }
+    } => Ok(())
+}
+
+test_verify_one_file_with_options! {
+    // a float-to-float cast keeps NaN-ness
+    #[test] casts_nan ["vstd"] => verus_code! {
+        use vstd::prelude::*;
+        use vstd::float::*;
+        fn t(x: f32, d: f64)
+            requires
+                x.is_nan_spec(),
+                !d.is_nan_spec(),
+        {
+            let a = x as f64;
+            assert(a.is_nan_spec());
+            let b = d as f32;
+            assert(!b.is_nan_spec());
+        }
+    } => Ok(())
+}
