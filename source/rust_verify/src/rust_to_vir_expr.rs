@@ -642,13 +642,15 @@ fn patexpr_unsupported_type_err<'tcx>(
     pat: &Pat<'tcx>,
 ) -> Result<(), VirErr> {
     let pat_ty = bctx.types.node_type(pat.hir_id);
-    // (fork: an `f32` or `f64` constant is matched with IEEE `==`, as rustc does, not with SMT
-    // equality: see `vir::patterns`. `ty_has_smt_equality` stays false for floats, since it also
-    // decides what exec `==` means.)
+    // (fork: an `f16`, `f32` or `f64` constant is matched with IEEE `==`, as rustc does, not with
+    // SMT equality: see `vir::patterns`. `ty_has_smt_equality` stays false for floats, since it
+    // also decides what exec `==` means.)
     if matches!(
         pat_ty.kind(),
         rustc_middle::ty::TyKind::Float(
-            rustc_middle::ty::FloatTy::F32 | rustc_middle::ty::FloatTy::F64
+            rustc_middle::ty::FloatTy::F16
+                | rustc_middle::ty::FloatTy::F32
+                | rustc_middle::ty::FloatTy::F64
         )
     ) {
         return Ok(());
@@ -3040,7 +3042,7 @@ pub(crate) fn expr_to_vir_innermost<'tcx>(
                         TypX::Int(
                             IntRange::U(_) | IntRange::I(_) | IntRange::USize | IntRange::ISize,
                         ) => true,
-                        TypX::Float(32 | 64) => true,
+                        TypX::Float(16 | 32 | 64) => true,
                         _ => false,
                     };
                     if !(is_supported(t1) && is_supported(t2)) {
@@ -3198,12 +3200,12 @@ pub(crate) fn expr_to_vir_innermost<'tcx>(
                         )?));
                     } else if matches!(
                         &*vir::ast_util::undecorate_typ(&expr_typ()?),
-                        TypX::Float(32 | 64)
+                        TypX::Float(16 | 32 | 64)
                     ) {
                         // `-x` flips the sign bit, also of a NaN (IEEE 754 `negate`, LLVM `fneg`),
-                        // which is what `ieee_neg` is in both encodings for f32 and f64
+                        // which is what `ieee_neg` is in both encodings for f16, f32 and f64
                         // (prelude.rs and bitvector_to_air.rs), so the result is that spec value
-                        // exactly. f16 and f128 have no ieee definitions.
+                        // exactly. f128 has no ieee definitions.
                         let varg = expr_to_vir_consume(bctx, arg)?;
                         let op = UnaryOp::IeeeFloat(vir::ast::IeeeFloatUnaryOp::Neg);
                         return mk_expr(ExprX::Unary(op, varg));
@@ -4221,6 +4223,10 @@ fn lit_to_vir<'tcx>(
                 if let Some(v) = bctx.ctxt.tcx.lit_to_const(lit_const) {
                     if let Some(i) = v.valtree.try_to_leaf() {
                         match i.size().bytes() {
+                            2 => {
+                                let c = vir::ast::Constant::Float16(i.to_u16());
+                                return mk_expr(ExprX::Const(c));
+                            }
                             4 => {
                                 let c = vir::ast::Constant::Float32(i.to_u32());
                                 return mk_expr(ExprX::Const(c));

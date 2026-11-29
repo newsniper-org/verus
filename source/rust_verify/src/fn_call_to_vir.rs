@@ -656,6 +656,19 @@ fn verus_item_to_vir<'tcx, 'a>(
             let arg = &args[0];
             let s = get_string_lit_arg(&args[0], &f_name)?;
             match &*expr_typ()? {
+                TypX::Float(16) => {
+                    // (fork) Rounded once, straight from the decimal string to binary16, as rustc
+                    // rounds an `f16` literal (rustc_mir_build: `parse::<Half>`). Parsing as f32
+                    // or f64 first and then narrowing would round twice.
+                    use rustc_apfloat::Float;
+                    let f: rustc_apfloat::ieee::Half = match s.to_string().parse() {
+                        Ok(f) => f,
+                        Err(err) => {
+                            return err_span(arg.span, format!("float out of range {:?}", err));
+                        }
+                    };
+                    mk_expr(ExprX::Const(Constant::Float16(f.to_bits() as u16)))
+                }
                 TypX::Float(32) => {
                     let f: f32 = match s.to_string().parse() {
                         Ok(f) => f,
@@ -1367,6 +1380,21 @@ fn verus_item_to_vir<'tcx, 'a>(
                     }
                     _ => panic!(
                         "Expected a call for verus_builtin::array_index with two argument but did not receive it"
+                    ),
+                }
+            }
+            ExprItem::F16ToBits => {
+                record_spec_fn(bctx, expr);
+                match &expr.kind {
+                    ExprKind::Call(_, args) => {
+                        assert!(args.len() == 1);
+                        let arg0 = args.first().unwrap();
+                        let arg0 =
+                            expr_to_vir_consume(bctx, arg0).expect("internal compiler error");
+                        mk_expr(ExprX::Unary(UnaryOp::FloatToBits, arg0))
+                    }
+                    _ => panic!(
+                        "Expected a call for verus_builtin::f16_to_bits with one argument but did not receive it"
                     ),
                 }
             }
@@ -3341,7 +3369,7 @@ fn check_ieee_float_operands(span: Span, operands: &[&vir::ast::Expr]) -> Result
             return err_span(
                 span,
                 format!(
-                    "IEEE floating point operations require f32 or f64 operands (got `{}`)",
+                    "IEEE floating point operations require f16, f32 or f64 operands (got `{}`)",
                     typ_to_diagnostic_str(&operand.typ)
                 ),
             );

@@ -206,11 +206,14 @@ pub const TYPE_ID_ISIZE: &str = "ISIZE";
 pub const TYPE_ID_UINT: &str = "UINT";
 pub const TYPE_ID_SINT: &str = "SINT";
 pub const TYPE_ID_FLOAT: &str = "FLOAT";
-/// The IEEE binary formats of `f32` and `f64`: (width, exponent bits, significand bits), with
-/// the significand counted as SMT-LIB does (including the hidden bit). The `bit_vector` translation
-/// (`bitvector_to_air.rs`) and the default encoding's definitions of the ieee predicates
-/// (`prelude.rs`, `ieee_float_prelude`) both read this table, so that they agree.
-pub const IEEE_FLOAT_FORMATS: [(u32, u32, u32); 2] = [(32, 8, 24), (64, 11, 53)];
+/// The IEEE binary formats of `f16`, `f32` and `f64`: (width, exponent bits, significand bits),
+/// with the significand counted as SMT-LIB does (including the hidden bit). The `bit_vector`
+/// translation (`bitvector_to_air.rs`) and the default encoding's definitions of the ieee
+/// predicates (`prelude.rs`, `ieee_float_prelude`) both read this table, so that they agree. A
+/// float type whose width is not here (`f128`) has no ieee semantics: the front end rejects its
+/// operations, and `bit_vector` rejects it. (`core::num::f16b`, bfloat16, is a library struct,
+/// not a float type, so it never gets here.)
+pub const IEEE_FLOAT_FORMATS: [(u32, u32, u32); 3] = [(16, 5, 11), (32, 8, 24), (64, 11, 53)];
 pub const TYPE_ID_CONST_INT: &str = "CONST_INT";
 pub const TYPE_ID_CONST_BOOL: &str = "CONST_BOOL";
 pub const DECORATION: &str = "Dcr";
