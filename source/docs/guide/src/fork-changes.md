@@ -222,6 +222,12 @@ The new checks run only when their option is given (`-V alloc-check`, `-V alloc-
   not declared to Verus was already an error.
 * **`no_unwind when true`** is `no_unwind`, as the [reference](./reference-unwind-sig.md) says,
   so `-V alloc-check-strict` accepts it.
+* **Floating point (branch `fip+float`, in progress).** The Bool-valued ieee operations
+  (classification, `ieee_eq`, `ieee_lt`, ..., and spec `<`, `<=`, `>`, `>=` on floats) are defined
+  on the bit pattern in the default encoding, checked against `by(bit_vector)`; `f32_to_bits` and
+  `f64_to_bits` work inside `by(bit_vector)`; vstd has `bits_eq` and `same_value`; and `f32`/`f64`
+  constant patterns are accepted and match with IEEE `==`, as in Rust (see
+  [Floating point](./reference-float.md)).
 * **Specifications of `core` functions** count no allocations and no deallocations by default
   under `-V alloc-check` when the function cannot reach an allocator: no type parameters, a plain
   signature, not foreign (see [Specifications of functions of `core`](./reference-allocates.md#specifications-of-functions-of-core)).

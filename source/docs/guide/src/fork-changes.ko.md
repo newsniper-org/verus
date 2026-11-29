@@ -192,6 +192,12 @@ tactic 관련 기능을 예제를 따라 한 단계씩 익히려면 [따라 하�
   오류였습니다.
 * **`no_unwind when true`**는 [참조 문서](./reference-unwind-sig.md)대로 `no_unwind`입니다. 그래서
   `-V alloc-check-strict`가 받아들입니다.
+* **부동소수점(브랜치 `fip+float`, 진행 중).**
+  - Bool 값 ieee 연산이 기본 인코딩에서 bit 패턴으로 정의됩니다(분류, `ieee_eq`, `ieee_lt` 등, 그리고 실수의 spec
+    `<`, `<=`, `>`, `>=`). 이 정의는 `by(bit_vector)`와 맞는지 확인합니다.
+  - `f32_to_bits`, `f64_to_bits`를 `by(bit_vector)` 안에서 쓸 수 있습니다.
+  - vstd에 `bits_eq`와 `same_value`가 생겼습니다.
+  - `f32`, `f64` 상수 패턴을 받고, Rust처럼 IEEE `==`로 맞춥니다([부동소수점](./reference-float.ko.md) 참고).
 * **`core` 함수의 명세**는 `-V alloc-check`에서, 그 함수가 할당기에 닿을 수 없으면(타입 매개변수가 없고,
   시그니처가 평범하며, foreign이 아님) 기본으로 할당도 해제도 세지 않습니다([`core` 함수의
   명세](./reference-allocates.ko.md#core-함수의-명세) 참고).

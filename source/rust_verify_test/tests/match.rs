@@ -1662,6 +1662,8 @@ test_verify_one_file! {
 }
 
 test_verify_one_file! {
+    // (fork: an f32/f64 constant pattern matches with IEEE `==`, as rustc's does, so `-0.0`
+    // matches `0.0`; upstream rejects these patterns, #3194/#3195)
     #[test] float_patterns verus_code! {
         const ZERO: f64 = 0.0;
         const NEG_ZERO: f64 = -0.0;
@@ -1673,7 +1675,7 @@ test_verify_one_file! {
         }
 
         fn matches_zero(x: f64) -> (r: bool)
-            ensures x == NEG_ZERO ==> !r // should fail
+            ensures x == NEG_ZERO ==> !r // FAILS
         {
             match x {
                 ZERO => true,
@@ -1682,7 +1684,7 @@ test_verify_one_file! {
         }
 
         fn matches_zero_lit(x: f64) -> (r: bool)
-            ensures x == NEG_ZERO ==> !r // should fail
+            ensures x == NEG_ZERO ==> !r // FAILS
         {
             match x {
                 0.0 => true,
@@ -1691,16 +1693,68 @@ test_verify_one_file! {
         }
 
         fn matches_zero_assoc_const(x: f64) -> (r: bool)
-            ensures x == NEG_ZERO ==> !r // should fail
+            ensures x == NEG_ZERO ==> !r // FAILS
         {
             match x {
                 X::ZERO => true,
                 _ => false,
             }
         }
-    } => Err(err) => assert_vir_error_msgs(err, &[
-        "equality-testing this type in a pattern: f64",
-        "equality-testing this type in a pattern: f64",
-        "equality-testing this type in a pattern: f64",
-    ])
+    } => Err(err) => assert_fails(err, 3)
+}
+
+test_verify_one_file! {
+    #[test] float_patterns_ieee_eq verus_code! {
+        const NEG_ZERO: f64 = -0.0;
+
+        struct X { }
+
+        impl X {
+            const ONE_HALF: f32 = 0.5;
+        }
+
+        fn zero(x: f64) -> (r: bool)
+            ensures
+                r == x.ieee_eq(0.0f64),
+                x == NEG_ZERO ==> r,
+                x.ieee_is_nan() ==> !r,
+        {
+            match x {
+                0.0 => true,
+                _ => false,
+            }
+        }
+
+        fn arms(x: f32) -> (r: u8)
+            ensures
+                x.ieee_eq(1.5f32) ==> r == 1,
+                x.ieee_eq(0.5f32) ==> r == 2,
+                x.ieee_eq(-2.0f32) ==> r == 3,
+                x.ieee_is_nan() ==> r == 4,
+        {
+            match x {
+                1.5 => 1,
+                X::ONE_HALF => 2,
+                -2.0 => 3,
+                _ => 4,
+            }
+        }
+
+        enum O { S(f64), N }
+
+        fn nested(o: O) -> (r: bool)
+            ensures o == O::S(NEG_ZERO) ==> r
+        {
+            match o {
+                O::S(0.0) => true,
+                _ => false,
+            }
+        }
+
+        fn with_matches(x: f64) -> (r: bool)
+            ensures r == (x.ieee_eq(1.0f64) || x.ieee_eq(2.0f64))
+        {
+            matches!(x, 1.0 | 2.0)
+        }
+    } => Ok(())
 }
