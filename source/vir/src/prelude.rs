@@ -1373,6 +1373,97 @@ pub(crate) fn ieee_float_prelude() -> Vec<Node> {
         (declare-fun [ieee_float_lt] ([typ] Int Int) Bool)
         (declare-fun [ieee_float_gt] ([typ] Int Int) Bool)
     )
+    .into_iter()
+    .chain(crate::def::IEEE_FLOAT_FORMATS.iter().flat_map(|f| ieee_float_definitions(*f)))
+    .collect()
+}
+
+/// The default encoding's definitions of the Bool-valued ieee operations of one format, on the
+/// bit pattern `x` (an Int, as floats are encoded): the classification predicates and the
+/// comparisons. They agree with `by(bit_vector)`, where these are SMT-LIB's `fp.isNaN`, `fp.eq`,
+/// `fp.lt`, .. of `to_fp` of the bits, which also depend only on the bits. (The operations that
+/// return a float stay undefined: there, `fp.to_ieee_bv` gives every NaN result one unknown bit
+/// pattern, which no definition on the bits could match.) With S the sign bit, INF the bits of
+/// +infinity and MINN those of the smallest normal number:
+/// * nan: INF < x < S or S + INF < x; inf: x = INF or x = S + INF; zero: x = 0 or x = S;
+/// * subnormal: 0 < x < MINN or S < x < S + MINN; normal: MINN <= x < INF or S + MINN <= x < S + INF;
+/// * negative: S <= x <= S + INF (SMT-LIB's isNegative, false on NaN, true on -0);
+///   positive: x <= INF;
+/// * eq: neither is NaN, and the bits are equal or both are zero;
+/// * lt: neither is NaN, not both zero, and by sign then magnitude; le = lt or eq; gt, ge swapped.
+fn ieee_float_definitions((width, exp_bits, sig_bits): (u32, u32, u32)) -> Vec<Node> {
+    let type_id_float = str_to_node(TYPE_ID_FLOAT);
+    let num = |n: u128| str_to_node(&n.to_string());
+    let s: u128 = 1u128 << (width - 1);
+    let inf: u128 = ((1u128 << exp_bits) - 1) << (sig_bits - 1);
+    let minn: u128 = 1u128 << (sig_bits - 1);
+    let (n_s, n_inf, n_minn, n_s_inf, n_s_minn) =
+        (num(s), num(inf), num(minn), num(s + inf), num(s + minn));
+    let w = str_to_node(&width.to_string());
+    let t = nodes!([type_id_float][w]);
+    let q = |op: &str| str_to_node(&format!("prelude_ieee_float_{op}_f{width}"));
+    let k = |op: &str| str_to_node(&format!("skolem_prelude_ieee_float_{op}_f{width}"));
+    let is_nan = str_to_node(IEEE_FLOAT_IS_NAN);
+    let is_infinite = str_to_node(IEEE_FLOAT_IS_INFINITE);
+    let is_zero = str_to_node(IEEE_FLOAT_IS_ZERO);
+    let is_subnormal = str_to_node(IEEE_FLOAT_IS_SUBNORMAL);
+    let is_normal = str_to_node(IEEE_FLOAT_IS_NORMAL);
+    let is_negative = str_to_node(IEEE_FLOAT_IS_NEGATIVE);
+    let is_positive = str_to_node(IEEE_FLOAT_IS_POSITIVE);
+    let eq = str_to_node(IEEE_FLOAT_EQ);
+    let lt = str_to_node(IEEE_FLOAT_LT);
+    let le = str_to_node(IEEE_FLOAT_LE);
+    let gt = str_to_node(IEEE_FLOAT_GT);
+    let ge = str_to_node(IEEE_FLOAT_GE);
+    let nan_x = nodes!(or (and (< [n_inf] x) (< x [n_s])) (< [n_s_inf] x));
+    let nan_y = nodes!(or (and (< [n_inf] y) (< y [n_s])) (< [n_s_inf] y));
+    let zero_x = nodes!(or (= x 0) (= x [n_s]));
+    let zero_y = nodes!(or (= y 0) (= y [n_s]));
+    // strictly less, for two non-NaN values that are not both zero: by sign, then magnitude
+    let less = nodes!(or
+        (and (< x [n_s]) (< y [n_s]) (< x y))
+        (and (>= x [n_s]) (>= y [n_s]) (> x y))
+        (and (>= x [n_s]) (< y [n_s])));
+    let eq_body = nodes!(and (not [nan_x]) (not [nan_y]) (or (= x y) (and [zero_x] [zero_y])));
+    let lt_body = nodes!(and(not[nan_x])(not[nan_y])(not(and[zero_x][zero_y]))[less]);
+    let unary = |f: &Node, op: &str, body: Node| {
+        nodes!(axiom (forall ((x Int)) (!
+            (= ([f] [t] x) [body])
+            :pattern (([f] [t] x))
+            :qid {q(op)}
+            :skolemid {k(op)}
+        )))
+    };
+    let binary = |f: &Node, op: &str, body: Node| {
+        nodes!(axiom (forall ((x Int) (y Int)) (!
+            (= ([f] [t] x y) [body])
+            :pattern (([f] [t] x y))
+            :qid {q(op)}
+            :skolemid {k(op)}
+        )))
+    };
+    vec![
+        unary(&is_nan, "is_nan", nan_x.clone()),
+        unary(&is_infinite, "is_infinite", nodes!(or (= x [n_inf]) (= x [n_s_inf]))),
+        unary(&is_zero, "is_zero", zero_x.clone()),
+        unary(
+            &is_subnormal,
+            "is_subnormal",
+            nodes!(or (and (< 0 x) (< x [n_minn])) (and (< [n_s] x) (< x [n_s_minn]))),
+        ),
+        unary(
+            &is_normal,
+            "is_normal",
+            nodes!(or (and (<= [n_minn] x) (< x [n_inf])) (and (<= [n_s_minn] x) (< x [n_s_inf]))),
+        ),
+        unary(&is_negative, "is_negative", nodes!(and (<= [n_s] x) (<= x [n_s_inf]))),
+        unary(&is_positive, "is_positive", nodes!(<= x [n_inf])),
+        binary(&eq, "eq", eq_body.clone()),
+        binary(&lt, "lt", lt_body.clone()),
+        binary(&le, "le", nodes!(or[lt_body][eq_body])),
+        binary(&gt, "gt", nodes!([lt] [t] y x)),
+        binary(&ge, "ge", nodes!([le] [t] y x)),
+    ]
 }
 
 fn datatype_height_axiom(

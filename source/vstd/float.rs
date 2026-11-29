@@ -22,6 +22,15 @@ pub trait FloatBitsProperties {
 
     // A NaN value (not zero, not subnormal, not normal, not infinity)
     spec fn is_nan_spec(&self) -> bool;
+
+    // The same bit pattern: spec `==` on floats (so `-0.0` and `0.0` differ, and NaNs with
+    // different signs or payloads differ). Compare `ieee_eq`, IEEE `==`.
+    spec fn bits_eq(self, other: Self) -> bool where Self: Sized;
+
+    // The same value, ignoring how a NaN is represented: the same bit pattern, or both NaN.
+    // A NaN that an operation produces has an unspecified sign and payload in Rust (RFC 3514), so
+    // this is as far as the result of an operation can be specified.
+    spec fn same_value(self, other: Self) -> bool where Self: Sized;
 }
 
 impl FloatBitsProperties for f32 {
@@ -55,6 +64,15 @@ impl FloatBitsProperties for f32 {
 
     open spec fn is_nan_spec(&self) -> bool {
         self.to_bits_abs_spec() > 0x7f80_0000
+    }
+
+    #[verifier::inline]
+    open spec fn bits_eq(self, other: f32) -> bool {
+        self == other
+    }
+
+    open spec fn same_value(self, other: f32) -> bool {
+        self.bits_eq(other) || (self.is_nan_spec() && other.is_nan_spec())
     }
 }
 
@@ -90,6 +108,85 @@ impl FloatBitsProperties for f64 {
     open spec fn is_nan_spec(&self) -> bool {
         self.to_bits_abs_spec() > 0x7ff0_0000_0000_0000
     }
+
+    #[verifier::inline]
+    open spec fn bits_eq(self, other: f64) -> bool {
+        self == other
+    }
+
+    open spec fn same_value(self, other: f64) -> bool {
+        self.bits_eq(other) || (self.is_nan_spec() && other.is_nan_spec())
+    }
+}
+
+/// `bits_eq` is the equality of the bit patterns.
+pub proof fn lemma_f32_bits_eq(a: f32, b: f32)
+    ensures
+        a.bits_eq(b) <==> a.to_bits_spec() == b.to_bits_spec(),
+{
+}
+
+/// `same_value` is an equivalence relation.
+pub proof fn lemma_f32_same_value_equivalence(a: f32, b: f32, c: f32)
+    ensures
+        a.same_value(a),
+        a.same_value(b) == b.same_value(a),
+        a.same_value(b) && b.same_value(c) ==> a.same_value(c),
+{
+}
+
+/// The bit-level predicates above are the IEEE classification of `f32`.
+pub proof fn lemma_f32_ieee_classification(a: f32)
+    ensures
+        a.is_nan_spec() == a.ieee_is_nan(),
+        a.is_infinite_spec() == a.ieee_is_infinite(),
+        a.is_finite_spec() == !(a.ieee_is_nan() || a.ieee_is_infinite()),
+{
+}
+
+/// IEEE `==` (`ieee_eq`) is `same_value` on non-NaN values, except that `-0.0` equals `0.0`.
+pub proof fn lemma_f32_ieee_eq(a: f32, b: f32)
+    ensures
+        a.ieee_eq(b) <==> !a.is_nan_spec() && !b.is_nan_spec() && (a.bits_eq(b) || (a.ieee_is_zero()
+            && b.ieee_is_zero())),
+        a.same_value(b) && !a.is_nan_spec() ==> a.ieee_eq(b),
+        a.ieee_eq(b) ==> a.same_value(b) || (a.ieee_is_zero() && b.ieee_is_zero()),
+{
+}
+
+/// `bits_eq` is the equality of the bit patterns.
+pub proof fn lemma_f64_bits_eq(a: f64, b: f64)
+    ensures
+        a.bits_eq(b) <==> a.to_bits_spec() == b.to_bits_spec(),
+{
+}
+
+/// `same_value` is an equivalence relation.
+pub proof fn lemma_f64_same_value_equivalence(a: f64, b: f64, c: f64)
+    ensures
+        a.same_value(a),
+        a.same_value(b) == b.same_value(a),
+        a.same_value(b) && b.same_value(c) ==> a.same_value(c),
+{
+}
+
+/// The bit-level predicates above are the IEEE classification of `f64`.
+pub proof fn lemma_f64_ieee_classification(a: f64)
+    ensures
+        a.is_nan_spec() == a.ieee_is_nan(),
+        a.is_infinite_spec() == a.ieee_is_infinite(),
+        a.is_finite_spec() == !(a.ieee_is_nan() || a.ieee_is_infinite()),
+{
+}
+
+/// IEEE `==` (`ieee_eq`) is `same_value` on non-NaN values, except that `-0.0` equals `0.0`.
+pub proof fn lemma_f64_ieee_eq(a: f64, b: f64)
+    ensures
+        a.ieee_eq(b) <==> !a.is_nan_spec() && !b.is_nan_spec() && (a.bits_eq(b) || (a.ieee_is_zero()
+            && b.ieee_is_zero())),
+        a.same_value(b) && !a.is_nan_spec() ==> a.ieee_eq(b),
+        a.ieee_eq(b) ==> a.same_value(b) || (a.ieee_is_zero() && b.ieee_is_zero()),
+{
 }
 
 pub assume_specification[ <f32 as Clone>::clone ](f: &f32) -> (res: f32)

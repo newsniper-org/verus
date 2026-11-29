@@ -185,6 +185,20 @@ fn pattern_to_exprs_rec(
         }
         PatternX::Expr(e) => {
             let expr = read_place(&place);
+            // (fork) an `f32`/`f64` constant pattern matches as rustc's does, with IEEE `==`:
+            // `0.0` matches `-0.0`, and nothing matches NaN (rustc rejects NaN patterns). Spec
+            // `==` on floats is bit equality, which would split the zeros.
+            if let TypX::Float(32 | 64) = &*crate::ast_util::undecorate_typ(&e.typ) {
+                return Ok(SpannedTyped::new(
+                    &pattern.span,
+                    &Arc::new(TypX::Bool),
+                    ExprX::Binary(
+                        crate::ast::BinaryOp::IeeeFloat(crate::ast::IeeeFloatBinaryOp::Eq),
+                        expr,
+                        e.clone(),
+                    ),
+                ));
+            }
             Ok(mk_eq(&pattern.span, &expr, e))
         }
         PatternX::Range(lower, upper) => {
