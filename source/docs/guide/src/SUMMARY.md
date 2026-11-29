@@ -5,6 +5,8 @@
 [업스트림 Verus 대비 변경 사항 (fork, 한국어)](./fork-changes.ko.md)
 [Walkthrough: tactic scripts, induction, isolate, hints, triage (fork)](./tutorial-tactics.md)
 [따라 하기: tactic script, 귀납, isolate, hints, triage (fork, 한국어)](./tutorial-tactics.ko.md)
+[Walkthrough: floating point (fork, `fip+float`)](./tutorial-float.md)
+[따라 하기: 부동소수점 (fork, `fip+float`, 한국어)](./tutorial-float.ko.md)
 
 # Getting started
 
@@ -154,6 +156,8 @@
     - [Arithmetic](./spec-arithmetic.md)
     - [Bit operators](./spec-bit-ops.md)
     - [Coercion with `as`](./reference-as.md)
+    - [Floating point (fork, `fip+float`)](./reference-float.md)
+      - [Floating point (한국어)](./reference-float.ko.md)
     - [Spec equality (`==`)](./spec-equality.md)
     - [Extensional equality (`=~=`, `=~~=`)](./ref-extensional-equality.md)
     - [Prefix and/or (&&& and |||)](./prefix-and-or.md)
