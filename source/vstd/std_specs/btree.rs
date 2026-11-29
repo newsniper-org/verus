@@ -186,7 +186,9 @@ pub broadcast axiom fn axiom_next_cost_btree_map_iter<'a, K, V>(i: &btree_map::I
 ;
 
 /// -V alloc-check: its `next` frees nothing
-pub broadcast axiom fn axiom_next_deallocations_btree_map_iter<'a, K, V>(i: &btree_map::Iter<'a, K, V>)
+pub broadcast axiom fn axiom_next_deallocations_btree_map_iter<'a, K, V>(
+    i: &btree_map::Iter<'a, K, V>,
+)
     ensures
         #[trigger] iter_next_deallocations(i) == 0,
 ;

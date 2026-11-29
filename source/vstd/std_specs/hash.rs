@@ -402,7 +402,9 @@ pub broadcast axiom fn axiom_next_cost_hash_map_iter<'a, K, V>(i: &hash_map::Ite
 ;
 
 /// -V alloc-check: its `next` frees nothing
-pub broadcast axiom fn axiom_next_deallocations_hash_map_iter<'a, K, V>(i: &hash_map::Iter<'a, K, V>)
+pub broadcast axiom fn axiom_next_deallocations_hash_map_iter<'a, K, V>(
+    i: &hash_map::Iter<'a, K, V>,
+)
     ensures
         #[trigger] iter_next_deallocations(i) == 0,
 ;

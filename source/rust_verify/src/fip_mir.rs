@@ -1500,7 +1500,11 @@ impl ExternalStrict {
 
     /// For a function, or closure, that VIR verified as `#[verifier::fip]`: its key and whether
     /// VIR verified it as `fip(strict)`
-    fn vir_fip<'tcx>(&self, tcx: TyCtxt<'tcx>, def_id: LocalDefId) -> Option<(CountedBodyKey, bool)> {
+    fn vir_fip<'tcx>(
+        &self,
+        tcx: TyCtxt<'tcx>,
+        def_id: LocalDefId,
+    ) -> Option<(CountedBodyKey, bool)> {
         if self.local_fip.is_empty() {
             return None;
         }

@@ -2664,8 +2664,7 @@ pub fn simplify_krate(ctx: &mut GlobalCtx, krate: &Krate) -> Result<Krate, VirEr
         // bounds (as for tuples, see `add_tuple_auto_impl`), so that a bound `C: Copy` (e.g. that
         // of an impl of `NoDeallocDrop` for a type holding a `C`) holds for it
         let copy_path = crate::path![CrateId::Core => "marker", "Copy"];
-        if copy_closures.contains(&closure.path) && traits.iter().any(|t| &t.x.name == &copy_path)
-        {
+        if copy_closures.contains(&closure.path) && traits.iter().any(|t| &t.x.name == &copy_path) {
             let impl_path = Arc::new(crate::ast::PathX {
                 krate: CrateId::Internal,
                 segments: Arc::new(vec![crate::def::impl_closure_marker(

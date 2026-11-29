@@ -53,8 +53,6 @@ mod fip_mir;
 pub mod fip_trmc;
 mod fn_call_to_vir;
 mod hints;
-mod tactic_induct;
-mod tactic_to_vir;
 mod hir_hide_reveal_rewrite;
 mod import_export;
 mod observers;
@@ -77,6 +75,8 @@ pub mod rust_to_vir_trait;
 #[cfg(feature = "singular")]
 pub mod singular;
 mod spans;
+mod tactic_induct;
+mod tactic_to_vir;
 pub mod test_observer;
 pub mod trait_check;
 mod trait_check_ast;

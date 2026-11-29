@@ -11,11 +11,10 @@ use synstructure::{decl_attribute, decl_derive};
 
 #[macro_use]
 mod syntax;
-mod tactic;
-mod bound_spec;
 mod atomic_ghost;
 mod attr_block_trait;
 mod attr_rewrite;
+mod bound_spec;
 mod calc_macro;
 mod contrib;
 mod enum_synthesize;
@@ -25,6 +24,7 @@ mod rustdoc;
 mod struct_decl_inv;
 mod structural;
 mod syntax_trait;
+mod tactic;
 mod topological_sort;
 mod unerased_proxies;
 

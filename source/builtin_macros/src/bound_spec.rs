@@ -130,7 +130,8 @@ pub(crate) fn take_where_specs(
         for b in pt.bounds.iter() {
             if let verus_syn::TypeParamBound::Verbatim(ts) = b {
                 let mut it = ts.clone().into_iter();
-                if let (Some(TokenTree::Ident(id)), Some(TokenTree::Group(g))) = (it.next(), it.next())
+                if let (Some(TokenTree::Ident(id)), Some(TokenTree::Group(g))) =
+                    (it.next(), it.next())
                 {
                     if id == "verus_bound_spec" {
                         out.push((ty.clone(), g.stream()));

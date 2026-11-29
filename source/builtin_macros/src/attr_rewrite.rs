@@ -1334,7 +1334,9 @@ fn rewrite_const_ret_proxy(const_fun: &mut syn::ItemFn) -> syn::ItemFn {
 }
 
 fn is_fip_attr_path(path: &syn::Path) -> bool {
-    path.segments.len() == 2 && path.segments[0].ident == "verifier" && path.segments[1].ident == "fip"
+    path.segments.len() == 2
+        && path.segments[0].ident == "verifier"
+        && path.segments[1].ident == "fip"
 }
 
 /// Removes `#[verifier::fip]` and `#[verifier::fip(strict)]`. (A `cfg_attr` is expanded before

@@ -1089,11 +1089,15 @@ pub(crate) mod parsing {
                             if !bounds.empty_or_trailing() {
                                 bounds.push_punct(Token![+](with_token.span));
                             }
-                            let group = proc_macro2::Group::new(proc_macro2::Delimiter::Brace, tokens);
+                            let group =
+                                proc_macro2::Group::new(proc_macro2::Delimiter::Brace, tokens);
                             bounds.push_value(TypeParamBound::Verbatim(
-                                [proc_macro2::TokenTree::Ident(id), proc_macro2::TokenTree::Group(group)]
-                                    .into_iter()
-                                    .collect(),
+                                [
+                                    proc_macro2::TokenTree::Ident(id),
+                                    proc_macro2::TokenTree::Group(group),
+                                ]
+                                .into_iter()
+                                .collect(),
                             ));
                         }
                         bounds

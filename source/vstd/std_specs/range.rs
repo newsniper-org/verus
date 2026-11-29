@@ -300,7 +300,9 @@ pub broadcast axiom fn axiom_next_cost_range_inclusive<A: core::iter::Step>(i: &
 ;
 
 /// -V alloc-check: its `next` frees nothing
-pub broadcast axiom fn axiom_next_deallocations_range_inclusive<A: core::iter::Step>(i: &RangeInclusive<A>)
+pub broadcast axiom fn axiom_next_deallocations_range_inclusive<A: core::iter::Step>(
+    i: &RangeInclusive<A>,
+)
     requires
         std_step_alloc_free::<A>(),
     ensures

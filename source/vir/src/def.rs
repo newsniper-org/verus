@@ -1313,9 +1313,10 @@ pub(crate) fn is_dummy_param_name(v: &VarIdent) -> bool {
 pub fn tactic_induct_lemma_name(parent: &Fun, dt: &Path) -> Fun {
     let krate = krate_to_string_ignore_stable_id(&dt.krate);
     let segs: Vec<String> = dt.segments.iter().map(|s| s.friendly_name()).collect();
-    let name = parent.path.last_segment().map_name(|f| {
-        format!("{}{}%{}%{}", TACTIC_INDUCT_FUNC_PREFIX, f, krate, segs.join("%"))
-    });
+    let name = parent
+        .path
+        .last_segment()
+        .map_name(|f| format!("{}{}%{}%{}", TACTIC_INDUCT_FUNC_PREFIX, f, krate, segs.join("%")));
     Arc::new(FunX { path: parent.path.replace_last(name) })
 }
 

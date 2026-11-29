@@ -1025,29 +1025,29 @@ test_verify_one_file_with_options! {
 }
 
 const MATCH_SCRUTINEE_FAILS: &str = verus_code_str! {
-        use vstd::prelude::*;
+    use vstd::prelude::*;
 
-        pub fn consume(b: Box<u64>) deallocates 1 { }
+    pub fn consume(b: Box<u64>) deallocates 1 { }
 
-        pub fn if_let(v: &mut Vec<Box<u64>>) deallocates 0 { // FAILS
-            if let Some(x) = v.pop() { consume(x); }
-        }
+    pub fn if_let(v: &mut Vec<Box<u64>>) deallocates 0 { // FAILS
+        if let Some(x) = v.pop() { consume(x); }
+    }
 
-        pub fn residue(v: &mut Vec<(Box<u64>, bool)>) deallocates 0 { // FAILS
-            if let Some((x, true)) = v.pop() { consume(x); }
-        }
+    pub fn residue(v: &mut Vec<(Box<u64>, bool)>) deallocates 0 { // FAILS
+        if let Some((x, true)) = v.pop() { consume(x); }
+    }
 
-        // (the second box is dropped on the matching path too)
-        pub fn residue2(v: &mut Vec<(Box<u64>, Box<u64>)>) deallocates 1 { // FAILS
-            if let Some((x, _)) = v.pop() { consume(x); }
-        }
+    // (the second box is dropped on the matching path too)
+    pub fn residue2(v: &mut Vec<(Box<u64>, Box<u64>)>) deallocates 1 { // FAILS
+        if let Some((x, _)) = v.pop() { consume(x); }
+    }
 
-        pub fn guard(v: &mut Vec<Box<u64>>) deallocates 0 { // FAILS
-            match v.pop() { Some(x) if *x > 0 => consume(x), _ => {} }
-        }
+    pub fn guard(v: &mut Vec<Box<u64>>) deallocates 0 { // FAILS
+        match v.pop() { Some(x) if *x > 0 => consume(x), _ => {} }
+    }
 
-        fn after() {}
-    };
+    fn after() {}
+};
 
 test_verify_one_file_with_options! {
     #[test] deallocates_match_scrutinee_fails ["vstd", "-V alloc-check"] => MATCH_SCRUTINEE_FAILS.to_string() => Err(err) => assert_fails(err, 4)
