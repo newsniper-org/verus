@@ -44,7 +44,7 @@ use super::std_specs::ops::{
 use core::cmp::Ordering;
 
 macro_rules! float_exec_specs {
-    ($fN:ty, $uN:ty, $mod:ident, $sign:literal, $max_bits:literal, $one:literal) => {
+    ($fN:ty, $uN:ty, $mod:ident, $sign:literal, $max_bits:literal, $one:literal, $round_cfg:meta) => {
         verus! {
 
         pub mod $mod {
@@ -444,7 +444,7 @@ macro_rules! float_exec_specs {
             // rounding to an integral value (std): the IEEE result up to `same_value` (`round`
             // rounds half-way cases away from zero, `round_ties_even` to even)
 
-            #[cfg(feature = "std")]
+            #[cfg($round_cfg)]
             pub assume_specification[ <$fN>::floor ](x: $fN) -> (r: $fN)
                 ensures
                     r.same_value(x.ieee_floor()),
@@ -456,7 +456,7 @@ macro_rules! float_exec_specs {
                     0,
             ;
 
-            #[cfg(feature = "std")]
+            #[cfg($round_cfg)]
             pub assume_specification[ <$fN>::ceil ](x: $fN) -> (r: $fN)
                 ensures
                     r.same_value(x.ieee_ceil()),
@@ -468,7 +468,7 @@ macro_rules! float_exec_specs {
                     0,
             ;
 
-            #[cfg(feature = "std")]
+            #[cfg($round_cfg)]
             pub assume_specification[ <$fN>::round ](x: $fN) -> (r: $fN)
                 ensures
                     r.same_value(x.ieee_round()),
@@ -480,7 +480,7 @@ macro_rules! float_exec_specs {
                     0,
             ;
 
-            #[cfg(feature = "std")]
+            #[cfg($round_cfg)]
             pub assume_specification[ <$fN>::round_ties_even ](x: $fN) -> (r: $fN)
                 ensures
                     r.same_value(x.ieee_round_ties_even()),
@@ -492,7 +492,7 @@ macro_rules! float_exec_specs {
                     0,
             ;
 
-            #[cfg(feature = "std")]
+            #[cfg($round_cfg)]
             pub assume_specification[ <$fN>::trunc ](x: $fN) -> (r: $fN)
                 ensures
                     r.same_value(x.ieee_trunc()),
@@ -510,8 +510,141 @@ macro_rules! float_exec_specs {
     };
 }
 
-float_exec_specs!(f32, u32, f32_exec, 0x8000_0000u32, 0xffff_ffffu32, 1.0f32);
-float_exec_specs!(f64, u64, f64_exec, 0x8000_0000_0000_0000u64, 0xffff_ffff_ffff_ffffu64, 1.0f64);
+float_exec_specs!(f32, u32, f32_exec, 0x8000_0000u32, 0xffff_ffffu32, 1.0f32, feature = "std");
+float_exec_specs!(
+    f64,
+    u64,
+    f64_exec,
+    0x8000_0000_0000_0000u64,
+    0xffff_ffff_ffff_ffffu64,
+    1.0f64,
+    feature = "std"
+);
+// f16 (its rounding methods are in core)
+#[cfg(verus_keep_ghost)]
+float_exec_specs!(f16, u16, f16_exec, 0x8000u16, 0xffffu16, 1.0f16, verus_keep_ghost);
+
+// The operator methods of f16 (`x.add(y)`, `x.lt(&y)`, ..): as upstream's for f32/f64 in
+// std_specs::ops and std_specs::cmp, with the same uninterpreted predicates, which the axioms above
+// give their meaning. (The operators themselves, `x + y`, need no specification.)
+#[cfg(verus_keep_ghost)]
+pub mod f16_operator_methods {
+    use super::*;
+
+    verus! {
+
+pub assume_specification[ <f16 as core::ops::Neg>::neg ](x: f16) -> (o: f16)
+    ensures
+        neg_ensures::<f16>(x, o),
+    allocates
+        0,
+    deallocates
+        0,
+;
+
+pub assume_specification[ <f16 as core::ops::Add>::add ](x: f16, y: f16) -> (o: f16)
+    ensures
+        add_ensures::<f16>(x, y, o),
+    allocates
+        0,
+    deallocates
+        0,
+;
+
+pub assume_specification[ <f16 as core::ops::Sub>::sub ](x: f16, y: f16) -> (o: f16)
+    ensures
+        sub_ensures::<f16>(x, y, o),
+    allocates
+        0,
+    deallocates
+        0,
+;
+
+pub assume_specification[ <f16 as core::ops::Mul>::mul ](x: f16, y: f16) -> (o: f16)
+    ensures
+        mul_ensures::<f16>(x, y, o),
+    allocates
+        0,
+    deallocates
+        0,
+;
+
+pub assume_specification[ <f16 as core::ops::Div>::div ](x: f16, y: f16) -> (o: f16)
+    ensures
+        div_ensures::<f16>(x, y, o),
+    allocates
+        0,
+    deallocates
+        0,
+;
+
+pub assume_specification[ <f16 as PartialEq<f16>>::eq ](x: &f16, y: &f16) -> (o: bool)
+    ensures
+        eq_ensures::<f16>(*x, *y, o),
+    allocates
+        0,
+    deallocates
+        0,
+;
+
+pub assume_specification[ <f16 as PartialEq<f16>>::ne ](x: &f16, y: &f16) -> (o: bool)
+    ensures
+        ne_ensures::<f16>(*x, *y, o),
+    allocates
+        0,
+    deallocates
+        0,
+;
+
+pub assume_specification[ <f16 as PartialOrd<f16>>::partial_cmp ](x: &f16, y: &f16) -> (o: Option<
+    Ordering,
+>)
+    ensures
+        partial_cmp_ensures::<f16>(*x, *y, o),
+    allocates
+        0,
+    deallocates
+        0,
+;
+
+pub assume_specification[ <f16 as PartialOrd<f16>>::lt ](x: &f16, y: &f16) -> (o: bool)
+    ensures
+        lt_ensures::<f16>(*x, *y, o),
+    allocates
+        0,
+    deallocates
+        0,
+;
+
+pub assume_specification[ <f16 as PartialOrd<f16>>::le ](x: &f16, y: &f16) -> (o: bool)
+    ensures
+        le_ensures::<f16>(*x, *y, o),
+    allocates
+        0,
+    deallocates
+        0,
+;
+
+pub assume_specification[ <f16 as PartialOrd<f16>>::gt ](x: &f16, y: &f16) -> (o: bool)
+    ensures
+        gt_ensures::<f16>(*x, *y, o),
+    allocates
+        0,
+    deallocates
+        0,
+;
+
+pub assume_specification[ <f16 as PartialOrd<f16>>::ge ](x: &f16, y: &f16) -> (o: bool)
+    ensures
+        ge_ensures::<f16>(*x, *y, o),
+    allocates
+        0,
+    deallocates
+        0,
+;
+
+} // verus!
+}
 
 // Casts. `ieee_float_cast` is spec `x as ..`, which the verus macro cannot tell from an integer
 // cast when the type is a macro parameter. `$lo`/`$hi` are floats that are exactly representable:
@@ -777,6 +910,142 @@ pub broadcast group group_f64_casts {
 } // verus!
 }
 
+// f16: every finite f16 (at most 65504 in magnitude) is in range of u16 and of the signed types
+// from i32 up, so only the infinities saturate there (65536 and the larger bounds are not f16
+// values). The u8, i8 and i16 bounds are exact f16 values, as in `float_int_casts!`.
+macro_rules! f16_wide_uint_casts {
+    ($fN:ty, $iN:ty, $to:ident, $from:ident) => {
+        verus! {
+
+        pub broadcast axiom fn $to(x: $fN, o: $iN)
+            ensures
+                #[trigger] float_cast_spec::<$fN, $iN>(x, o) ==> o == (if x.ieee_is_nan() {
+                    0
+                } else if x.ieee_le(-1.0f16) {
+                    <$iN>::MIN
+                } else if x.ieee_is_infinite() {
+                    <$iN>::MAX
+                } else {
+                    ieee_float_cast::<$fN, $iN>(x)
+                }),
+        ;
+
+        pub broadcast axiom fn $from(x: $iN, o: $fN)
+            ensures
+                #[trigger] float_cast_spec::<$iN, $fN>(x, o)
+                    ==> o == ieee_float_cast::<$iN, $fN>(x),
+        ;
+
+        } // verus!
+    };
+}
+
+macro_rules! f16_wide_sint_casts {
+    ($fN:ty, $iN:ty, $to:ident, $from:ident) => {
+        verus! {
+
+        pub broadcast axiom fn $to(x: $fN, o: $iN)
+            ensures
+                #[trigger] float_cast_spec::<$fN, $iN>(x, o) ==> o == (if x.ieee_is_nan() {
+                    0
+                } else if x.ieee_is_infinite() && x.ieee_is_negative() {
+                    <$iN>::MIN
+                } else if x.ieee_is_infinite() {
+                    <$iN>::MAX
+                } else {
+                    ieee_float_cast::<$fN, $iN>(x)
+                }),
+        ;
+
+        pub broadcast axiom fn $from(x: $iN, o: $fN)
+            ensures
+                #[trigger] float_cast_spec::<$iN, $fN>(x, o)
+                    ==> o == ieee_float_cast::<$iN, $fN>(x),
+        ;
+
+        } // verus!
+    };
+}
+
+#[cfg(verus_keep_ghost)]
+pub mod f16_casts {
+    use super::*;
+
+    float_int_casts!(f16, u8, axiom_to_u8, axiom_from_u8, -1.0f16, 256.0f16);
+    float_int_casts!(f16, i8, axiom_to_i8, axiom_from_i8, -128.0f16, 128.0f16);
+    float_int_casts!(f16, i16, axiom_to_i16, axiom_from_i16, -32768.0f16, 32768.0f16);
+    f16_wide_uint_casts!(f16, u16, axiom_to_u16, axiom_from_u16);
+    f16_wide_uint_casts!(f16, u32, axiom_to_u32, axiom_from_u32);
+    f16_wide_uint_casts!(f16, u64, axiom_to_u64, axiom_from_u64);
+    f16_wide_uint_casts!(f16, u128, axiom_to_u128, axiom_from_u128);
+    f16_wide_uint_casts!(f16, usize, axiom_to_usize, axiom_from_usize);
+    f16_wide_sint_casts!(f16, i32, axiom_to_i32, axiom_from_i32);
+    f16_wide_sint_casts!(f16, i64, axiom_to_i64, axiom_from_i64);
+    f16_wide_sint_casts!(f16, i128, axiom_to_i128, axiom_from_i128);
+    f16_wide_sint_casts!(f16, isize, axiom_to_isize, axiom_from_isize);
+
+    verus! {
+
+// f16 to f32 and f64 is exact; f32 and f64 to f16 round to nearest (ties to even). A NaN
+// becomes some NaN, and nothing else does.
+pub broadcast axiom fn axiom_to_f32(x: f16, o: f32)
+    ensures
+        #[trigger] float_cast_spec::<f16, f32>(x, o) ==> o.same_value(x as f32) && o.is_nan_spec()
+            == x.is_nan_spec(),
+;
+
+pub broadcast axiom fn axiom_to_f64(x: f16, o: f64)
+    ensures
+        #[trigger] float_cast_spec::<f16, f64>(x, o) ==> o.same_value(x as f64) && o.is_nan_spec()
+            == x.is_nan_spec(),
+;
+
+pub broadcast axiom fn axiom_from_f32(x: f32, o: f16)
+    ensures
+        #[trigger] float_cast_spec::<f32, f16>(x, o) ==> o.same_value(x as f16) && o.is_nan_spec()
+            == x.is_nan_spec(),
+;
+
+pub broadcast axiom fn axiom_from_f64(x: f64, o: f16)
+    ensures
+        #[trigger] float_cast_spec::<f64, f16>(x, o) ==> o.same_value(x as f16) && o.is_nan_spec()
+            == x.is_nan_spec(),
+;
+
+pub broadcast group group_f16_casts {
+    axiom_to_u8,
+    axiom_from_u8,
+    axiom_to_i8,
+    axiom_from_i8,
+    axiom_to_i16,
+    axiom_from_i16,
+    axiom_to_u16,
+    axiom_from_u16,
+    axiom_to_u32,
+    axiom_from_u32,
+    axiom_to_u64,
+    axiom_from_u64,
+    axiom_to_u128,
+    axiom_from_u128,
+    axiom_to_usize,
+    axiom_from_usize,
+    axiom_to_i32,
+    axiom_from_i32,
+    axiom_to_i64,
+    axiom_from_i64,
+    axiom_to_i128,
+    axiom_from_i128,
+    axiom_to_isize,
+    axiom_from_isize,
+    axiom_to_f32,
+    axiom_to_f64,
+    axiom_from_f32,
+    axiom_from_f64,
+}
+
+} // verus!
+}
+
 verus! {
 
 pub broadcast group group_float_exec {
@@ -784,6 +1053,10 @@ pub broadcast group group_float_exec {
     f64_exec::group_float_exec_ops,
     f32_casts::group_f32_casts,
     f64_casts::group_f64_casts,
+    #[cfg(verus_keep_ghost)]
+    f16_exec::group_float_exec_ops,
+    #[cfg(verus_keep_ghost)]
+    f16_casts::group_f16_casts,
 }
 
 } // verus!
