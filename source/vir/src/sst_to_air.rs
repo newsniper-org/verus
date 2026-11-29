@@ -799,6 +799,7 @@ pub(crate) fn constant_to_expr(ctx: &Ctx, constant: &crate::ast::Constant) -> Ex
         crate::ast::Constant::Char(c) => {
             Arc::new(ExprX::Const(Constant::Nat(Arc::new(char_to_unicode_repr(*c).to_string()))))
         }
+        crate::ast::Constant::Float16(c) => mk_nat(c),
         crate::ast::Constant::Float32(c) => mk_nat(c),
         crate::ast::Constant::Float64(c) => mk_nat(c),
     }
