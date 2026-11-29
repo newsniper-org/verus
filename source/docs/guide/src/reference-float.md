@@ -176,6 +176,26 @@ crate that uses it needs `#![feature(f16)]`.
 - The rounding methods (`floor`, `ceil`, `round`, `round_ties_even`, `trunc`) of `f16` are in
   `core`, so their specifications need no `std`.
 
+## bfloat16 (`core::num::f16b`)
+
+In Rust 1.100, bfloat16 (1 sign bit, 8 exponent bits, 7 stored mantissa bits) is
+`core::num::f16b`, a library struct wrapping a `u16` (unstable feature `f16b`), with no
+arithmetic. vstd (`std_specs::bfloat`) specifies all of it:
+
+| exec | specification |
+|---|---|
+| `f16b::from_bits(b)`, `x.to_bits()` | `f16b_from_bits(b)`, `f16b_to_bits(x)` (also usable in spec code); every `u16` is a bfloat16 |
+| `f32::from(x)`, `x.into()` | `f16b_to_f32(x)`: the f32 whose bits are the bfloat16 bits shifted 16 to the left (exact, as core computes it) |
+| `==`, `!=`, `<`, `<=`, `>`, `>=`, `partial_cmp` | the IEEE comparisons of the widened values: a NaN equals nothing, `0.0 == -0.0` |
+| `clone`, `default` | a copy; `+0.0` |
+
+`FloatBitsProperties` (`to_bits_spec`, `is_nan_spec`, `bits_eq`, `same_value`, ...) is implemented
+for `f16b`, with lemmas relating it to the widened f32 (`lemma_f16b_widen_classification`,
+`lemma_f16b_widen_eq`). `f16b` is not a Verus float type: there are no `ieee_*` operations on it
+and it cannot be used in `by(bit_vector)` (convert to f32 first). In `#[verifier::fip]` code, `!=`,
+`<`, `<=`, `>` and `>=` on `f16b` are rejected, because they are trait-provided methods; use `==`
+and `partial_cmp`.
+
 ## What is trusted
 
 The definitions in the default encoding are part of the trusted base (`vir/src/prelude.rs`,

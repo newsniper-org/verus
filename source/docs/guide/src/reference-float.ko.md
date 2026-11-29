@@ -170,6 +170,24 @@ Rust는 이것을 보장하지 않습니다. `a + b`를 두 번 돌리면 다른
 - `f16`의 반올림 메서드(`floor`, `ceil`, `round`, `round_ties_even`, `trunc`)는 `core`에 있어서 명세에 `std`가
   필요 없습니다.
 
+## bfloat16 (`core::num::f16b`)
+
+Rust 1.100에서 bfloat16(부호 1 bit, 지수 8 bit, 저장되는 가수 7 bit)은 `u16`을 감싼 라이브러리 구조체
+`core::num::f16b`입니다(불안정 기능 `f16b`). 산술은 없습니다. vstd(`std_specs::bfloat`)가 모두 명세합니다.
+
+| exec | 명세 |
+|---|---|
+| `f16b::from_bits(b)`, `x.to_bits()` | `f16b_from_bits(b)`, `f16b_to_bits(x)`(spec 코드에서도 씀). 모든 `u16`이 bfloat16 값 |
+| `f32::from(x)`, `x.into()` | `f16b_to_f32(x)`: bfloat16의 bit를 왼쪽으로 16 밀어 만든 f32(core가 계산하는 대로, 정확히) |
+| `==`, `!=`, `<`, `<=`, `>`, `>=`, `partial_cmp` | 넓힌 값의 IEEE 비교. NaN은 무엇과도 같지 않고, `0.0 == -0.0` |
+| `clone`, `default` | 복사, `+0.0` |
+
+`f16b`에도 `FloatBitsProperties`(`to_bits_spec`, `is_nan_spec`, `bits_eq`, `same_value` 등)가 있고, 넓힌
+f32와 잇는 보조정리(`lemma_f16b_widen_classification`, `lemma_f16b_widen_eq`)가 있습니다. `f16b`는 Verus의
+실수 타입이 아닙니다. `ieee_*` 연산이 없고 `by(bit_vector)`에도 쓸 수 없습니다(먼저 f32로 바꾸세요).
+`#[verifier::fip]` 코드에서 `f16b`의 `!=`, `<`, `<=`, `>`, `>=`는 trait이 제공하는 메서드라서 거부됩니다.
+`==`와 `partial_cmp`를 쓰세요.
+
 ## 신뢰하는 것
 
 기본 인코딩의 정의는 신뢰 기반의 일부입니다(`vir/src/prelude.rs`, `ieee_float_definitions`).
