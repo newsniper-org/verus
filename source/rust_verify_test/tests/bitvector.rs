@@ -255,12 +255,15 @@ test_verify_one_bv_file! {
 }
 
 test_verify_one_bv_file! {
-    #[test] float_to_bits_not_supported_in_by_bit_vector verus_code! {
+    // (fork: a float is its bit pattern in `bit_vector` mode too, so `to_bits` is the identity)
+    #[test] float_to_bits_in_by_bit_vector verus_code! {
         proof fn test() {
             use verus_builtin::*;
             assert(f32_to_bits(0.0f32) == 0u32) by(bit_vector);
+            assert(f32_to_bits(-0.0f32) == 0x8000_0000u32) by(bit_vector);
+            assert(f64_to_bits(1.0f64) == 0x3ff0_0000_0000_0000u64) by(bit_vector);
         }
-    } => Err(err) => assert_vir_error_msg(err, "float-to-bits coercion not supported in `bit_vector` assert")
+    } => Ok(())
 }
 
 test_verify_one_bv_file! {
