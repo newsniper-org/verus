@@ -306,3 +306,150 @@ test_verify_one_file_with_options! {
         }
     } => Ok(())
 }
+
+// fork (fip+float P2): negation flips the sign bit, also of a NaN, in both encodings: the default
+// encoding defines `ieee_neg` on the bits, and `by(bit_vector)` encodes it as a sign-bit xor
+// (it was `fp.neg` then `fp.to_ieee_bv`, which gave `-NaN` one unknown pattern for every NaN).
+
+test_verify_one_file_with_options! {
+    #[test] neg_definition_default ["vstd"] => verus_code! {
+        use verus_builtin::*;
+        proof fn neg32(a: f32) {
+            assert(f32_to_bits(a.ieee_neg()) == (if f32_to_bits(a) < 0x80000000u32 { (f32_to_bits(a) + 0x80000000u32) as u32 } else { (f32_to_bits(a) - 0x80000000u32) as u32 }));
+        }
+        proof fn neg64(a: f64) {
+            assert(f64_to_bits(a.ieee_neg()) == (if f64_to_bits(a) < 0x8000000000000000u64 { (f64_to_bits(a) + 0x8000000000000000u64) as u64 } else { (f64_to_bits(a) - 0x8000000000000000u64) as u64 }));
+        }
+        proof fn constants() {
+            assert(f32_to_bits(spec_literal_decimal::<f32>("NaN").ieee_neg()) == 0xffc00000u32);
+            assert(f32_to_bits(spec_literal_decimal::<f32>("-NaN").ieee_neg()) == 0x7fc00000u32);
+            assert(f64_to_bits((1.0f64).ieee_neg()) == 0xbff0000000000000u64);
+            assert(f32_to_bits((0.0f32).ieee_neg()) == 0x80000000u32);
+        }
+        proof fn involution(a: f32, b: f64) {
+            assert(a.ieee_neg().ieee_neg() == a);
+            assert(b.ieee_neg().ieee_neg() == b);
+        }
+        // an unsuffixed ghost `-0.0` is `spec_literal_decimal("0.0")` negated: now the same bits as
+        // the literal `-0.0f32`
+        proof fn ghost_negative_zero() {
+            assert(f32_to_bits(spec_literal_decimal::<f32>("0.0").ieee_neg()) == f32_to_bits(-0.0f32));
+        }
+    } => Ok(())
+}
+
+test_verify_one_bv_file_with_options! {
+    #[test] neg_definition_bit_vector ["vstd"] => verus_code! {
+        use verus_builtin::*;
+        proof fn neg32(a: f32) {
+            assert(f32_to_bits(a.ieee_neg()) == (if f32_to_bits(a) < 0x80000000u32 { (f32_to_bits(a) + 0x80000000u32) as u32 } else { (f32_to_bits(a) - 0x80000000u32) as u32 })) by(bit_vector);
+        }
+        proof fn neg64(a: f64) {
+            assert(f64_to_bits(a.ieee_neg()) == (if f64_to_bits(a) < 0x8000000000000000u64 { (f64_to_bits(a) + 0x8000000000000000u64) as u64 } else { (f64_to_bits(a) - 0x8000000000000000u64) as u64 })) by(bit_vector);
+        }
+        proof fn constants() {
+            assert(f32_to_bits(spec_literal_decimal::<f32>("NaN").ieee_neg()) == 0xffc00000u32) by(bit_vector);
+            assert(f64_to_bits((1.0f64).ieee_neg()) == 0xbff0000000000000u64) by(bit_vector);
+        }
+        // independent of the encoding of neg: for a non-NaN, negation is `-0.0 - a` (RNE)
+        proof fn oracle32(a: f32) {
+            assert(!a.ieee_is_nan() ==> a.ieee_neg() == (-0.0f32).ieee_sub(a)) by(bit_vector);
+        }
+        proof fn oracle64(a: f64) {
+            assert(!a.ieee_is_nan() ==> a.ieee_neg() == (-0.0f64).ieee_sub(a)) by(bit_vector);
+        }
+        proof fn classification(a: f32, b: f32) {
+            assert(a.ieee_neg().ieee_is_nan() == a.ieee_is_nan()) by(bit_vector);
+            assert(a.ieee_neg().ieee_is_negative() == (!a.ieee_is_nan() && !a.ieee_is_negative())) by(bit_vector);
+            assert(a.ieee_neg().ieee_eq(b) == a.ieee_eq(b.ieee_neg())) by(bit_vector);
+            assert(a.ieee_neg().ieee_lt(b.ieee_neg()) == b.ieee_lt(a)) by(bit_vector);
+        }
+    } => Ok(())
+}
+
+test_verify_one_file_with_options! {
+    #[test] neg_definition_mutants_default ["vstd"] => verus_code! {
+        use verus_builtin::*;
+        proof fn wrong_bit(a: f32) {
+            assert(f32_to_bits(a.ieee_neg()) == (if f32_to_bits(a) < 0x80000000u32 { (f32_to_bits(a) + 0x40000000u32) as u32 } else { (f32_to_bits(a) - 0x40000000u32) as u32 })); // FAILS
+        }
+        proof fn width_confused(a: f64) {
+            assert(f64_to_bits(a.ieee_neg()) == (if f64_to_bits(a) < 0x80000000u64 { (f64_to_bits(a) + 0x80000000u64) as u64 } else { (f64_to_bits(a) - 0x80000000u64) as u64 })); // FAILS
+        }
+        proof fn nan_collapses(a: f32, b: f32)
+            requires
+                a.ieee_is_nan(),
+                b.ieee_is_nan(),
+        {
+            assert(f32_to_bits(a.ieee_neg()) == f32_to_bits(b.ieee_neg())); // FAILS
+        }
+    } => Err(err) => assert_fails(err, 3)
+}
+
+test_verify_one_bv_file_with_options! {
+    #[test] neg_definition_mutants_bit_vector ["vstd"] => verus_code! {
+        use verus_builtin::*;
+        proof fn wrong_bit(a: f32) {
+            assert(f32_to_bits(a.ieee_neg()) == (if f32_to_bits(a) < 0x80000000u32 { (f32_to_bits(a) + 0x40000000u32) as u32 } else { (f32_to_bits(a) - 0x40000000u32) as u32 })) by(bit_vector); // FAILS
+        }
+        // provable while bit_vector's neg was `fp.neg` then `fp.to_ieee_bv`
+        proof fn nan_collapses(a: f32, b: f32) {
+            assert(a.ieee_is_nan() && b.ieee_is_nan() ==> f32_to_bits(a.ieee_neg()) == f32_to_bits(b.ieee_neg())) by(bit_vector); // FAILS
+        }
+    } => Err(err) => assert_fails(err, 2)
+}
+
+test_verify_one_file_with_options! {
+    // the results of the float-valued ieee operations are bit patterns of their format, and the
+    // result of a cast has the target type
+    #[test] result_ranges_default ["vstd"] => verus_code! {
+        use verus_builtin::*;
+        use vstd::float::*;
+        proof fn ranges(a: f32, b: f32, c: f64, n: u64) {
+            assert((f32_to_bits(a.ieee_add(b)) as int) < 0x1_0000_0000);
+            assert((f32_to_bits(a.ieee_div(b)) as int) < 0x1_0000_0000);
+            assert((f32_to_bits(a.ieee_floor()) as int) < 0x1_0000_0000);
+            assert((f64_to_bits(c.ieee_mul(c)) as int) < 0x1_0000_0000_0000_0000);
+            assert((f32_to_bits(a.ieee_neg()) as int) < 0x1_0000_0000);
+            assert(((a as u8) as int) < 256);
+            assert(((c as i16) as int) >= -0x8000);
+            assert((f32_to_bits(n as f32) as int) < 0x1_0000_0000);
+            assert((f64_to_bits(a as f64) as int) < 0x1_0000_0000_0000_0000);
+        }
+        proof fn classification_of_results(a: f32, b: f32) {
+            lemma_f32_ieee_classification(a.ieee_add(b));
+            assert(a.ieee_add(b).is_nan_spec() == a.ieee_add(b).ieee_is_nan());
+        }
+    } => Ok(())
+}
+
+test_verify_one_file_with_options! {
+    // the definitions are consistent: `false` does not follow from them, also with neg and the
+    // ranges, and bit_vector's neg agrees with them on NaNs
+    #[test] neg_definitions_sentinel ["vstd"] => verus_code! {
+        use verus_builtin::*;
+        proof fn sentinel(a: f32, b: f64, c: f32)
+            ensures
+                false, // FAILS
+        {
+            assert(a.ieee_neg().ieee_neg() == a);
+            assert(b.ieee_neg().ieee_is_nan() || !b.ieee_neg().ieee_is_nan());
+            assert((f32_to_bits(a.ieee_add(c)) as int) < 0x1_0000_0000);
+            assert(((a as u8) as int) < 256);
+        }
+        proof fn cross_encoding(a: f32, b: f32)
+            requires
+                a.ieee_is_nan(),
+                b.ieee_is_nan(),
+                f32_to_bits(a) != f32_to_bits(b),
+            ensures
+                false,
+        {
+            assert(f32_to_bits(a.ieee_neg()) == f32_to_bits(b.ieee_neg())) by(bit_vector) // FAILS
+                requires
+                    a.ieee_is_nan(),
+                    b.ieee_is_nan(),
+            ;
+        }
+    } => Err(err) => assert_fails(err, 2)
+}
