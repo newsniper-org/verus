@@ -104,6 +104,16 @@ pub broadcast proof fn axiom_spec_len<T, A: Allocator>(v: &Vec<T, A>)
     admit();
 }
 
+// The length of a vector's view fits in a usize. `axiom_spec_len` says so only where
+// `v.len()` is mentioned; this lemma says it wherever `v@.len()` is, e.g. for `v@` reached
+// through `v.into_iter()` (whose `remaining()` is `v@`) by a spec that bounds `remaining().len()`.
+pub broadcast proof fn lemma_vec_view_len_bound<T, A: Allocator>(v: &Vec<T, A>)
+    ensures
+        #[trigger] v@.len() <= usize::MAX,
+{
+    axiom_spec_len(v);
+}
+
 #[verifier::when_used_as_spec(spec_vec_len)]
 #[verifier::alloc_check_skip_drops]
 pub assume_specification<T, A: Allocator>[ Vec::<T, A>::len ](vec: &Vec<T, A>) -> (len: usize)
@@ -958,6 +968,7 @@ pub broadcast group group_vec_axioms {
     axiom_aux_alloc_free_vec_into_iter,
     axiom_next_back_cost_vec_into_iter,
     axiom_spec_len,
+    lemma_vec_view_len_bound,
     axiom_spec_capacity,
     axiom_drop_deallocations_vec,
     lemma_seq_clone_allocates_zero,

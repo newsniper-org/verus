@@ -1606,12 +1606,20 @@ impl Verifier {
         prover_choice: vir::def::ProverChoice,
     ) {
         match prover_choice {
-            vir::def::ProverChoice::BitVector => {
-                // A prelude-free by(bit_vector) query carries no per-query
-                // options: solver defaults work well.
-                //
-                // TODO: tune Z3/CVC5 options for bit-vector queries
-            }
+            vir::def::ProverChoice::BitVector => match air_context.get_solver() {
+                // A prelude-free by(bit_vector) query otherwise runs with solver defaults.
+                air::context::SmtSolver::Z3 => {
+                    // Z3 5.x caps the occurrences of a variable that the QF_BV preamble's
+                    // solve-eqs may eliminate (`qfbv.preamble.solve_eqs.max_occs`, default 2).
+                    // A variable fixed by a hypothesis (e.g. `ai == x ==> ai * bi == x * y`)
+                    // then stays, and the solver bit-blasts the wide product of it.
+                    // No cap is the Z3 4.x default (so this changes nothing there) and gives
+                    // Z3 5.x the same preprocessing.
+                    air_context.set_solver_option("tactic.solve_eqs.max_occs", "4294967295")
+                }
+                // TODO: tune CVC5 options for bit-vector queries
+                air::context::SmtSolver::Cvc5 => {}
+            },
             vir::def::ProverChoice::Nonlinear => match air_context.get_solver() {
                 air::context::SmtSolver::Z3 => {
                     air_context.set_solver_option("smt.arith.solver", "6")

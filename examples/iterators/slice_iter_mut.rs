@@ -38,10 +38,14 @@ impl<T, Pred: Predicate<T>> ProphecyGhostConstrained<T, Pred> {
         requires pred.predicate(witness)
         ensures proph_var.wf(), proph_var.pred() == pred,
     {
-        ProphecyGhostConstrained {
+        let tracked proph_var = ProphecyGhostConstrained {
             pred: pred,
             inner: ProphecyGhost::<T>::new(),
-        }
+        };
+        // `witness` is the witness of the `exists` in `wf`: this names the stored predicate
+        // applied to it (Z3 5.x does not find that term on its own)
+        assert(proph_var.pred.predicate(witness));
+        proph_var
     }
 
     pub proof fn resolve(tracked self, value: T)
