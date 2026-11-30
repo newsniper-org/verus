@@ -189,12 +189,14 @@ tactic 관련 기능을 예제를 따라 한 단계씩 익히려면 [따라 하�
 * **`core` 함수의 명세**는 `-V alloc-check`에서, 그 함수가 할당기에 닿을 수 없으면(타입 매개변수가 없고,
   시그니처가 평범하며, foreign이 아님) 기본으로 할당도 해제도 세지 않습니다([`core` 함수의
   명세](./reference-allocates.ko.md#core-함수의-명세) 참고).
-* **`by(bit_vector)`에서 float의 `as real`을 거부합니다.** 고정된 Z3 4.16.0은 이를 `fp.to_real`로 받아 틀린 사실을
-  증명합니다. symbolic `x: f32`에 대해 `x == 0.5f32 ==> x as real == 2real`이 증명되었습니다. Z3 5.4.1은 맞는 값을
-  냅니다. 고정된 Z3가 맞는 값을 낼 때까지 `bit_vector`는 이 변환을 거부합니다. 반대 방향도 같습니다. literal이 아닌
-  실수에 대해 `r as f32 == 0.75f32 ==> r == 0.75real`이 증명되어서, literal이 아닌 `real`을 float으로 바꾸는 것도
-  거부합니다(literal은 Z3의 rewriter가 미리 계산하며, 그 값은 맞습니다). (다른 float 연산과 변환은 정확한 기준값과
-  대조해 틀린 값이 없었습니다.)
+* **Z3는 upstream의 4.16.0이 아니라 5.4.2입니다.** Z3 4.16.0은 bit-blasting 경로에서 부동소수점에 틀린 값을
+  증명합니다. `by(bit_vector)`에서 symbolic `x: f32`에 대해 `x == 0.5f32 ==> x as real == 2real`이, symbolic
+  `r: real`에 대해 `r as f32 == 0.75f32 ==> r == 0.75real`이 증명되었고, `fp.fma`와 `fp.rem`도 틀립니다. Z3 5.4.2는
+  맞는 값을 냅니다. 그래서 fork는 5.4.2를 고정합니다. (4.16.0을 고정했던 동안에는 `bit_vector`에서 float의
+  `as real`과, literal이 아닌 `real`을 float으로 바꾸는 것을 거부했습니다.)
+  - 자원 계산이 다릅니다. 같은 질의에 5.x는 rlimit을 중앙값으로 약 1.2배 씁니다. rlimit에 가까운 증명은 더 큰
+    rlimit이 필요할 수 있습니다.
+  - 4.16.0이 찾던 증명 중 일부는 5.x에서 힌트가 더 필요했습니다. vstd, 시험, 예제의 것에는 넣었습니다.
 * **float와 target.** float 명세는 연산마다 따로 반올림하는 IEEE 754 산술을 가정합니다. 검증하는 crate에 float
   타입(`f16`, `f32`, `f64`)이 있으면(Verus 코드 어디든, 명세에만 있어도) Verus가 rustc의 target, 켜진 target
   feature, cfg 집합을 읽고 crate마다 한 번 알립니다.
@@ -239,9 +241,8 @@ tactic 관련 기능을 예제를 따라 한 단계씩 익히려면 [따라 하�
 
 ## 바뀌지 않은 것
 
-* **SMT 쪽.** solver는 같습니다. 업스트림이 고정한 버전의 Z3입니다. SMT 질의로의 인코딩을 맡는 `air`는
-  업스트림과 같은 방식으로 질의를 만듭니다(`by(bit_vector)`가 float의 `as real`을 거부하는 것만 다름, 위 참고). 다만
-  두 가지가 더해졌습니다.
+* **SMT 쪽.** solver는 업스트림이 고정한 4.16.0이 아니라 Z3 5.4.2입니다(위 참고). SMT 질의로의 인코딩을 맡는 `air`는
+  업스트림과 같은 방식으로 질의를 만듭니다. 다만 두 가지가 더해졌습니다.
   - `-V triage`는 진단 검사를 별도 solver 프로세스에서 돌립니다.
   - `isolate(..)`는 질의를 부분으로 나눠 검사합니다. 이 검사가 신뢰해야 할 대상에 새로 들어간 유일한 것입니다([assert ... by(tactic)](./reference-assert-by-tactic.ko.md)의 `isolate` 절). `backend = cvc5`인 부분(소스에서, 또는 `.verus-hints`에서)은 Z3로 실행해도(`-V cvc5-smtlib`) cvc5만 증명합니다. 그래서 그 부분에서는 `-V cvc5`로 실행할 때처럼 cvc5를 신뢰하게 됩니다. (`-V cvc5` 실행에서 `backend = z3`인 부분은 마찬가지로 Z3를 신뢰합니다.)
 * **명령줄 옵션.** 업스트림 옵션 가운데 없어지거나 뜻이 바뀐 것은 없습니다. fork는 옵션을 더하기만 합니다.
