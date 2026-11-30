@@ -4,8 +4,8 @@
 
 This page describes what the fork's `fip+float` branch adds for `f16`, `f32` and `f64`. The work is in
 progress: so far the specification language (equalities, classification, comparisons, negation),
-constant patterns, and the specifications of the executable operations (`+`, `<`, `as`, `abs`, ...
-in exec code). A generic model of floats of any format is planned next.
+constant patterns, the specifications of the executable operations (`+`, `<`, `as`, `abs`, ... in
+exec code), `f16`, bfloat16, and a generic model of the binary formats with rounding modes.
 
 ## Values
 
@@ -196,6 +196,124 @@ and it cannot be used in `by(bit_vector)` (convert to f32 first). In `#[verifier
 `<`, `<=`, `>` and `>=` on `f16b` are rejected, because they are trait-provided methods; use `==`
 and `partial_cmp`.
 
+## The generic model (`vstd::float_model`)
+
+`GenericFloat<EXPONENT, MANTISSA>` is a value of the IEEE 754 binary format with `EXPONENT`
+exponent bits and `MANTISSA` stored mantissa bits, as its bit pattern (spec only). `MANTISSA` does
+not count the hidden bit: f16 is `GenericFloat<5, 10>`, bfloat16 `<8, 7>`, f32 `<8, 23>`, f64
+`<11, 52>`. `wf()` says that the format is one the model covers (2 <= E, 1 <= M, 1 + E + M <= 128)
+and that the bits fit.
+
+- **Format:** `bias()`, `emin()`, `emax()` (IEEE's; Rust's `MIN_EXP`/`MAX_EXP` are one more),
+  `precision()` (M + 1, Rust's `MANTISSA_DIGITS`), `overflow_threshold()`.
+- **Fields and value:** `sign_bit()`, `biased_exponent()`, `mantissa_field()`, `from_fields(..)`,
+  and `value()`, the real value of a finite float: `significand() * 2^quantum()`.
+- **Classification, equalities, comparisons:** `is_nan`, `is_infinite`, `is_finite`, `is_zero`,
+  `is_subnormal`, `is_normal`, `is_negative`, `is_positive`; `bits_eq`, `same_value`, `ieee_eq`;
+  `ieee_lt`, `ieee_le`.
+- **Rounding:** `RoundingMode` (`NearestTiesToEven`, `NearestTiesToAway`, `TowardPositive`,
+  `TowardNegative`, `TowardZero`), and `round_real(r, rm)`, a real rounded to the format.
+- **Operations, each with a rounding mode:** `add`, `sub`, `mul`, `div`, `mul_add` (fused),
+  `sqrt`, `rem` (truncated, Rust's `%`: exact), `round_to_integral`, `from_int`, and
+  `convert::<E2, M2>` to another format. The operations, not `round_real`, decide the sign of an
+  exact zero and the special cases (`0 * inf`, `inf - inf`, `x / 0`, ..). NaN results are one
+  quiet NaN; relate them only up to `same_value`. `sqrt` needs no real square root: it rounds
+  through an integer square root and compares squares (`round_sqrt`).
+
+`Float<E, M>` gives a type its format: `x.model()` for f16, f32, f64, `core::num::f16b` and
+`GenericFloat` itself.
+
+**Proved** (vstd, no trust):
+- `lemma_f16_model`, `lemma_f32_model`, `lemma_f64_model`, `lemma_f16b_model`: the model's
+  classification, equalities, comparisons and negation are the builtin `ieee_*` (for bfloat16,
+  those of the widened f32).
+- `lemma_round_real_rne`, `lemma_round_real_nearest`: `round_real` with `NearestTiesToEven` is
+  IEEE's rounding to nearest. For a real a > 0 below `overflow_threshold()` (the largest finite
+  value plus half its ulp), no finite float is nearer to a than the result, and a finite float
+  as near with another value means a tie, where the result's significand is even; from the
+  threshold on, the result is +inf.
+- `lemma_round_representable`: a finite nonzero value rounds to itself, in every mode.
+- `lemma_convert_widening`: a conversion to a format with at least as many exponent and mantissa
+  bits is exact and does not depend on the mode (f16 to f32, bfloat16 to f32, f32 to f64, ..);
+  `lemma_f16b_widen_is_convert`: core's bfloat16-to-f32 widening is that conversion.
+- `lemma_round_sqrt`: for any s >= 0 with s * s == v, `round_sqrt(v, rm)` is `round_real(s, rm)`,
+  the root rounded once, in every mode.
+- `lemma_sqrt_ieee`: `sqrt` on every bit pattern, below.
+
+### The square root on every bit pattern
+
+`lemma_sqrt_ieee` splits the bit patterns of a format into five classes that cover them all and
+says what `sqrt` (rounding to nearest, ties to even) gives on each. For f64 the classes have these
+sizes, which add up to 2^64:
+
+| class | f64 bit patterns | `sqrt` |
+|---|---|---|
+| NaN | 2^53 - 2 | a NaN |
+| +0, -0 | 2 | itself |
+| +inf | 1 | +inf |
+| sign bit set otherwise (-inf, negative finite) | 2^63 - 2^52 | a NaN |
+| positive finite | 2^63 - 2^52 - 1 | the finite positive float nearest to the root, ties to even |
+
+That is IEEE 754's squareRoot. The last class is one theorem over all its members: the result is
+`round_real` of the root (`lemma_round_sqrt`), which is the nearest float (`lemma_round_real_nearest`),
+and the root of a finite value is below 2^emax, so it never overflows.
+
+### How Rust computes `sqrt`
+
+Rust documents `f32::sqrt` and `f64::sqrt` as "the rounded infinite-precision result", IEEE 754's
+`squareRoot`; `f16::sqrt` is core's (unstable). None of them is a `const fn`, so a square root is
+never computed at compile time. In Rust 1.100:
+
+| where | how | the model's `sqrt`? |
+|---|---|---|
+| LLVM, x86_64 (SSE2), aarch64, riscv, .. | `llvm.sqrt.f32`/`.f64`: the hardware instruction (`sqrtss`, `sqrtsd`, `fsqrt`) | yes |
+| LLVM, `f16` | `llvm.sqrt.f16`: native where there is one, else in f32 and rounded back | yes: double rounding is harmless for sqrt when the wider format has at least 2p + 2 bits (24 >= 2 * 11 + 2) |
+| Cranelift and GCC backends, `f16` | core's fallback `sqrtf32(x as f32) as f16` (Cranelift) or the same in GCC IR | yes, for the same reason |
+| libm (compiler-builtins), targets without a hardware square root | an integer algorithm (musl's), round to nearest; libm's tests require exact results | yes |
+| i586 (x87, no SSE2) | x87 `fsqrt` | not covered (Rust documents x87 as not IEEE-compliant; an f64 result can be rounded twice) |
+
+`f128` is not a Verus float type. vstd specifies the executable `f16::sqrt`, `f32::sqrt` and
+`f64::sqrt` with `sqrt_ensures(x, r)` (a relation, because a NaN result's bits are open), and
+`f16_axioms::axiom_sqrt(x, r)` (and the f32 and f64 ones) says that `r` is the model's `sqrt` of `x`
+up to `same_value`.
+
+The model's `sqrt`, transcribed to integer Rust, was also compared with core's `sqrt` bit for bit:
+all 65536 f16 patterns (and the f16 and bfloat16 roots computed in f32 and rounded back), all
+2^32 f32 patterns, and for f64 every input with an exact root, every input whose root is within
+2^-33 ulp of a rounding midpoint (generated by Hensel lifting), every sign and exponent with edge
+and random mantissas, and 3 * 10^9 random patterns. There was no difference.
+
+**Trusted, and only where called:** `f16_axioms::axiom_add` (and `axiom_sub`, `axiom_mul`,
+`axiom_div`, `axiom_sqrt`, `axiom_round_to_integral`, `axiom_from_real`, `axiom_to_real`,
+`axiom_from_i32` and the other integer types), the same for `f32_axioms` and `f64_axioms`, and
+`axiom_convert_f16_f32`/`_f16_f64`/`_f32_f64`. They say that the builtin ieee operations and the
+executable `sqrt`, which round to nearest, ties to even, give the model's result (up to
+`same_value` where it can be a NaN). They are not in a broadcast group. The tests compute boundary
+cases both through them and in `by(bit_vector)`: `(-0) + (-0) = -0`, `1 - 1 = +0`, `0 * inf` is
+NaN, `1 / -0 = -inf`, the f16 overflow tie `65504 + 16` (to infinity), and half the smallest f16
+subnormal (to `+0`).
+
+### The `half` crate in terms of the model
+
+vstd cannot specify the `half` crate (a separate crate), but its operations have these meanings
+(half 2.7.1), which an `assume_specification` can state with the model:
+
+| `half` | meaning |
+|---|---|
+| `f16::from_f32`, `from_f32_const`; `bf16::from_f32` | `convert` to `<5, 10>` / `<8, 7>` with `NearestTiesToEven`; a NaN keeps its sign and top payload bits with the quiet bit set |
+| `to_f32`, `to_f64` (both types) | the widening conversion: exact |
+| `f16::from_f64` | depends on the target: on aarch64 a single `convert` (ties to even); on x86 (and for slices) `convert` to `<8, 23>` then to `<5, 10>`; in software (and on loongarch) `convert` to `<11, 20>` with `TowardZero`, then to `<5, 10>`. All three are one of the two nearest values, but they can differ |
+| `bf16::from_f64` | `convert` to `<11, 20>` with `TowardZero`, then to `<8, 7>` |
+| `+ - * /` | the model's operation with `NearestTiesToEven` (computed in f32 and rounded back, which here is exact), up to `same_value` |
+| `sqrt` (only with the `num-traits` feature, `num_traits::Float`) | `from_f32(to_f32().sqrt())`: the model's `sqrt` with `NearestTiesToEven` (24 >= 2 * 11 + 2 for f16, 24 >= 2 * 8 + 2 for bfloat16; compared for all 65536 patterns of each) |
+| `hypot` (`num-traits`) | not correctly rounded (the sum of squares is rounded to f32 first) |
+| `%` | `rem`, exact |
+| `==`, `partial_cmp`, `total_cmp`, classification, `-`, `copysign`, `max`, `min`, `clamp`, `signum` | bit operations, exact and deterministic (unlike Rust's own `max`/`min`) |
+| `mul_add` | the f32 fused result converted to f16, not the model's `mul_add` |
+| `Sum`, `Product` on aarch64 with fp16 | `Product` always gives a zero (a bug in half 2.7.1) |
+
+`core::num::f16b::from_bits(h.to_bits())` converts a `half::bf16` to core's bfloat16 losslessly.
+
 ## What is trusted
 
 The definitions in the default encoding are part of the trusted base (`vir/src/prelude.rs`,
@@ -210,3 +328,6 @@ One assumption goes beyond the documentation's words: that unary `-` flips the s
 too. Rust lists `-` among the operations that keep a NaN's bits "except for possibly changing the
 sign bit"; IEEE 754's `negate` and LLVM's `fneg` flip it. Targets that Rust documents as not
 IEEE-compliant (i586's x87, MIPS's NaN encoding) are not covered.
+
+The generic model (`vstd/float_model.rs`) is proved, except for its per-width axioms, which hold
+only where a proof calls them (see above).
