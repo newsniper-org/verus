@@ -1,0 +1,596 @@
+#![feature(rustc_private)]
+#[macro_use]
+mod common;
+use common::*;
+
+// fork (fip+float P3): vstd::float_model. The boundary probes compute results both in the model
+// (through the trusted per-width axioms) and in `by(bit_vector)` (SMT-LIB floating point), so a
+// wrong model would make them contradict; the sentinel checks that they do not. The theorems
+// themselves are proved in vstd; these tests use them.
+
+test_verify_one_file_with_options! {
+    #[test] boundaries ["no-auto-import-verus_builtin"] => code! {
+        #![cfg_attr(verus_keep_ghost, feature(f16))]
+        #![cfg_attr(verus_keep_ghost, feature(f16b))]
+        use vstd::prelude::*;
+        use vstd::float::*;
+        use vstd::float_model::*;
+        use vstd::arithmetic::power2::*;
+        verus! {
+        type F16Model = GenericFloat<5, 10>;
+
+        /// The overflow tie of f16: 65520 is halfway between 65504 (odd significand) and 2^16.
+        proof fn round_examples()
+            ensures
+                F16Model::round_real(65520real, RoundingMode::NearestTiesToEven) == F16Model::infinity(false),
+                F16Model::round_real(65520real, RoundingMode::TowardZero) == F16Model::max_finite(false),
+        {
+            lemma2_to64();
+            lemma_pow2r_succ(15);
+            lemma_ilog2r_unique(65520real, 15);
+            lemma_pow2r_neg(5);
+            assert(F16Model::bias() == 15);
+            assert(F16Model::min_quantum() == -24);
+            assert(pow2(5) == 32);
+            assert(pow2r(-5) == 1real / 32real);
+            assert(65520real * (1real / 32real) == 2047.5real) by (nonlinear_arith);
+            assert(65520real * pow2r(-5) == 2047.5real);
+            assert(round_nonneg_to_int(2047.5real, RoundingMode::NearestTiesToEven, false) == 2048);
+            assert(round_nonneg_to_int(2047.5real, RoundingMode::TowardZero, false) == 2047);
+            assert(F16Model::round_real(65520real, RoundingMode::NearestTiesToEven) == F16Model::infinity(false));
+            assert(F16Model::round_real(65520real, RoundingMode::TowardZero) == F16Model::max_finite(false));
+            assert(F16Model::infinity(false).bits == 0x7c00);
+            assert(F16Model::max_finite(false).bits == 0x7bff);
+        }
+
+        pub open spec fn rne() -> RoundingMode {
+            RoundingMode::NearestTiesToEven
+        }
+
+        proof fn probe_neg_zero_sum() {
+            lemma2_to64();
+            let x = -0.0f16;
+            f16_axioms::axiom_add(x, x);
+            lemma_f16_model(x, x);
+            assert(x.model().is_zero() && x.model().sign_bit());
+            assert(x.model().add(x.model(), rne()) == F16Model::zero(true));
+            assert(F16Model::zero(true).bits == 0x8000);
+            assert(f16_to_bits((-0.0f16).ieee_add(-0.0f16)) == 0x8000u16) by (bit_vector);
+            assert(x.ieee_add(x).model().bits == 0x8000);
+        }
+
+        proof fn probe_cancellation() {
+            lemma2_to64();
+            let x = 1.0f16;
+            f16_axioms::axiom_sub(x, x);
+            lemma_f16_model(x, x);
+            lemma_neg_value(x.model());
+            assert(x.model().neg().value() == 0real - x.model().value());
+            assert(x.model().sub(x.model(), rne()) == F16Model::zero(false));
+            assert(f16_to_bits(1.0f16.ieee_sub(1.0f16)) == 0u16) by (bit_vector);
+            assert(x.ieee_sub(x).model().bits == 0);
+        }
+
+        proof fn probe_zero_times_inf() {
+            lemma2_to64();
+            let z = 0.0f16;
+            let i = spec_literal_decimal::<f16>("inf");
+            f16_axioms::axiom_mul(z, i);
+            assert(z.model().mul(i.model(), rne()) == F16Model::nan());
+            assert(F16Model::nan().is_nan());
+            assert(z.ieee_mul(i).model().is_nan());
+            assert(0.0f16.ieee_mul(spec_literal_decimal::<f16>("inf")).ieee_is_nan()) by (bit_vector);
+        }
+
+        proof fn probe_div_by_neg_zero() {
+            lemma2_to64();
+            let x = 1.0f16;
+            let z = -0.0f16;
+            f16_axioms::axiom_div(x, z);
+            assert(x.model().div(z.model(), rne()) == F16Model::infinity(true));
+            assert(F16Model::infinity(true).bits == 0xfc00);
+            assert(f16_to_bits(1.0f16.ieee_div(-0.0f16)) == 0xfc00u16) by (bit_vector);
+            assert(x.ieee_div(z).model().bits == 0xfc00);
+        }
+
+        proof fn probe_overflow_tie() {
+            lemma2_to64();
+            let x = 65504.0f16;
+            let y = 16.0f16;
+            f16_axioms::axiom_add(x, y);
+            lemma_f16_model(x, y);
+            lemma_f16_model(y, x);
+            assert(x.model().bits == 0x7bff);
+            assert(y.model().bits == 0x4c00);
+            assert(x.model().significand() == 2047 && x.model().quantum() == 5);
+            assert(y.model().significand() == 1024 && y.model().quantum() == -6);
+            lemma_pow2r_neg(6);
+            assert(pow2r(5) == 32real);
+            assert(pow2r(-6) == 1real / 64real);
+            let (sx, qx, sy, qy) = (x.model().significand(), x.model().quantum(), y.model().significand(), y.model().quantum());
+            assert((sx as real) * pow2r(qx) == 65504real) by (nonlinear_arith)
+                requires
+                    sx == 2047,
+                    pow2r(qx) == 32real,
+            ;
+            assert((sy as real) * pow2r(qy) == 16real) by (nonlinear_arith)
+                requires
+                    sy == 1024,
+                    pow2r(qy) == 1real / 64real,
+            ;
+            assert(!x.model().sign_bit() && !y.model().sign_bit());
+            assert(x.model().value() == 65504real);
+            assert(y.model().value() == 16real);
+            round_examples();
+            assert(x.model().add(y.model(), rne()) == F16Model::infinity(false));
+            assert(65504.0f16.ieee_add(16.0f16).ieee_is_infinite() && !65504.0f16.ieee_add(16.0f16).ieee_is_negative()) by (bit_vector);
+            assert(x.ieee_add(y).model().bits == 0x7c00);
+        }
+
+        proof fn probe_subnormal_tie() {
+            lemma2_to64();
+            let s = spec_literal_decimal::<f16>("0.000000059604645");
+            let two = 2.0f16;
+            f16_axioms::axiom_div(s, two);
+            lemma_f16_model(s, two);
+            lemma_f16_model(two, s);
+            assert(s.model().bits == 1);
+            assert(s.model().significand() == 1 && s.model().quantum() == -24);
+            assert(two.model().significand() == 1024 && two.model().quantum() == -9);
+            lemma_pow2r_neg(24);
+            lemma_pow2r_neg(9);
+            lemma_pow2r_neg(25);
+            let v = s.model().value();
+            let w = two.model().value();
+            assert(pow2(9) == 512 && pow2(24) == 0x100_0000 && pow2(25) == 0x200_0000);
+            assert(!s.model().sign_bit() && !two.model().sign_bit());
+            let (ss, qs, st, qt) = (s.model().significand(), s.model().quantum(), two.model().significand(), two.model().quantum());
+            assert(v == (ss as real) * pow2r(qs));
+            assert(w == (st as real) * pow2r(qt));
+            assert(v == 1real / 0x100_0000 as real) by (nonlinear_arith)
+                requires
+                    ss == 1,
+                    pow2r(qs) == 1real / 0x100_0000 as real,
+                    v == (ss as real) * pow2r(qs),
+            ;
+            assert(w == 2real) by (nonlinear_arith)
+                requires
+                    st == 1024,
+                    pow2r(qt) == 1real / 512real,
+                    w == (st as real) * pow2r(qt),
+            ;
+            assert(v / w == 1real / 0x200_0000 as real) by (nonlinear_arith)
+                requires
+                    v == 1real / 0x100_0000 as real,
+                    w == 2real,
+            ;
+            lemma_pow2r_succ(-25);
+            lemma_ilog2r_unique(v / w, -25);
+            assert(F16Model::min_quantum() == -24);
+            assert(pow2r(24) == 0x100_0000 as real);
+            assert((v / w) * pow2r(24) == 0.5real) by (nonlinear_arith)
+                requires
+                    v / w == 1real / 0x200_0000 as real,
+                    pow2r(24) == 0x100_0000 as real,
+            ;
+            assert(round_nonneg_to_int(0.5real, rne(), false) == 0);
+            assert(s.model().div(two.model(), rne()) == F16Model::zero(false));
+            assert(f16_to_bits(spec_literal_decimal::<f16>("0.000000059604645").ieee_div(2.0f16)) == 0u16) by (bit_vector);
+            assert(s.ieee_div(two).model().bits == 0);
+        }
+        }
+    } => Ok(())
+}
+
+test_verify_one_file_with_options! {
+    #[test] boundaries_sentinel ["no-auto-import-verus_builtin"] => code! {
+        #![cfg_attr(verus_keep_ghost, feature(f16))]
+        #![cfg_attr(verus_keep_ghost, feature(f16b))]
+        use vstd::prelude::*;
+        use vstd::float::*;
+        use vstd::float_model::*;
+        use vstd::arithmetic::power2::*;
+        verus! {
+        type F16Model = GenericFloat<5, 10>;
+
+        /// The overflow tie of f16: 65520 is halfway between 65504 (odd significand) and 2^16.
+        proof fn round_examples()
+            ensures
+                F16Model::round_real(65520real, RoundingMode::NearestTiesToEven) == F16Model::infinity(false),
+                F16Model::round_real(65520real, RoundingMode::TowardZero) == F16Model::max_finite(false),
+        {
+            lemma2_to64();
+            lemma_pow2r_succ(15);
+            lemma_ilog2r_unique(65520real, 15);
+            lemma_pow2r_neg(5);
+            assert(F16Model::bias() == 15);
+            assert(F16Model::min_quantum() == -24);
+            assert(pow2(5) == 32);
+            assert(pow2r(-5) == 1real / 32real);
+            assert(65520real * (1real / 32real) == 2047.5real) by (nonlinear_arith);
+            assert(65520real * pow2r(-5) == 2047.5real);
+            assert(round_nonneg_to_int(2047.5real, RoundingMode::NearestTiesToEven, false) == 2048);
+            assert(round_nonneg_to_int(2047.5real, RoundingMode::TowardZero, false) == 2047);
+            assert(F16Model::round_real(65520real, RoundingMode::NearestTiesToEven) == F16Model::infinity(false));
+            assert(F16Model::round_real(65520real, RoundingMode::TowardZero) == F16Model::max_finite(false));
+            assert(F16Model::infinity(false).bits == 0x7c00);
+            assert(F16Model::max_finite(false).bits == 0x7bff);
+        }
+
+        pub open spec fn rne() -> RoundingMode {
+            RoundingMode::NearestTiesToEven
+        }
+
+        proof fn probe_neg_zero_sum() {
+            lemma2_to64();
+            let x = -0.0f16;
+            f16_axioms::axiom_add(x, x);
+            lemma_f16_model(x, x);
+            assert(x.model().is_zero() && x.model().sign_bit());
+            assert(x.model().add(x.model(), rne()) == F16Model::zero(true));
+            assert(F16Model::zero(true).bits == 0x8000);
+            assert(f16_to_bits((-0.0f16).ieee_add(-0.0f16)) == 0x8000u16) by (bit_vector);
+            assert(x.ieee_add(x).model().bits == 0x8000);
+        }
+
+        proof fn probe_cancellation() {
+            lemma2_to64();
+            let x = 1.0f16;
+            f16_axioms::axiom_sub(x, x);
+            lemma_f16_model(x, x);
+            lemma_neg_value(x.model());
+            assert(x.model().neg().value() == 0real - x.model().value());
+            assert(x.model().sub(x.model(), rne()) == F16Model::zero(false));
+            assert(f16_to_bits(1.0f16.ieee_sub(1.0f16)) == 0u16) by (bit_vector);
+            assert(x.ieee_sub(x).model().bits == 0);
+        }
+
+        proof fn probe_zero_times_inf() {
+            lemma2_to64();
+            let z = 0.0f16;
+            let i = spec_literal_decimal::<f16>("inf");
+            f16_axioms::axiom_mul(z, i);
+            assert(z.model().mul(i.model(), rne()) == F16Model::nan());
+            assert(F16Model::nan().is_nan());
+            assert(z.ieee_mul(i).model().is_nan());
+            assert(0.0f16.ieee_mul(spec_literal_decimal::<f16>("inf")).ieee_is_nan()) by (bit_vector);
+        }
+
+        proof fn probe_div_by_neg_zero() {
+            lemma2_to64();
+            let x = 1.0f16;
+            let z = -0.0f16;
+            f16_axioms::axiom_div(x, z);
+            assert(x.model().div(z.model(), rne()) == F16Model::infinity(true));
+            assert(F16Model::infinity(true).bits == 0xfc00);
+            assert(f16_to_bits(1.0f16.ieee_div(-0.0f16)) == 0xfc00u16) by (bit_vector);
+            assert(x.ieee_div(z).model().bits == 0xfc00);
+        }
+
+        proof fn probe_overflow_tie() {
+            lemma2_to64();
+            let x = 65504.0f16;
+            let y = 16.0f16;
+            f16_axioms::axiom_add(x, y);
+            lemma_f16_model(x, y);
+            lemma_f16_model(y, x);
+            assert(x.model().bits == 0x7bff);
+            assert(y.model().bits == 0x4c00);
+            assert(x.model().significand() == 2047 && x.model().quantum() == 5);
+            assert(y.model().significand() == 1024 && y.model().quantum() == -6);
+            lemma_pow2r_neg(6);
+            assert(pow2r(5) == 32real);
+            assert(pow2r(-6) == 1real / 64real);
+            let (sx, qx, sy, qy) = (x.model().significand(), x.model().quantum(), y.model().significand(), y.model().quantum());
+            assert((sx as real) * pow2r(qx) == 65504real) by (nonlinear_arith)
+                requires
+                    sx == 2047,
+                    pow2r(qx) == 32real,
+            ;
+            assert((sy as real) * pow2r(qy) == 16real) by (nonlinear_arith)
+                requires
+                    sy == 1024,
+                    pow2r(qy) == 1real / 64real,
+            ;
+            assert(!x.model().sign_bit() && !y.model().sign_bit());
+            assert(x.model().value() == 65504real);
+            assert(y.model().value() == 16real);
+            round_examples();
+            assert(x.model().add(y.model(), rne()) == F16Model::infinity(false));
+            assert(65504.0f16.ieee_add(16.0f16).ieee_is_infinite() && !65504.0f16.ieee_add(16.0f16).ieee_is_negative()) by (bit_vector);
+            assert(x.ieee_add(y).model().bits == 0x7c00);
+        }
+
+        proof fn probe_subnormal_tie() {
+            lemma2_to64();
+            let s = spec_literal_decimal::<f16>("0.000000059604645");
+            let two = 2.0f16;
+            f16_axioms::axiom_div(s, two);
+            lemma_f16_model(s, two);
+            lemma_f16_model(two, s);
+            assert(s.model().bits == 1);
+            assert(s.model().significand() == 1 && s.model().quantum() == -24);
+            assert(two.model().significand() == 1024 && two.model().quantum() == -9);
+            lemma_pow2r_neg(24);
+            lemma_pow2r_neg(9);
+            lemma_pow2r_neg(25);
+            let v = s.model().value();
+            let w = two.model().value();
+            assert(pow2(9) == 512 && pow2(24) == 0x100_0000 && pow2(25) == 0x200_0000);
+            assert(!s.model().sign_bit() && !two.model().sign_bit());
+            let (ss, qs, st, qt) = (s.model().significand(), s.model().quantum(), two.model().significand(), two.model().quantum());
+            assert(v == (ss as real) * pow2r(qs));
+            assert(w == (st as real) * pow2r(qt));
+            assert(v == 1real / 0x100_0000 as real) by (nonlinear_arith)
+                requires
+                    ss == 1,
+                    pow2r(qs) == 1real / 0x100_0000 as real,
+                    v == (ss as real) * pow2r(qs),
+            ;
+            assert(w == 2real) by (nonlinear_arith)
+                requires
+                    st == 1024,
+                    pow2r(qt) == 1real / 512real,
+                    w == (st as real) * pow2r(qt),
+            ;
+            assert(v / w == 1real / 0x200_0000 as real) by (nonlinear_arith)
+                requires
+                    v == 1real / 0x100_0000 as real,
+                    w == 2real,
+            ;
+            lemma_pow2r_succ(-25);
+            lemma_ilog2r_unique(v / w, -25);
+            assert(F16Model::min_quantum() == -24);
+            assert(pow2r(24) == 0x100_0000 as real);
+            assert((v / w) * pow2r(24) == 0.5real) by (nonlinear_arith)
+                requires
+                    v / w == 1real / 0x200_0000 as real,
+                    pow2r(24) == 0x100_0000 as real,
+            ;
+            assert(round_nonneg_to_int(0.5real, rne(), false) == 0);
+            assert(s.model().div(two.model(), rne()) == F16Model::zero(false));
+            assert(f16_to_bits(spec_literal_decimal::<f16>("0.000000059604645").ieee_div(2.0f16)) == 0u16) by (bit_vector);
+            assert(s.ieee_div(two).model().bits == 0);
+        }
+
+        // the model and the axioms are consistent with these bit_vector facts
+        proof fn sentinel()
+            ensures
+                false, // FAILS
+        {
+            probe_neg_zero_sum();
+            probe_cancellation();
+            probe_zero_times_inf();
+            probe_div_by_neg_zero();
+            probe_overflow_tie();
+            probe_subnormal_tie();
+        }
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file_with_options! {
+    #[test] theorems ["no-auto-import-verus_builtin"] => code! {
+        #![cfg_attr(verus_keep_ghost, feature(f16))]
+        #![cfg_attr(verus_keep_ghost, feature(f16b))]
+        use vstd::prelude::*;
+        use vstd::float::*;
+        use vstd::float_model::*;
+        use vstd::arithmetic::power2::*;
+        verus! {
+        // widening is exact: f16 to f32, and bfloat16 to f32 is core's widening
+        proof fn widen(x: f16, b: core::num::f16b) {
+            lemma_f16_model(x, x);
+            lemma_convert_widening::<5, 10, 8, 23>(x.model(), RoundingMode::TowardZero);
+            assert(!x.ieee_is_nan() ==> x.model().convert::<8, 23>(RoundingMode::TowardZero)
+                == x.model().convert::<8, 23>(RoundingMode::NearestTiesToEven));
+            lemma_f16b_widen_is_convert(b, RoundingMode::TowardPositive);
+        }
+        proof fn representable(x: f32) {
+            lemma_f32_model(x, x);
+            if !x.ieee_is_nan() && !x.ieee_is_infinite() && !x.ieee_is_zero() {
+                lemma_round_representable(x.model(), RoundingMode::TowardNegative);
+                assert(GenericFloat::<8, 23>::round_real(x.model().value(), RoundingMode::TowardNegative)
+                    == x.model());
+            }
+        }
+        // round to nearest: no f64 is nearer to a than the rounded a
+        proof fn nearest(a: real, z: f64)
+            requires
+                0real < a < GenericFloat::<11, 52>::overflow_threshold(),
+                !z.ieee_is_nan() && !z.ieee_is_infinite(),
+        {
+            lemma_f64_model(z, z);
+            lemma_round_real_nearest::<11, 52>(a, z.model());
+            let y = GenericFloat::<11, 52>::round_real(a, RoundingMode::NearestTiesToEven);
+            assert(real_dist(y.value(), a) <= real_dist(z.model().value(), a));
+        }
+        // sqrt of a positive finite f32 is the nearest f32 to the root
+        proof fn sqrt_nearest(x: f32, s: real, z: f32)
+            requires
+                !x.ieee_is_nan() && !x.ieee_is_infinite() && !x.ieee_is_zero() && !x.ieee_is_negative(),
+                s >= 0real && s * s == x.model().value(),
+                !z.ieee_is_nan() && !z.ieee_is_infinite(),
+        {
+            lemma_f32_model(x, x);
+            lemma_f32_model(z, z);
+            lemma_sqrt_ieee(x.model(), s, z.model());
+            let y = x.model().sqrt(RoundingMode::NearestTiesToEven);
+            assert(y.is_finite() && !y.sign_bit());
+            assert(real_dist(y.value(), s) <= real_dist(z.model().value(), s));
+        }
+        proof fn ilog(x: real)
+            requires
+                x > 0real,
+        {
+            lemma_ilog2r(x);
+            assert(pow2r(ilog2r(x)) <= x < 2real * pow2r(ilog2r(x)));
+        }
+
+        }
+    } => Ok(())
+}
+
+test_verify_one_file_with_options! {
+    #[test] sqrt ["no-auto-import-verus_builtin"] => code! {
+        #![cfg_attr(verus_keep_ghost, feature(f16))]
+        #![cfg_attr(verus_keep_ghost, feature(f16b))]
+        use vstd::prelude::*;
+        use vstd::float::*;
+        use vstd::float_model::*;
+        use vstd::arithmetic::power2::*;
+        verus! {
+        // sqrt(2) in f16 is 0x3da8: w = 2 * 2^20 = 2097152, isqrt 1448, below the midpoint
+        proof fn sqrt_two_f16()
+            ensures
+                GenericFloat::<5, 10>::round_sqrt(2real, RoundingMode::NearestTiesToEven).bits == 0x3da8,
+        {
+            lemma2_to64();
+            lemma_pow2r_succ(1);
+            lemma_ilog2r_unique(2real, 1);
+            assert(ilog2r(2real) == 1);
+            assert(GenericFloat::<5, 10>::min_quantum() == -24);
+            assert(pow2r(20) == 1048576real);
+            assert(isqrt_int(2097152) == 1448) by (compute_only);
+            assert(isqrt_real(2097152real) == 1448);
+            assert(GenericFloat::<5, 10>::round_sqrt(2real, RoundingMode::NearestTiesToEven).bits == 0x3da8);
+        }
+
+        proof fn sqrt_of_two_is_0x3da8() {
+            lemma2_to64();
+            let x = 2.0f16;
+            lemma_f16_model(x, x);
+            assert(x.model().bits == 0x4000);
+            assert(x.model().significand() == 1024 && x.model().quantum() == -9);
+            lemma_pow2r_neg(9);
+            assert(pow2r(-9) == 1real / 512real);
+            assert(1024real * (1real / 512real) == 2real) by (nonlinear_arith);
+            assert(x.model().value() == 2real);
+            sqrt_two_f16();
+            assert(x.model().sqrt(RoundingMode::NearestTiesToEven).bits == 0x3da8);
+        }
+
+        // exec: the classes
+        fn exec_sqrt_negative(x: f32) -> (r: f32)
+            requires
+                x.ieee_lt(0.0f32),
+            ensures
+                r.ieee_is_nan(),
+        {
+            let r = x.sqrt();
+            proof {
+                f32_axioms::axiom_sqrt(x, r);
+                lemma_f32_model(x, 0.0f32);
+                lemma_f32_model(r, r);
+                lemma_sqrt_ieee(x.model(), 0real, x.model());
+                lemma_f32_model(0.0f32, x);
+            }
+            r
+        }
+
+        fn exec_sqrt_neg_zero() -> (r: f64)
+            ensures
+                f64_to_bits(r) == 0x8000_0000_0000_0000u64,
+        {
+            let x = -0.0f64;
+            let r = x.sqrt();
+            proof {
+                f64_axioms::axiom_sqrt(x, r);
+                lemma_f64_model(x, x);
+                lemma_f64_model(r, r);
+                lemma_sqrt_ieee(x.model(), 0real, x.model());
+                assert(x.model().is_zero());
+            }
+            r
+        }
+
+        fn exec_sqrt_four() -> (r: f16)
+            ensures
+                r == 2.0f16,
+        {
+            let x = 4.0f16;
+            let r = x.sqrt();
+            proof {
+                lemma2_to64();
+                f16_axioms::axiom_sqrt(x, r);
+                let two = 2.0f16;
+                lemma_f16_model(x, x);
+                lemma_f16_model(r, r);
+                lemma_f16_model(two, two);
+                assert(x.model().significand() == 1024 && x.model().quantum() == -8);
+                lemma_pow2r_neg(8);
+                assert(1024real * (1real / 256real) == 4real) by (nonlinear_arith);
+                assert(x.model().value() == 4real);
+                assert(two.model().value() == 2real) by {
+                    lemma_pow2r_neg(9);
+                    assert(1024real * (1real / 512real) == 2real) by (nonlinear_arith);
+                }
+                // sqrt(4) rounds the root 2, which is representable
+                lemma_round_sqrt::<5, 10>(4real, 2real, RoundingMode::NearestTiesToEven);
+                lemma_round_representable(two.model(), RoundingMode::NearestTiesToEven);
+                assert(x.model().sqrt(RoundingMode::NearestTiesToEven) == two.model());
+                lemma_f16_bits_eq(r, two);
+            }
+            r
+        }
+        }
+    } => Ok(())
+}
+
+test_verify_one_file_with_options! {
+    #[test] model_mutants ["no-auto-import-verus_builtin"] => code! {
+        #![cfg_attr(verus_keep_ghost, feature(f16))]
+        #![cfg_attr(verus_keep_ghost, feature(f16b))]
+        use vstd::prelude::*;
+        use vstd::float::*;
+        use vstd::float_model::*;
+        use vstd::arithmetic::power2::*;
+        verus! {
+        // the overflow tie rounds to infinity under ties-to-even, not to the largest finite value
+        proof fn tie_is_not_max() {
+            assert(GenericFloat::<5, 10>::round_real(65520real, RoundingMode::NearestTiesToEven)
+                == GenericFloat::<5, 10>::max_finite(false)); // FAILS
+        }
+        // +0 + -0 is +0 when rounding to nearest
+        proof fn zero_sum_sign() {
+            let pz = GenericFloat::<5, 10>::zero(false);
+            let nz = GenericFloat::<5, 10>::zero(true);
+            assert(pz.add(nz, RoundingMode::NearestTiesToEven) == nz); // FAILS
+        }
+        // a widening conversion keeps the value, so it does not make every f16 1.0
+        proof fn widen_keeps(x: f16) {
+            lemma_f16_model(x, x);
+            lemma_convert_widening::<5, 10, 8, 23>(x.model(), RoundingMode::TowardZero);
+            assert(!x.ieee_is_nan() ==> x.model().convert::<8, 23>(RoundingMode::TowardZero).value()
+                == 1real); // FAILS
+        }
+        // sqrt(-0) is -0, not +0
+        proof fn sqrt_neg_zero() {
+            lemma2_to64();
+            let nz = GenericFloat::<5, 10>::zero(true);
+            assert(nz.sqrt(RoundingMode::NearestTiesToEven) == GenericFloat::<5, 10>::zero(false)); // FAILS
+        }
+        // sqrt(2) in f16 is 0x3da8, not the next one up
+        proof fn sqrt_two() {
+            lemma2_to64();
+            lemma_pow2r_succ(1);
+            lemma_ilog2r_unique(2real, 1);
+            assert(pow2r(20) == 1048576real);
+            assert(isqrt_int(2097152) == 1448) by (compute_only);
+            assert(GenericFloat::<5, 10>::round_sqrt(2real, RoundingMode::NearestTiesToEven).bits
+                == 0x3da9); // FAILS
+        }
+        // the executable sqrt says nothing until its axiom is called
+        fn sqrt_no_axiom(x: f32) -> (r: f32)
+            requires
+                x.ieee_lt(0.0f32),
+            ensures
+                r.ieee_is_nan(), // FAILS
+        {
+            x.sqrt()
+        }
+
+        }
+    } => Err(err) => assert_fails(err, 6)
+}
+
