@@ -50,6 +50,9 @@ pub mod endian;
 pub mod float;
 // fork (fip+float): the executable float operations, linked to the spec ieee operations
 pub mod float_exec;
+// fork (fip+float): a generic model of the binary formats (GenericFloat, rounding modes)
+#[cfg(verus_keep_ghost)]
+pub mod float_model;
 pub mod function;
 #[cfg(feature = "std")]
 pub mod future;
