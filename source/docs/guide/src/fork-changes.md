@@ -188,6 +188,11 @@ The new checks run only when their option is given (`-V alloc-check`, `-V alloc-
 * **Specifications of `core` functions** count no allocations and no deallocations by default
   under `-V alloc-check` when the function cannot reach an allocator: no type parameters, a plain
   signature, not foreign (see [Specifications of functions of `core`](./reference-allocates.md#specifications-of-functions-of-core)).
+* **`as real` of a float is rejected in `by(bit_vector)`.** The pinned Z3 4.16.0 translates it to
+  `fp.to_real` and proves wrong facts about it: with a symbolic `x: f32`,
+  `x == 0.5f32 ==> x as real == 2real` verified. Z3 5.4.1 gives the right values. Until the pinned
+  Z3 does, `bit_vector` rejects the cast. (Its other float operations and casts were checked
+  against an exact reference and gave no wrong value.)
 * **vstd.** Besides the modules above, the std specifications carry `allocates` bounds, and
   `vstd::std_specs::ptr` specifies `ptr::NonNull` (taken from upstream pull request #3258, which
   was not merged at the base commit).
@@ -212,7 +217,8 @@ The new checks run only when their option is given (`-V alloc-check`, `-V alloc-
 ## What is not changed
 
 * **The SMT side.** The solver is unchanged: Z3, at the version that upstream pins. `air` (the
-  encoding into SMT queries) encodes queries as upstream does. It adds two things:
+  encoding into SMT queries) encodes queries as upstream does, except that `by(bit_vector)`
+  rejects float `as real` (above). It adds two things:
   - `-V triage` runs its diagnostics in a solver process of its own;
   - `isolate(..)` checks a query in parts. This check is the one addition to what has to be
     trusted ([assert ... by(tactic)](./reference-assert-by-tactic.md#checking-a-proof-on-its-own-isolate)).

@@ -422,7 +422,17 @@ fn bv_exp_to_expr(ctx: &Ctx, state: &mut State, exp: &Exp) -> Result<BvExpr, Vir
                             round: RoundingMode::RNE,
                         }
                     }
-                    (BvTyp::Float { .. }, BvTyp::Real) => air::ast::UnaryOp::FloatToReal,
+                    (BvTyp::Float { .. }, BvTyp::Real) => {
+                        // (fork) Z3 4.16.0's fp.to_real is unsound in the bit-blasted path: it
+                        // proves `x == 0.5f32 ==> x as real == 2real`, and for f16 values in
+                        // [0.5, 1) it gives 4x. Reject it until a Z3 with a correct
+                        // fp.to_real is pinned.
+                        return Err(error(
+                            &exp.span,
+                            "`as real` of a floating-point value is not supported in `bit_vector` proofs \
+                             (the pinned Z3's `fp.to_real` can prove wrong values)",
+                        ));
+                    }
                     (BvTyp::Float { .. }, BvTyp::Bv(bits, extend)) => {
                         air::ast::UnaryOp::FloatToBitVec {
                             bits,
