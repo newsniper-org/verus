@@ -70,6 +70,10 @@ them there), so a property of a float can be stated on its bits in both modes:
 assert(f32_to_bits(-0.0f32) == 0x8000_0000u32) by(bit_vector);
 ```
 
+`x as real` of a float is rejected inside `by(bit_vector)`. The pinned Z3 4.16.0 translates it to
+`fp.to_real` and proves wrong values: `x == 0.5f32 ==> x as real == 2real` verified for a symbolic
+`x` (see [Changes from upstream](./fork-changes.md)).
+
 ## Constant patterns
 
 `match` (and `matches!`, `let .. else`) accepts `f32` and `f64` constant patterns: literals,

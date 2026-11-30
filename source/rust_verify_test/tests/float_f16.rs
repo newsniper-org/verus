@@ -326,3 +326,17 @@ test_verify_one_file_with_options! {
         }
     } => Err(err) => assert_vir_error_msg(err, "`bit_vector` prover cannot handle type `f128`")
 }
+
+// fork: `as real` of an f16 is rejected in bit_vector, as for f32 and f64 (Z3 4.16.0's fp.to_real
+// gives 4x for every f16 in [0.5, 1))
+test_verify_one_file_with_options! {
+    #[test] f16_as_real_rejected_in_bit_vector ["no-auto-import-verus_builtin"] => code! {
+        #![cfg_attr(verus_keep_ghost, feature(f16))]
+        use vstd::prelude::*;
+        verus! {
+        proof fn f(x: f16) {
+            assert(0.5f16.ieee_le(x) && x.ieee_lt(1.0f16) ==> x as real == (x.ieee_mul(4.0f16)) as real) by(bit_vector);
+        }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "`as real` of a floating-point value is not supported in `bit_vector` proofs")
+}
