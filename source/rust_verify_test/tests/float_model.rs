@@ -5,8 +5,10 @@ use common::*;
 
 // fork (fip+float P3): vstd::float_model. The boundary probes compute results both in the model
 // (through the trusted per-width axioms) and in `by(bit_vector)` (SMT-LIB floating point), so a
-// wrong model would make them contradict; the sentinel checks that they do not. The theorems
-// themselves are proved in vstd; these tests use them.
+// wrong model would make them contradict; `boundaries_sentinel` gives each probe `ensures false`,
+// which must fail, so the facts in each probe are consistent. The theorems themselves are proved
+// in vstd; these tests use them, and each mutant has a true twin in `theorems`, proved in the same
+// context.
 
 test_verify_one_file_with_options! {
     #[test] boundaries ["no-auto-import-verus_builtin"] => code! {
@@ -221,7 +223,10 @@ test_verify_one_file_with_options! {
             RoundingMode::NearestTiesToEven
         }
 
-        proof fn probe_neg_zero_sum() {
+        proof fn probe_neg_zero_sum()
+            ensures
+                false, // FAILS
+        {
             lemma2_to64();
             let x = -0.0f16;
             f16_axioms::axiom_add(x, x);
@@ -233,7 +238,10 @@ test_verify_one_file_with_options! {
             assert(x.ieee_add(x).model().bits == 0x8000);
         }
 
-        proof fn probe_cancellation() {
+        proof fn probe_cancellation()
+            ensures
+                false, // FAILS
+        {
             lemma2_to64();
             let x = 1.0f16;
             f16_axioms::axiom_sub(x, x);
@@ -245,7 +253,10 @@ test_verify_one_file_with_options! {
             assert(x.ieee_sub(x).model().bits == 0);
         }
 
-        proof fn probe_zero_times_inf() {
+        proof fn probe_zero_times_inf()
+            ensures
+                false, // FAILS
+        {
             lemma2_to64();
             let z = 0.0f16;
             let i = spec_literal_decimal::<f16>("inf");
@@ -256,7 +267,10 @@ test_verify_one_file_with_options! {
             assert(0.0f16.ieee_mul(spec_literal_decimal::<f16>("inf")).ieee_is_nan()) by (bit_vector);
         }
 
-        proof fn probe_div_by_neg_zero() {
+        proof fn probe_div_by_neg_zero()
+            ensures
+                false, // FAILS
+        {
             lemma2_to64();
             let x = 1.0f16;
             let z = -0.0f16;
@@ -267,7 +281,10 @@ test_verify_one_file_with_options! {
             assert(x.ieee_div(z).model().bits == 0xfc00);
         }
 
-        proof fn probe_overflow_tie() {
+        proof fn probe_overflow_tie()
+            ensures
+                false, // FAILS
+        {
             lemma2_to64();
             let x = 65504.0f16;
             let y = 16.0f16;
@@ -301,7 +318,10 @@ test_verify_one_file_with_options! {
             assert(x.ieee_add(y).model().bits == 0x7c00);
         }
 
-        proof fn probe_subnormal_tie() {
+        proof fn probe_subnormal_tie()
+            ensures
+                false, // FAILS
+        {
             lemma2_to64();
             let s = spec_literal_decimal::<f16>("0.000000059604645");
             let two = 2.0f16;
@@ -353,20 +373,8 @@ test_verify_one_file_with_options! {
             assert(s.ieee_div(two).model().bits == 0);
         }
 
-        // the model and the axioms are consistent with these bit_vector facts
-        proof fn sentinel()
-            ensures
-                false, // FAILS
-        {
-            probe_neg_zero_sum();
-            probe_cancellation();
-            probe_zero_times_inf();
-            probe_div_by_neg_zero();
-            probe_overflow_tie();
-            probe_subnormal_tie();
         }
-        }
-    } => Err(err) => assert_one_fails(err)
+    } => Err(err) => assert_fails(err, 6)
 }
 
 test_verify_one_file_with_options! {
@@ -418,6 +426,27 @@ test_verify_one_file_with_options! {
             let y = x.model().sqrt(RoundingMode::NearestTiesToEven);
             assert(y.is_finite() && !y.sign_bit());
             assert(real_dist(y.value(), s) <= real_dist(z.model().value(), s));
+        }
+        // the true twins of the first two mutants
+        proof fn tie_is_inf() {
+            lemma2_to64();
+            lemma_pow2r_succ(15);
+            lemma_ilog2r_unique(65520real, 15);
+            lemma_pow2r_neg(5);
+            assert(pow2r(-5) == 1real / 32real);
+            assert(65520real * (1real / 32real) == 2047.5real) by (nonlinear_arith);
+            assert(GenericFloat::<5, 10>::infinity(false) != GenericFloat::<5, 10>::max_finite(false));
+            assert(GenericFloat::<5, 10>::round_real(65520real, RoundingMode::NearestTiesToEven)
+                == GenericFloat::<5, 10>::infinity(false));
+        }
+        proof fn zero_sum_is_pos() {
+            lemma2_to64();
+            let pz = GenericFloat::<5, 10>::zero(false);
+            let nz = GenericFloat::<5, 10>::zero(true);
+            lemma_value_zero(pz);
+            lemma_value_zero(nz);
+            assert(pz != nz);
+            assert(pz.add(nz, RoundingMode::NearestTiesToEven) == pz);
         }
         proof fn ilog(x: real)
             requires
@@ -548,13 +577,24 @@ test_verify_one_file_with_options! {
         verus! {
         // the overflow tie rounds to infinity under ties-to-even, not to the largest finite value
         proof fn tie_is_not_max() {
+            lemma2_to64();
+            lemma_pow2r_succ(15);
+            lemma_ilog2r_unique(65520real, 15);
+            lemma_pow2r_neg(5);
+            assert(pow2r(-5) == 1real / 32real);
+            assert(65520real * (1real / 32real) == 2047.5real) by (nonlinear_arith);
+            assert(GenericFloat::<5, 10>::infinity(false) != GenericFloat::<5, 10>::max_finite(false));
             assert(GenericFloat::<5, 10>::round_real(65520real, RoundingMode::NearestTiesToEven)
                 == GenericFloat::<5, 10>::max_finite(false)); // FAILS
         }
         // +0 + -0 is +0 when rounding to nearest
         proof fn zero_sum_sign() {
+            lemma2_to64();
             let pz = GenericFloat::<5, 10>::zero(false);
             let nz = GenericFloat::<5, 10>::zero(true);
+            lemma_value_zero(pz);
+            lemma_value_zero(nz);
+            assert(pz != nz);
             assert(pz.add(nz, RoundingMode::NearestTiesToEven) == nz); // FAILS
         }
         // a widening conversion keeps the value, so it does not make every f16 1.0

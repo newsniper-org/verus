@@ -138,7 +138,8 @@ So `if x == 0.0 { .. }` in exec code now proves as much as `match x { 0.0 => .. 
 Not specified yet:
 - `%`: Rust's is the truncated remainder, not IEEE's (SMT-LIB's `fp.rem`), so it has no spec
   operation to be related to. It is rejected.
-- `sqrt` and `mul_add`: there is no spec operation for them yet.
+- `mul_add`: no spec operation is related to the executable one yet (the generic model has
+  `mul_add`). `sqrt` is specified through the generic model (see below).
 - The methods whose precision Rust does not specify (`powf`, `exp`, `sin`, `to_degrees`, ...).
 - `f32::NAN` and the other associated consts.
 - Operators whose operands are references of different types: `&f32 + f32`, `f32 * &f32`,
@@ -163,16 +164,20 @@ NaN occurs, or where its bits do not matter. With `float_exec`, it also covers t
 
 ## `f16`
 
-`f16` (IEEE binary16: 5 exponent bits, 10 stored mantissa bits) has everything above: the ieee
-operations and their definitions on the bits, `f16_to_bits` (vstd: `to_bits_spec`), literals,
-constant patterns, `by(bit_vector)`, and the exec specifications. It is unstable in Rust, so a
-crate that uses it needs `#![feature(f16)]`.
+`f16` (IEEE binary16: 5 exponent bits, 10 stored mantissa bits) has the ieee operations and their
+definitions on the bits, `f16_to_bits` (vstd: `to_bits_spec`), literals, constant patterns,
+`by(bit_vector)`, and the exec specifications; the opt-in `assume_ieee_float` module is for `f32`
+and `f64` only. It is unstable in Rust, so a crate that uses it needs `#![feature(f16)]`. The exec
+specifications assume a target on which Rust's `f16` is reliable (`target_has_reliable_f16`), where
+each operation is rounded to binary16 on its own.
 
 - A decimal literal of type `f16` (spec `spec_literal_decimal::<f16>(..)`, or exec `1.1f16`) is
   rounded once, from the decimal digits straight to binary16, as rustc does. Rounding through `f32`
   or `f64` first could give a different value.
-- Every finite `f16` is at most 65504 in magnitude, so an `as` cast to `u16` or wider, or to `i32`
-  or wider, saturates only at the infinities. 65520 and more round to infinity.
+- Every finite `f16` is at most 65504 in magnitude, so an `as` cast to `u16` or wider saturates
+  at the top only for +inf, and a cast to `i32` or wider only at the infinities. (An unsigned cast
+  gives 0 for every value at most -1, as for every float type.) 65520 and more round to
+  infinity.
 - The rounding methods (`floor`, `ceil`, `round`, `round_ties_even`, `trunc`) of `f16` are in
   `core`, so their specifications need no `std`.
 
@@ -215,7 +220,8 @@ and that the bits fit.
   `TowardNegative`, `TowardZero`), and `round_real(r, rm)`, a real rounded to the format.
 - **Operations, each with a rounding mode:** `add`, `sub`, `mul`, `div`, `mul_add` (fused),
   `sqrt`, `rem` (truncated, Rust's `%`: exact), `round_to_integral`, `from_int`, and
-  `convert::<E2, M2>` to another format. The operations, not `round_real`, decide the sign of an
+  `convert::<E2, M2>` to another format (`round_to_integral` assumes emax >= M, as in every IEEE
+  format). The operations, not `round_real`, decide the sign of an
   exact zero and the special cases (`0 * inf`, `inf - inf`, `x / 0`, ..). NaN results are one
   quiet NaN; relate them only up to `same_value`. `sqrt` needs no real square root: it rounds
   through an integer square root and compares squares (`round_sqrt`).
@@ -224,9 +230,10 @@ and that the bits fit.
 `GenericFloat` itself.
 
 **Proved** (vstd, no trust):
-- `lemma_f16_model`, `lemma_f32_model`, `lemma_f64_model`, `lemma_f16b_model`: the model's
-  classification, equalities, comparisons and negation are the builtin `ieee_*` (for bfloat16,
-  those of the widened f32).
+- `lemma_f16_model`, `lemma_f32_model`, `lemma_f64_model`: the model's classification,
+  equalities, comparisons and negation are the builtin `ieee_*`. `lemma_f16b_model`: for
+  bfloat16, NaN, infinity, finiteness, zero and the sign bit by its bits, and the equalities and
+  comparisons as those of the widened f32.
 - `lemma_round_real_rne`, `lemma_round_real_nearest`: `round_real` with `NearestTiesToEven` is
   IEEE's rounding to nearest. For a real a > 0 below `overflow_threshold()` (the largest finite
   value plus half its ulp), no finite float is nearer to a than the result, and a finite float
@@ -306,11 +313,11 @@ vstd cannot specify the `half` crate (a separate crate), but its operations have
 | `bf16::from_f64` | `convert` to `<11, 20>` with `TowardZero`, then to `<8, 7>` |
 | `+ - * /` | the model's operation with `NearestTiesToEven` (computed in f32 and rounded back, which here is exact), up to `same_value` |
 | `sqrt` (only with the `num-traits` feature, `num_traits::Float`) | `from_f32(to_f32().sqrt())`: the model's `sqrt` with `NearestTiesToEven` (24 >= 2 * 11 + 2 for f16, 24 >= 2 * 8 + 2 for bfloat16; compared for all 65536 patterns of each) |
-| `hypot` (`num-traits`) | not correctly rounded (the sum of squares is rounded to f32 first) |
+| `hypot` (`num-traits`) | `f32::hypot` of the widened values, rounded back; std's `f32::hypot` is the platform's `hypotf`, whose precision Rust does not specify |
 | `%` | `rem`, exact |
 | `==`, `partial_cmp`, `total_cmp`, classification, `-`, `copysign`, `max`, `min`, `clamp`, `signum` | bit operations, exact and deterministic (unlike Rust's own `max`/`min`) |
 | `mul_add` | the f32 fused result converted to f16, not the model's `mul_add` |
-| `Sum`, `Product` on aarch64 with fp16 | `Product` always gives a zero (a bug in half 2.7.1) |
+| `Sum`, `Product` on aarch64 with fp16 | both fold from +0 (a bug in half 2.7.1): `Product` gives a zero for finite factors and a NaN with an infinite or NaN one, and an empty `Sum` (or one of only -0) gives +0 where the other targets give -0 |
 
 `core::num::f16b::from_bits(h.to_bits())` converts a `half::bf16` to core's bfloat16 losslessly.
 
@@ -329,5 +336,8 @@ too. Rust lists `-` among the operations that keep a NaN's bits "except for poss
 sign bit"; IEEE 754's `negate` and LLVM's `fneg` flip it. Targets that Rust documents as not
 IEEE-compliant (i586's x87, MIPS's NaN encoding) are not covered.
 
-The generic model (`vstd/float_model.rs`) is proved, except for its per-width axioms, which hold
-only where a proof calls them (see above).
+The generic model (`vstd/float_model.rs`) is proved, except for two trusted parts. The per-width
+axioms hold only where a proof calls them (see above). The specifications of the executable
+`f16::sqrt`, `f32::sqrt` and `f64::sqrt` apply to every call: they give the uninterpreted
+`sqrt_ensures(x, r)`, and assume that `sqrt` opens no invariants, does not unwind, and neither
+allocates nor deallocates.
