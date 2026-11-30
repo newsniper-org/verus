@@ -911,9 +911,11 @@ pub broadcast group group_f64_casts {
 } // verus!
 }
 
-// f16: every finite f16 (at most 65504 in magnitude) is in range of u16 and of the signed types
-// from i32 up, so only the infinities saturate there (65536 and the larger bounds are not f16
-// values). The u8, i8 and i16 bounds are exact f16 values, as in `float_int_casts!`.
+// f16: every finite f16 is at most 65504 in magnitude, so toward the top only +inf saturates for
+// u16 and wider, and only the infinities for the signed types from i32 up (65536 and the larger
+// bounds are not f16 values); toward the bottom, an unsigned cast gives 0 for every value at most
+// -1, as for every float type. The u8, i8 and i16 bounds are exact f16 values, as in
+// `float_int_casts!`.
 macro_rules! f16_wide_uint_casts {
     ($fN:ty, $iN:ty, $to:ident, $from:ident) => {
         verus! {
