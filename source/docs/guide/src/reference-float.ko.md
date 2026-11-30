@@ -68,6 +68,9 @@ vstd의 보조정리 `lemma_f32_ieee_classification`, `lemma_f32_ieee_eq`, `lemm
 assert(f32_to_bits(-0.0f32) == 0x8000_0000u32) by(bit_vector);
 ```
 
+`by(bit_vector)` 안에서 float의 `x as real`은 거부됩니다. 고정된 Z3 4.16.0은 이를 `fp.to_real`로 받아 틀린 값을
+증명합니다. symbolic `x`에 대해 `x == 0.5f32 ==> x as real == 2real`이 증명되었습니다([업스트림과 다른 점](./fork-changes.ko.md) 참고).
+
 ## 상수 패턴
 
 `match`(와 `matches!`, `let .. else`)가 `f32`, `f64` 상수 패턴을 받습니다. 리터럴, `const`, 연관 const 모두
