@@ -120,3 +120,23 @@ test_verify_one_file_with_options! {
         }
     } => Err(err) => assert_fails(err, 3)
 }
+
+test_verify_one_file_with_options! {
+    #[test] f16b_fip ["no-auto-import-verus_builtin", "-V alloc-check"] => code! {
+        #![cfg_attr(verus_keep_ghost, feature(f16b))]
+        use vstd::prelude::*;
+        use core::num::f16b;
+        verus! {
+        // `==` and `partial_cmp` have specifications
+        #[verifier::fip]
+        fn eq(a: f16b, b: f16b) -> bool {
+            a == b
+        }
+        // `<` is a provided method of `PartialOrd`, with no implementation known here
+        #[verifier::fip]
+        fn lt(a: f16b, b: f16b) -> bool {
+            a < b
+        }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "is a trait method whose implementation is not known here")
+}
