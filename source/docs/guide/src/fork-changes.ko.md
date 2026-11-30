@@ -194,7 +194,10 @@ tactic 관련 기능을 예제를 따라 한 단계씩 익히려면 [따라 하�
   - vstd의 `float_exec`가 exec 연산을 명세합니다. 산술은 `same_value`까지, 비교와 부호 반전은 정확히, `as` 변환
     (정수로는 포화), `to_bits`, `abs`, `max`, `floor` 같은 메서드.
   - `f16`에도 이것이 모두 있습니다.
-  - bfloat16(`core::num::f16b`)은 bit와 `f32`로의 정확한 넓힘으로 명세합니다([부동소수점](./reference-float.ko.md) 참고).
+  - bfloat16(`core::num::f16b`)은 bit와 `f32`로의 정확한 넓힘으로 명세합니다.
+  - `vstd::float_model`: 이진 형식의 일반 모델(`GenericFloat<E, M>`, 반올림 방식, `sqrt`를 포함한 연산, IEEE의
+    가장 가까운 값 반올림과 모든 bit 패턴에서의 `sqrt` 같은 증명된 정리, builtin 연산과 실행 `sqrt`를 잇는
+    opt-in 공리)([부동소수점](./reference-float.ko.md) 참고).
 * **`core` 함수의 명세**는 `-V alloc-check`에서, 그 함수가 할당기에 닿을 수 없으면(타입 매개변수가 없고,
   시그니처가 평범하며, foreign이 아님) 기본으로 할당도 해제도 세지 않습니다([`core` 함수의
   명세](./reference-allocates.ko.md#core-함수의-명세) 참고).

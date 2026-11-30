@@ -4,7 +4,7 @@
 
 fork의 `fip+float` 브랜치가 `f16`, `f32`, `f64`에 더하는 것을 설명합니다. 아직 진행 중인 작업입니다. 지금까지 된
 것은 명세 언어(동등 관계, 분류, 비교, 부호 반전), 상수 패턴, 실행 연산(exec 코드의 `+`, `<`, `as`, `abs` 등)의
-명세입니다. 다음 단계는 어떤 형식의 실수든 다루는 일반 모델입니다.
+명세, `f16`, bfloat16, 반올림 방식을 갖춘 이진 형식의 일반 모델입니다.
 
 ## 값
 
@@ -188,6 +188,126 @@ f32와 잇는 보조정리(`lemma_f16b_widen_classification`, `lemma_f16b_widen_
 `#[verifier::fip]` 코드에서 `f16b`의 `!=`, `<`, `<=`, `>`, `>=`는 trait이 제공하는 메서드라서 거부됩니다.
 `==`와 `partial_cmp`를 쓰세요.
 
+## 일반 모델 (`vstd::float_model`)
+
+`GenericFloat<EXPONENT, MANTISSA>`는 지수 `EXPONENT` bit, 저장되는 가수 `MANTISSA` bit인 IEEE 754 이진 형식의
+값을 bit 패턴으로 나타냅니다(spec 전용). `MANTISSA`는 숨은 bit를 세지 않습니다. f16은 `GenericFloat<5, 10>`,
+bfloat16은 `<8, 7>`, f32는 `<8, 23>`, f64는 `<11, 52>`입니다. `wf()`는 모델이 다루는 형식이고(2 <= E,
+1 <= M, 1 + E + M <= 128) bit가 맞게 들어간다는 뜻입니다.
+
+- **형식:** `bias()`, `emin()`, `emax()`(IEEE의 뜻. Rust의 `MIN_EXP`/`MAX_EXP`는 하나 큼), `precision()`(M + 1,
+  Rust의 `MANTISSA_DIGITS`), `overflow_threshold()`.
+- **필드와 값:** `sign_bit()`, `biased_exponent()`, `mantissa_field()`, `from_fields(..)`, 그리고 유한값의 실수
+  값 `value()` = `significand() * 2^quantum()`.
+- **분류, 동등, 비교:** `is_nan`, `is_infinite`, `is_finite`, `is_zero`, `is_subnormal`, `is_normal`,
+  `is_negative`, `is_positive`, `bits_eq`, `same_value`, `ieee_eq`, `ieee_lt`, `ieee_le`.
+- **반올림:** `RoundingMode`(`NearestTiesToEven`, `NearestTiesToAway`, `TowardPositive`, `TowardNegative`,
+  `TowardZero`)와 `round_real(r, rm)`: 실수를 그 형식으로 반올림합니다.
+- **연산(모두 반올림 방식을 받음):** `add`, `sub`, `mul`, `div`, `mul_add`(한 번만 반올림), `sqrt`, `rem`(0 쪽
+  몫의 나머지, Rust의 `%`: 정확), `round_to_integral`, `from_int`, 다른 형식으로의 `convert::<E2, M2>`.
+  - 정확히 0인 결과의 부호와 특수한 경우(`0 * inf`, `inf - inf`, `x / 0` 등)는 `round_real`이 아니라 연산이
+    정합니다.
+  - NaN 결과는 조용한 NaN 하나이고, `same_value`로만 비교하세요.
+  - `sqrt`는 실수 제곱근이 필요 없습니다. 정수 제곱근으로 반올림하고 제곱끼리 비교합니다(`round_sqrt`).
+
+`Float<E, M>`이 타입에 형식을 줍니다. f16, f32, f64, `core::num::f16b`, `GenericFloat` 자신에 `x.model()`이
+있습니다.
+
+**증명된 것**(vstd, 신뢰 없음):
+- `lemma_f16_model`, `lemma_f32_model`, `lemma_f64_model`, `lemma_f16b_model`: 모델의 분류, 동등, 비교,
+  부호 반전이 builtin `ieee_*`와 같습니다(bfloat16은 넓힌 f32의 것과).
+- `lemma_round_real_rne`, `lemma_round_real_nearest`: `NearestTiesToEven`의 `round_real`은 IEEE의 가장 가까운
+  값 반올림입니다.
+  - 실수 a > 0이 `overflow_threshold()`(최대 유한값 + 그 ulp의 절반)보다 작으면, 결과보다 a에 더 가까운 유한값은
+    없습니다.
+  - 값이 다른 유한값이 똑같이 가까우면 동점이고, 그때 결과의 유효숫자는 짝수입니다.
+  - 그 경계부터는 결과가 +inf입니다.
+- `lemma_round_representable`: 유한하고 0이 아닌 값은 어떤 방식으로 반올림해도 자기 자신입니다.
+- `lemma_convert_widening`: 지수·가수 bit가 모두 같거나 많은 형식으로의 변환은 정확하고 반올림 방식과
+  무관합니다(f16→f32, bfloat16→f32, f32→f64 등). `lemma_f16b_widen_is_convert`: core의 bfloat16→f32 넓힘이
+  바로 그 변환입니다.
+- `lemma_round_sqrt`: s >= 0, s * s == v인 모든 s에 대해 `round_sqrt(v, rm)`은 `round_real(s, rm)`, 곧 제곱근을
+  한 번 반올림한 것입니다(모든 방식).
+- `lemma_sqrt_ieee`: 모든 bit 패턴에서의 `sqrt`(아래).
+
+### 모든 bit 패턴에서의 제곱근
+
+`lemma_sqrt_ieee`는 한 형식의 bit 패턴을 모두 덮는 다섯 부류로 나누고, 부류마다 `sqrt`(가장 가까운 값, 같은
+거리면 짝수 쪽)가 무엇을 주는지 증명합니다. f64에서 부류의 크기는 다음과 같고, 합하면 2^64입니다.
+
+| 부류 | f64 bit 패턴 수 | `sqrt` |
+|---|---|---|
+| NaN | 2^53 - 2 | NaN |
+| +0, -0 | 2 | 자기 자신 |
+| +inf | 1 | +inf |
+| 그 밖에 부호 bit가 켜진 것(-inf, 음의 유한값) | 2^63 - 2^52 | NaN |
+| 양의 유한값 | 2^63 - 2^52 - 1 | 제곱근에 가장 가까운 양의 유한값(같은 거리면 짝수 쪽) |
+
+이것이 IEEE 754의 squareRoot입니다. 마지막 부류는 그 원소 전부에 대한 정리 하나로 덮습니다.
+- 결과는 제곱근의 `round_real`이고(`lemma_round_sqrt`), 그것이 가장 가까운 값입니다(`lemma_round_real_nearest`).
+- 유한값의 제곱근은 2^emax보다 작아서 넘치지 않습니다.
+
+### Rust가 `sqrt`를 계산하는 방법
+
+Rust는 `f32::sqrt`, `f64::sqrt`를 "무한 정밀도 결과를 반올림한 것", 곧 IEEE 754의 `squareRoot`로 문서화합니다.
+`f16::sqrt`는 core에 있습니다(unstable). 셋 다 `const fn`이 아니어서 제곱근은 compile 시점에 계산되지 않습니다.
+Rust 1.100에서는 다음과 같습니다.
+
+| 어디서 | 어떻게 | 모델의 `sqrt`와 같은가 |
+|---|---|---|
+| LLVM: x86_64(SSE2), aarch64, riscv 등 | `llvm.sqrt.f32`/`.f64`: hardware 명령(`sqrtss`, `sqrtsd`, `fsqrt`) | 같음 |
+| LLVM, `f16` | `llvm.sqrt.f16`: 고유 명령이 있으면 그것, 없으면 f32로 계산해 되돌림 | 같음. 넓은 형식이 2p + 2 bit 이상이면 sqrt의 이중 반올림은 결과를 바꾸지 않음(24 >= 2 * 11 + 2) |
+| Cranelift, GCC backend의 `f16` | core의 fallback `sqrtf32(x as f32) as f16`(Cranelift) 또는 GCC IR의 같은 계산 | 같음(같은 이유) |
+| libm(compiler-builtins): hardware 제곱근이 없는 target | 정수 알고리즘(musl), 가장 가까운 값. libm 시험은 정확한 결과를 요구함 | 같음 |
+| i586(x87, SSE2 없음) | x87 `fsqrt` | 다루지 않음(Rust가 x87을 IEEE 비준수로 적음. f64 결과가 두 번 반올림될 수 있음) |
+
+`f128`은 Verus의 실수 타입이 아닙니다.
+
+vstd는 실행 `f16::sqrt`, `f32::sqrt`, `f64::sqrt`를 `sqrt_ensures(x, r)`로 명세합니다. NaN 결과의 bit가 정해져
+있지 않아서 함수가 아니라 관계로 둡니다. `f16_axioms::axiom_sqrt(x, r)`(와 f32, f64의 것)는 `r`이
+`same_value`까지 `x`의 모델 `sqrt`라고 말합니다.
+
+모델의 `sqrt`를 정수 연산 Rust로 옮겨 core의 `sqrt`와 bit 단위로도 비교했습니다. 차이는 없었습니다.
+- f16 65536개 전부(와 f32로 계산해 되돌린 f16, bfloat16의 제곱근)
+- f32 2^32개 전부
+- f64:
+  - 제곱근이 정확한 입력 전부
+  - 제곱근이 반올림 중점에서 2^-33 ulp 안에 있는 입력 전부(Hensel lifting으로 생성)
+  - 모든 부호와 지수 × 가장자리·무작위 가수
+  - 무작위 30억 개
+
+**부를 때만 신뢰하는 것:** builtin ieee 연산과 실행 `sqrt`(가장 가까운 값, 같은 거리면 짝수 쪽)가 모델의 결과를
+낸다는 공리입니다(NaN일 수 있으면 `same_value`까지).
+- `f16_axioms::axiom_add`(와 `axiom_sub`, `axiom_mul`, `axiom_div`, `axiom_sqrt`, `axiom_round_to_integral`,
+  `axiom_from_real`, `axiom_to_real`, `axiom_from_i32` 등 정수 타입별)
+- `f32_axioms`, `f64_axioms`의 같은 공리
+- `axiom_convert_f16_f32`/`_f16_f64`/`_f32_f64`
+
+broadcast group에 들어 있지 않습니다. 시험은 경계 경우를 이 공리와 `by(bit_vector)` 양쪽으로 계산해 맞춰 봅니다:
+`(-0) + (-0) = -0`, `1 - 1 = +0`, `0 * inf`는 NaN, `1 / -0 = -inf`, f16의 넘침 동점 `65504 + 16`(무한대로),
+가장 작은 f16 서브노멀의 절반(`+0`으로).
+
+### `half` crate를 모델로 말하면
+
+vstd는 `half` crate(별도 crate)를 명세할 수 없습니다. 하지만 그 연산(half 2.7.1)의 뜻은 다음과 같고,
+`assume_specification`에서 모델로 적을 수 있습니다.
+
+| `half` | 뜻 |
+|---|---|
+| `f16::from_f32`, `from_f32_const`, `bf16::from_f32` | `<5, 10>` / `<8, 7>`로 `NearestTiesToEven` `convert`. NaN은 부호와 payload 상위 bit를 남기고 quiet bit를 켬 |
+| `to_f32`, `to_f64`(두 타입 모두) | 넓어지는 변환: 정확 |
+| `f16::from_f64` | target마다 다름. aarch64는 `convert` 한 번(짝수 쪽), x86(과 slice)은 `<8, 23>`로 `convert` 후 `<5, 10>`로, 소프트웨어(와 loongarch)는 `<11, 20>`로 `TowardZero` `convert` 후 `<5, 10>`로. 셋 다 가장 가까운 두 값 중 하나지만 서로 다를 수 있음 |
+| `bf16::from_f64` | `<11, 20>`로 `TowardZero` `convert` 후 `<8, 7>`로 |
+| `+ - * /` | 모델의 연산(`NearestTiesToEven`)과 `same_value`까지 같음(f32로 계산해 되돌리는데, 여기서는 정확함) |
+| `sqrt`(`num-traits` feature의 `num_traits::Float`에만 있음) | `from_f32(to_f32().sqrt())`: 모델의 `NearestTiesToEven` `sqrt`와 같음(f16은 24 >= 2 * 11 + 2, bfloat16은 24 >= 2 * 8 + 2. 각각 65536개 전부 비교함) |
+| `hypot`(`num-traits`) | 정확히 반올림되지 않음(제곱의 합을 먼저 f32로 반올림) |
+| `%` | `rem`, 정확 |
+| `==`, `partial_cmp`, `total_cmp`, 분류, `-`, `copysign`, `max`, `min`, `clamp`, `signum` | bit 연산, 정확하고 결정적(Rust 자체의 `max`/`min`과 다름) |
+| `mul_add` | f32에서 한 번 반올림한 결과를 f16으로 바꾼 것. 모델의 `mul_add`가 아님 |
+| aarch64 fp16의 `Sum`, `Product` | `Product`가 늘 0을 줌(half 2.7.1의 버그) |
+
+`core::num::f16b::from_bits(h.to_bits())`는 `half::bf16`을 core의 bfloat16으로 손실 없이 바꿉니다.
+
 ## 신뢰하는 것
 
 기본 인코딩의 정의는 신뢰 기반의 일부입니다(`vir/src/prelude.rs`, `ieee_float_definitions`).
@@ -204,3 +324,6 @@ f32와 잇는 보조정리(`lemma_f16b_widen_classification`, `lemma_f16b_widen_
 bit를 "부호 bit를 바꿀 수 있는 것 말고는" 그대로 두는 연산으로 적습니다. IEEE 754의 `negate`와 LLVM의 `fneg`는
 부호 bit를 뒤집습니다. Rust가 IEEE를 따르지 않는다고 적은 target(i586의 x87, MIPS의 NaN 인코딩)은 다루지
 않습니다.
+
+일반 모델(`vstd/float_model.rs`)은 증명되어 있습니다. 폭별 공리만은 예외이고, 증명이 부르는 곳에서만 성립합니다(위
+참고).
