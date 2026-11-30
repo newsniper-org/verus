@@ -19,8 +19,9 @@
 //!   `is_nan`, `is_sign_negative`, `abs`, `copysign`, `total_cmp`, ..); `max`, `min`, `clamp` and
 //!   `signum` as Rust documents them (which leaves the sign of some zeros and NaNs open); and
 //!   the rounding methods of std (`floor`, `ceil`, `round`, `round_ties_even`, `trunc`) up to
-//!   `same_value`. `sqrt` and `mul_add` have no spec operation to be related to yet, and `%`
-//!   (truncated remainder, not IEEE's `fp.rem`) is not supported.
+//!   `same_value`. `sqrt` is specified in `float_model` (`sqrt_ensures`, `axiom_sqrt`).
+//!   `mul_add` has no spec operation to be related to yet, and `%` (truncated remainder, not
+//!   IEEE's `fp.rem`) is not supported.
 //!
 //! Each axiom also carries the operator trait's own contract (`obeys_add_spec() ==> o ==
 //! x.add_spec(y)`, ..), which holds for `x.add(y)` already, so that a module assuming
