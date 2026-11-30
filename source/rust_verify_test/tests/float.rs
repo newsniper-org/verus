@@ -242,6 +242,7 @@ test_verify_one_file! {
         fn test1(x: f32, y: f32) {
             assert(2.0f32 <= x <= 5.0f32 ==> x + x <= 10.0f32) by(bit_vector);
             assert(2.0f32 <= x <= 5.0f32 && 2.0f32 <= y <= 5.0f32 ==> x + y == y + x) by(bit_vector);
+            assert(0.5f32 as real == 0.5real) by(bit_vector);
             assert(0.5f32 == 0.5real as f32) by(bit_vector);
             assert(4f32 as u8 == 4u8) by(bit_vector);
             assert(4f32 == 4u8 as f32) by(bit_vector);
@@ -253,6 +254,9 @@ test_verify_one_file! {
         }
         fn test3(x: f32, y: f32) {
             assert(2.0f32 <= x <= 5.0f32 && 2.0f32 <= y <= 5.0f32 ==> x + y == x + x) by(bit_vector); // FAILS
+        }
+        fn test4(x: f32, y: f32) {
+            assert(0.5f32 as real == 0.6real) by(bit_vector); // FAILS
         }
         fn test5(x: f32, y: f32) {
             assert(0.5f32 == 0.6real as f32) by(bit_vector); // FAILS
@@ -269,43 +273,39 @@ test_verify_one_file! {
         fn test9(x: f32, y: f32) {
             assert(4f32 as f64 == 5f64) by(bit_vector); // FAILS
         }
-    } => Err(err) => assert_fails(err, 7)
+    } => Err(err) => assert_fails(err, 8)
 }
 
-// (fork) Z3 4.16.0's fp.to_real proves wrong values (with a symbolic float, these two false
-// lemmas verified), so `bit_vector` rejects float-to-real casts.
+// (fork) With Z3 4.16.0, both false lemmas below verified: its fp.to_real gave wrong values for a
+// symbolic float (a literal is folded and never reaches it). Z3 5.4.2 gives the right values.
 test_verify_one_file! {
-    #[test] f32_as_real_rejected_in_bit_vector verus_code! {
-        proof fn f(x: f32) {
-            assert(x == 0.5f32 ==> x as real == 2real) by(bit_vector);
+    #[test] float_as_real_symbolic_in_bit_vector verus_code! {
+        proof fn right(x: f32) {
+            assert(x == 0.5f32 ==> x as real == 0.5real) by(bit_vector);
         }
-    } => Err(err) => assert_vir_error_msg(err, "`as real` of a floating-point value is not supported in `bit_vector` proofs")
+        proof fn wrong1(x: f32) {
+            assert(x == 0.5f32 ==> x as real == 2real) by(bit_vector); // FAILS
+        }
+        proof fn wrong2(x: f64, y: f64) {
+            assert(x == 0.5f64 && y == 2.0f64 ==> x as real == y as real) by(bit_vector); // FAILS
+        }
+    } => Err(err) => assert_fails(err, 2)
 }
 
+// (fork) With Z3 4.16.0 these false lemmas verified too: its conversion of a symbolic real to a
+// float was wrong. Z3 5.4.2 gives the right answers.
 test_verify_one_file! {
-    #[test] f64_as_real_rejected_in_bit_vector verus_code! {
-        proof fn f(x: f64, y: f64) {
-            assert(x == 0.5f64 && y == 2.0f64 ==> x as real == y as real) by(bit_vector);
+    #[test] real_as_float_symbolic_in_bit_vector verus_code! {
+        proof fn right(r: real) {
+            assert(r == 0.75real ==> r as f32 == 0.75f32) by(bit_vector);
         }
-    } => Err(err) => assert_vir_error_msg(err, "`as real` of a floating-point value is not supported in `bit_vector` proofs")
-}
-
-// (fork) Z3 4.16.0's conversion of a symbolic real to a float is also wrong (these two false
-// lemmas verified), so `bit_vector` rejects it; a literal real is folded and stays allowed.
-test_verify_one_file! {
-    #[test] real_as_float_rejected_in_bit_vector verus_code! {
-        proof fn f(r: real, s: real) {
-            assert(r as f32 == s as f32 ==> r == s) by(bit_vector);
+        proof fn wrong1(r: real, s: real) {
+            assert(r as f32 == s as f32 ==> r == s) by(bit_vector); // FAILS
         }
-    } => Err(err) => assert_vir_error_msg(err, "a non-literal `real` cast to a floating-point type is not supported in `bit_vector` proofs")
-}
-
-test_verify_one_file! {
-    #[test] real_as_float_rejected_in_bit_vector2 verus_code! {
-        proof fn f(r: real) {
-            assert(r as f64 == 0.75f64 ==> r == 0.75real) by(bit_vector);
+        proof fn wrong2(r: real) {
+            assert(r as f64 == 0.75f64 ==> r == 0.75real) by(bit_vector); // FAILS
         }
-    } => Err(err) => assert_vir_error_msg(err, "a non-literal `real` cast to a floating-point type is not supported in `bit_vector` proofs")
+    } => Err(err) => assert_fails(err, 2)
 }
 
 test_verify_one_file! {

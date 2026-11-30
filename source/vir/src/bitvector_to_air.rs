@@ -414,18 +414,6 @@ fn bv_exp_to_expr(ctx: &Ctx, state: &mut State, exp: &Exp) -> Result<BvExpr, Vir
                 let e_from = float_from_ieee_bits(t_from, e_from);
                 let op = match (t_from, t_to) {
                     (_, BvTyp::Float { exp_bits, sig_bits }) => {
-                        if t_from == BvTyp::Real
-                            && !matches!(&*e_from, ExprX::Const(Constant::Real(_)))
-                        {
-                            // (fork) Z3 4.16.0 also gets to_fp of a symbolic real wrong: it
-                            // proves `r as f32 == 0.75f32 ==> r == 0.75real`. A literal is
-                            // folded by the rewriter, which is right.
-                            return Err(error(
-                                &exp.span,
-                                "a non-literal `real` cast to a floating-point type is not supported in \
-                                 `bit_vector` proofs (the pinned Z3's conversion can prove wrong values)",
-                            ));
-                        }
                         let signed = !matches!(t_from, BvTyp::Bv(_, Extend::Zero));
                         air::ast::UnaryOp::FloatFrom {
                             exp_bits,
@@ -434,17 +422,9 @@ fn bv_exp_to_expr(ctx: &Ctx, state: &mut State, exp: &Exp) -> Result<BvExpr, Vir
                             round: RoundingMode::RNE,
                         }
                     }
-                    (BvTyp::Float { .. }, BvTyp::Real) => {
-                        // (fork) Z3 4.16.0's fp.to_real is unsound in the bit-blasted path: it
-                        // proves `x == 0.5f32 ==> x as real == 2real`, and for f16 values in
-                        // [0.5, 1) it gives 4x. Reject it until a Z3 with a correct
-                        // fp.to_real is pinned.
-                        return Err(error(
-                            &exp.span,
-                            "`as real` of a floating-point value is not supported in `bit_vector` proofs \
-                             (the pinned Z3's `fp.to_real` can prove wrong values)",
-                        ));
-                    }
+                    // (fork) needs a Z3 whose fp.to_real is right: 4.16.0's proved wrong values
+                    // (fork-changes: Z3 5.4.2)
+                    (BvTyp::Float { .. }, BvTyp::Real) => air::ast::UnaryOp::FloatToReal,
                     (BvTyp::Float { .. }, BvTyp::Bv(bits, extend)) => {
                         air::ast::UnaryOp::FloatToBitVec {
                             bits,
