@@ -886,7 +886,10 @@ impl<const EXPONENT: usize, const MANTISSA: usize> GenericFloat<EXPONENT, MANTIS
     }
 
     /// Round to an integral value in this format (IEEE roundToIntegral; Rust's floor, ceil,
-    /// round, round_ties_even and trunc are the five modes). A result zero keeps the sign.
+    /// round, round_ties_even and trunc are the five modes). A result zero keeps the sign. This
+    /// assumes emax >= MANTISSA, as in every IEEE format (then every integer up to the largest
+    /// finite value's is representable); in a format with emax < MANTISSA the largest finite
+    /// values are not integers, and rounding one away from zero gives the largest finite value.
     pub open spec fn round_to_integral(self, rm: RoundingMode) -> Self {
         if self.is_nan() {
             Self::nan()
@@ -2277,8 +2280,6 @@ pub proof fn lemma_f16_model(x: f16, y: f16)
         x.model().is_infinite() == x.ieee_is_infinite(),
         x.model().is_finite() == (!x.ieee_is_nan() && !x.ieee_is_infinite()),
         x.model().is_zero() ==> x.model().value() == 0real,
-        x.model().is_zero() ==> x.model().value() == 0real,
-        x.model().is_zero() ==> x.model().value() == 0real,
         x.model().is_zero() == x.ieee_is_zero(),
         x.model().is_subnormal() == x.ieee_is_subnormal(),
         x.model().is_normal() == x.ieee_is_normal(),
@@ -2312,8 +2313,6 @@ pub proof fn lemma_f32_model(x: f32, y: f32)
         x.model().is_infinite() == x.ieee_is_infinite(),
         x.model().is_finite() == (!x.ieee_is_nan() && !x.ieee_is_infinite()),
         x.model().is_zero() ==> x.model().value() == 0real,
-        x.model().is_zero() ==> x.model().value() == 0real,
-        x.model().is_zero() ==> x.model().value() == 0real,
         x.model().is_zero() == x.ieee_is_zero(),
         x.model().is_subnormal() == x.ieee_is_subnormal(),
         x.model().is_normal() == x.ieee_is_normal(),
@@ -2346,8 +2345,6 @@ pub proof fn lemma_f64_model(x: f64, y: f64)
         x.model().is_nan() == x.ieee_is_nan(),
         x.model().is_infinite() == x.ieee_is_infinite(),
         x.model().is_finite() == (!x.ieee_is_nan() && !x.ieee_is_infinite()),
-        x.model().is_zero() ==> x.model().value() == 0real,
-        x.model().is_zero() ==> x.model().value() == 0real,
         x.model().is_zero() ==> x.model().value() == 0real,
         x.model().is_zero() == x.ieee_is_zero(),
         x.model().is_subnormal() == x.ieee_is_subnormal(),
