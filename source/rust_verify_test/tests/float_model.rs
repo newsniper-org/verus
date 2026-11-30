@@ -167,6 +167,13 @@ test_verify_one_file_with_options! {
                     w == 2real,
             ;
             lemma_pow2r_succ(-25);
+            // v / w is in [2^-25, 2^-24), with 2^-25 = 1 / pow2(25) made a constant
+            assert(pow2r(-25) <= v / w && v / w < 2real * pow2r(-25)) by (nonlinear_arith)
+                requires
+                    v / w == 1real / 0x200_0000 as real,
+                    pow2r(-25) == 1real / (pow2(25) as real),
+                    pow2(25) == 0x200_0000,
+            ;
             lemma_ilog2r_unique(v / w, -25);
             assert(F16Model::min_quantum() == -24);
             assert(pow2r(24) == 0x100_0000 as real);
@@ -359,6 +366,13 @@ test_verify_one_file_with_options! {
                     w == 2real,
             ;
             lemma_pow2r_succ(-25);
+            // v / w is in [2^-25, 2^-24), with 2^-25 = 1 / pow2(25) made a constant
+            assert(pow2r(-25) <= v / w && v / w < 2real * pow2r(-25)) by (nonlinear_arith)
+                requires
+                    v / w == 1real / 0x200_0000 as real,
+                    pow2r(-25) == 1real / (pow2(25) as real),
+                    pow2(25) == 0x200_0000,
+            ;
             lemma_ilog2r_unique(v / w, -25);
             assert(F16Model::min_quantum() == -24);
             assert(pow2r(24) == 0x100_0000 as real);
@@ -477,12 +491,29 @@ test_verify_one_file_with_options! {
             lemma2_to64();
             lemma_pow2r_succ(1);
             lemma_ilog2r_unique(2real, 1);
-            assert(ilog2r(2real) == 1);
+            // es = ilog2r(2) / 2 = 0, so q = es - 10 = -10 (min_quantum is -24)
+            assert(ilog2r(2real) / 2 == 0);
             assert(GenericFloat::<5, 10>::min_quantum() == -24);
-            assert(pow2r(20) == 1048576real);
-            assert(isqrt_int(2097152) == 1448) by (compute_only);
-            assert(isqrt_real(2097152real) == 1448);
-            assert(GenericFloat::<5, 10>::round_sqrt(2real, RoundingMode::NearestTiesToEven).bits == 0x3da8);
+            // w = 2 * 2^(-2q) = 2 * 2^20
+            assert(pow2r(-2 * -10) == 1048576real);
+            assert(2real * pow2r(-2 * -10) == 2097152real);
+            // isqrt_real(w) is 1448 by its bounds (1448^2 <= w < 1449^2), not through floor
+            lemma_isqrt_real(2097152real);
+            let f = isqrt_real(2097152real);
+            assert(f == 1448) by (nonlinear_arith)
+                requires
+                    f >= 0,
+                    ((f * f) as real) <= 2097152real,
+                    2097152real < ((f + 1) * (f + 1)) as real,
+            ;
+            // w < f^2 + f + 1/4, so ties-to-even keeps n = f
+            assert(2097152real < (1448int * 1448 + 1448) as real + 0.25real);
+            assert(GenericFloat::<5, 10>::round_sqrt(2real, RoundingMode::NearestTiesToEven)
+                == GenericFloat::<5, 10>::encode(false, 1448, -10, RoundingMode::NearestTiesToEven));
+            // biased exponent -10 + 15 + 10 = 15, mantissa field 1448 - 1024 = 424
+            assert(GenericFloat::<5, 10>::encode(false, 1448, -10, RoundingMode::NearestTiesToEven)
+                == GenericFloat::<5, 10>::from_fields(false, 15, 424));
+            assert(GenericFloat::<5, 10>::from_fields(false, 15, 424).bits == 0x3da8);
         }
 
         proof fn sqrt_of_two_is_0x3da8() {
@@ -615,8 +646,29 @@ test_verify_one_file_with_options! {
             lemma2_to64();
             lemma_pow2r_succ(1);
             lemma_ilog2r_unique(2real, 1);
-            assert(pow2r(20) == 1048576real);
-            assert(isqrt_int(2097152) == 1448) by (compute_only);
+            // es = ilog2r(2) / 2 = 0, so q = es - 10 = -10 (min_quantum is -24)
+            assert(ilog2r(2real) / 2 == 0);
+            assert(GenericFloat::<5, 10>::min_quantum() == -24);
+            // w = 2 * 2^(-2q) = 2 * 2^20
+            assert(pow2r(-2 * -10) == 1048576real);
+            assert(2real * pow2r(-2 * -10) == 2097152real);
+            // isqrt_real(w) is 1448 by its bounds (1448^2 <= w < 1449^2), not through floor
+            lemma_isqrt_real(2097152real);
+            let f = isqrt_real(2097152real);
+            assert(f == 1448) by (nonlinear_arith)
+                requires
+                    f >= 0,
+                    ((f * f) as real) <= 2097152real,
+                    2097152real < ((f + 1) * (f + 1)) as real,
+            ;
+            // w < f^2 + f + 1/4, so ties-to-even keeps n = f
+            assert(2097152real < (1448int * 1448 + 1448) as real + 0.25real);
+            assert(GenericFloat::<5, 10>::round_sqrt(2real, RoundingMode::NearestTiesToEven)
+                == GenericFloat::<5, 10>::encode(false, 1448, -10, RoundingMode::NearestTiesToEven));
+            // biased exponent -10 + 15 + 10 = 15, mantissa field 1448 - 1024 = 424
+            assert(GenericFloat::<5, 10>::encode(false, 1448, -10, RoundingMode::NearestTiesToEven)
+                == GenericFloat::<5, 10>::from_fields(false, 15, 424));
+            assert(GenericFloat::<5, 10>::from_fields(false, 15, 424).bits == 0x3da8);
             assert(GenericFloat::<5, 10>::round_sqrt(2real, RoundingMode::NearestTiesToEven).bits
                 == 0x3da9); // FAILS
         }
