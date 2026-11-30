@@ -191,8 +191,10 @@ The new checks run only when their option is given (`-V alloc-check`, `-V alloc-
 * **`as real` of a float is rejected in `by(bit_vector)`.** The pinned Z3 4.16.0 translates it to
   `fp.to_real` and proves wrong facts about it: with a symbolic `x: f32`,
   `x == 0.5f32 ==> x as real == 2real` verified. Z3 5.4.1 gives the right values. Until the pinned
-  Z3 does, `bit_vector` rejects the cast. (Its other float operations and casts were checked
-  against an exact reference and gave no wrong value.)
+  Z3 does, `bit_vector` rejects the cast. The same holds the other way for a non-literal real:
+  `r as f32 == 0.75f32 ==> r == 0.75real` verified, so a cast of a `real` that is not a literal to
+  a float is rejected too (a literal is folded by Z3's rewriter, which is right). (The other float
+  operations and casts were checked against an exact reference and gave no wrong value.)
 * **vstd.** Besides the modules above, the std specifications carry `allocates` bounds, and
   `vstd::std_specs::ptr` specifies `ptr::NonNull` (taken from upstream pull request #3258, which
   was not merged at the base commit).

@@ -168,8 +168,10 @@ tactic 관련 기능을 예제를 따라 한 단계씩 익히려면 [따라 하�
   명세](./reference-allocates.ko.md#core-함수의-명세) 참고).
 * **`by(bit_vector)`에서 float의 `as real`을 거부합니다.** 고정된 Z3 4.16.0은 이를 `fp.to_real`로 받아 틀린 사실을
   증명합니다. symbolic `x: f32`에 대해 `x == 0.5f32 ==> x as real == 2real`이 증명되었습니다. Z3 5.4.1은 맞는 값을
-  냅니다. 고정된 Z3가 맞는 값을 낼 때까지 `bit_vector`는 이 변환을 거부합니다. (다른 float 연산과 변환은 정확한
-  기준값과 대조해 틀린 값이 없었습니다.)
+  냅니다. 고정된 Z3가 맞는 값을 낼 때까지 `bit_vector`는 이 변환을 거부합니다. 반대 방향도 같습니다. literal이 아닌
+  실수에 대해 `r as f32 == 0.75f32 ==> r == 0.75real`이 증명되어서, literal이 아닌 `real`을 float으로 바꾸는 것도
+  거부합니다(literal은 Z3의 rewriter가 미리 계산하며, 그 값은 맞습니다). (다른 float 연산과 변환은 정확한 기준값과
+  대조해 틀린 값이 없었습니다.)
 * **vstd.** 위의 모듈 말고도, std 명세에 `allocates` 상한이 붙었습니다. `vstd::std_specs::ptr`는
   `ptr::NonNull`을 명세합니다. 기준 커밋 시점에 병합되지 않았던 업스트림 pull request #3258에서 가져왔습니다.
 

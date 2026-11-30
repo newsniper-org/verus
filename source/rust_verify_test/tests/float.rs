@@ -290,6 +290,24 @@ test_verify_one_file! {
     } => Err(err) => assert_vir_error_msg(err, "`as real` of a floating-point value is not supported in `bit_vector` proofs")
 }
 
+// (fork) Z3 4.16.0's conversion of a symbolic real to a float is also wrong (these two false
+// lemmas verified), so `bit_vector` rejects it; a literal real is folded and stays allowed.
+test_verify_one_file! {
+    #[test] real_as_float_rejected_in_bit_vector verus_code! {
+        proof fn f(r: real, s: real) {
+            assert(r as f32 == s as f32 ==> r == s) by(bit_vector);
+        }
+    } => Err(err) => assert_vir_error_msg(err, "a non-literal `real` cast to a floating-point type is not supported in `bit_vector` proofs")
+}
+
+test_verify_one_file! {
+    #[test] real_as_float_rejected_in_bit_vector2 verus_code! {
+        proof fn f(r: real) {
+            assert(r as f64 == 0.75f64 ==> r == 0.75real) by(bit_vector);
+        }
+    } => Err(err) => assert_vir_error_msg(err, "a non-literal `real` cast to a floating-point type is not supported in `bit_vector` proofs")
+}
+
 test_verify_one_file! {
     #[test] float_cast_target_type_github3136 verus_code! {
         proof fn test1(f: f32) {

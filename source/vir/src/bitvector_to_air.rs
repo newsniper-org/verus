@@ -414,6 +414,18 @@ fn bv_exp_to_expr(ctx: &Ctx, state: &mut State, exp: &Exp) -> Result<BvExpr, Vir
                 let e_from = float_from_ieee_bits(t_from, e_from);
                 let op = match (t_from, t_to) {
                     (_, BvTyp::Float { exp_bits, sig_bits }) => {
+                        if t_from == BvTyp::Real
+                            && !matches!(&*e_from, ExprX::Const(Constant::Real(_)))
+                        {
+                            // (fork) Z3 4.16.0 also gets to_fp of a symbolic real wrong: it
+                            // proves `r as f32 == 0.75f32 ==> r == 0.75real`. A literal is
+                            // folded by the rewriter, which is right.
+                            return Err(error(
+                                &exp.span,
+                                "a non-literal `real` cast to a floating-point type is not supported in \
+                                 `bit_vector` proofs (the pinned Z3's conversion can prove wrong values)",
+                            ));
+                        }
                         let signed = !matches!(t_from, BvTyp::Bv(_, Extend::Zero));
                         air::ast::UnaryOp::FloatFrom {
                             exp_bits,
