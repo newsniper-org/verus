@@ -136,7 +136,8 @@ fn add_small(x: f32, y: f32) -> (z: f32)
 아직 명세가 없는 것:
 - `%`: Rust의 `%`는 0 쪽으로 버린 몫의 나머지이고, IEEE의 나머지(SMT-LIB의 `fp.rem`)가 아닙니다. 그래서 이을
   spec 연산이 없고, 거부됩니다.
-- `sqrt`, `mul_add`: 대응하는 spec 연산이 아직 없습니다.
+- `mul_add`: 실행 연산에 이을 spec 연산이 아직 없습니다(일반 모델에는 `mul_add`가 있음). `sqrt`는 일반 모델로
+  명세합니다(아래 참고).
 - Rust가 정밀도를 정하지 않은 메서드(`powf`, `exp`, `sin`, `to_degrees` 등).
 - `f32::NAN` 등 연관 상수.
 - 피연산자가 타입이 다른 참조인 연산자: `&f32 + f32`, `f32 * &f32`, `x += &y`(증명할 수 없는 전제 조건으로
@@ -159,14 +160,17 @@ Rust는 이것을 보장하지 않습니다. `a + b`를 두 번 돌리면 다른
 
 ## `f16`
 
-`f16`(IEEE binary16: 지수 5 bit, 저장되는 가수 10 bit)에도 위의 것이 모두 있습니다. ieee 연산과 bit 정의,
-`f16_to_bits`(vstd: `to_bits_spec`), 리터럴, 상수 패턴, `by(bit_vector)`, exec 명세입니다. Rust에서 불안정
-기능이라, 쓰는 crate에 `#![feature(f16)]`이 있어야 합니다.
+`f16`(IEEE binary16: 지수 5 bit, 저장되는 가수 10 bit)에는 ieee 연산과 bit 정의, `f16_to_bits`(vstd:
+`to_bits_spec`), 리터럴, 상수 패턴, `by(bit_vector)`, exec 명세가 있습니다. opt-in `assume_ieee_float` 모듈은
+`f32`, `f64`만 다룹니다. Rust에서 불안정 기능이라, 쓰는 crate에 `#![feature(f16)]`이 있어야 합니다. exec 명세는
+Rust의 `f16`이 믿을 만한 target(`target_has_reliable_f16`), 곧 연산마다 binary16으로 따로 반올림하는 target을
+가정합니다.
 
 - `f16` 십진 리터럴(spec `spec_literal_decimal::<f16>(..)`, exec `1.1f16`)은 rustc처럼 십진 숫자에서 binary16으로
   한 번만 반올림합니다. `f32`나 `f64`를 거쳐 반올림하면 값이 달라질 수 있습니다.
-- 유한한 `f16`은 크기가 65504 이하라서, `u16` 이상이나 `i32` 이상으로의 `as` 변환은 무한대에서만 포화합니다.
-  65520 이상은 무한대로 반올림됩니다.
+- 유한한 `f16`은 크기가 65504 이하입니다. 그래서 `u16` 이상으로의 `as` 변환은 위쪽에서는 +inf에서만,
+  `i32` 이상으로의 변환은 무한대에서만 포화합니다. (부호 없는 타입으로의 변환은, 다른 실수 타입과 마찬가지로
+  -1 이하의 값을 모두 0으로 보냅니다.) 65520 이상은 무한대로 반올림됩니다.
 - `f16`의 반올림 메서드(`floor`, `ceil`, `round`, `round_ties_even`, `trunc`)는 `core`에 있어서 명세에 `std`가
   필요 없습니다.
 
@@ -204,7 +208,8 @@ bfloat16은 `<8, 7>`, f32는 `<8, 23>`, f64는 `<11, 52>`입니다. `wf()`는 �
 - **반올림:** `RoundingMode`(`NearestTiesToEven`, `NearestTiesToAway`, `TowardPositive`, `TowardNegative`,
   `TowardZero`)와 `round_real(r, rm)`: 실수를 그 형식으로 반올림합니다.
 - **연산(모두 반올림 방식을 받음):** `add`, `sub`, `mul`, `div`, `mul_add`(한 번만 반올림), `sqrt`, `rem`(0 쪽
-  몫의 나머지, Rust의 `%`: 정확), `round_to_integral`, `from_int`, 다른 형식으로의 `convert::<E2, M2>`.
+  몫의 나머지, Rust의 `%`: 정확), `round_to_integral`(IEEE 형식이 모두 그렇듯 emax >= M을 가정), `from_int`,
+  다른 형식으로의 `convert::<E2, M2>`.
   - 정확히 0인 결과의 부호와 특수한 경우(`0 * inf`, `inf - inf`, `x / 0` 등)는 `round_real`이 아니라 연산이
     정합니다.
   - NaN 결과는 조용한 NaN 하나이고, `same_value`로만 비교하세요.
@@ -214,8 +219,9 @@ bfloat16은 `<8, 7>`, f32는 `<8, 23>`, f64는 `<11, 52>`입니다. `wf()`는 �
 있습니다.
 
 **증명된 것**(vstd, 신뢰 없음):
-- `lemma_f16_model`, `lemma_f32_model`, `lemma_f64_model`, `lemma_f16b_model`: 모델의 분류, 동등, 비교,
-  부호 반전이 builtin `ieee_*`와 같습니다(bfloat16은 넓힌 f32의 것과).
+- `lemma_f16_model`, `lemma_f32_model`, `lemma_f64_model`: 모델의 분류, 동등, 비교, 부호 반전이 builtin
+  `ieee_*`와 같습니다. `lemma_f16b_model`: bfloat16은 NaN, 무한대, 유한, 0, 부호 bit를 bit로 주고, 동등과
+  비교는 넓힌 f32의 것과 같습니다.
 - `lemma_round_real_rne`, `lemma_round_real_nearest`: `NearestTiesToEven`의 `round_real`은 IEEE의 가장 가까운
   값 반올림입니다.
   - 실수 a > 0이 `overflow_threshold()`(최대 유한값 + 그 ulp의 절반)보다 작으면, 결과보다 a에 더 가까운 유한값은
@@ -300,11 +306,11 @@ vstd는 `half` crate(별도 crate)를 명세할 수 없습니다. 하지만 그 
 | `bf16::from_f64` | `<11, 20>`로 `TowardZero` `convert` 후 `<8, 7>`로 |
 | `+ - * /` | 모델의 연산(`NearestTiesToEven`)과 `same_value`까지 같음(f32로 계산해 되돌리는데, 여기서는 정확함) |
 | `sqrt`(`num-traits` feature의 `num_traits::Float`에만 있음) | `from_f32(to_f32().sqrt())`: 모델의 `NearestTiesToEven` `sqrt`와 같음(f16은 24 >= 2 * 11 + 2, bfloat16은 24 >= 2 * 8 + 2. 각각 65536개 전부 비교함) |
-| `hypot`(`num-traits`) | 정확히 반올림되지 않음(제곱의 합을 먼저 f32로 반올림) |
+| `hypot`(`num-traits`) | 넓힌 값의 `f32::hypot`을 되돌려 반올림. std의 `f32::hypot`은 platform의 `hypotf`이고, Rust가 정밀도를 정하지 않음 |
 | `%` | `rem`, 정확 |
 | `==`, `partial_cmp`, `total_cmp`, 분류, `-`, `copysign`, `max`, `min`, `clamp`, `signum` | bit 연산, 정확하고 결정적(Rust 자체의 `max`/`min`과 다름) |
 | `mul_add` | f32에서 한 번 반올림한 결과를 f16으로 바꾼 것. 모델의 `mul_add`가 아님 |
-| aarch64 fp16의 `Sum`, `Product` | `Product`가 늘 0을 줌(half 2.7.1의 버그) |
+| aarch64 fp16의 `Sum`, `Product` | 둘 다 +0에서 접기 시작함(half 2.7.1의 버그). `Product`는 유한한 인수면 0, 무한대나 NaN 인수가 있으면 NaN. 빈 `Sum`(이나 -0만의 합)은 다른 target에서는 -0인데 여기서는 +0 |
 
 `core::num::f16b::from_bits(h.to_bits())`는 `half::bf16`을 core의 bfloat16으로 손실 없이 바꿉니다.
 
@@ -325,5 +331,7 @@ bit를 "부호 bit를 바꿀 수 있는 것 말고는" 그대로 두는 연산�
 부호 bit를 뒤집습니다. Rust가 IEEE를 따르지 않는다고 적은 target(i586의 x87, MIPS의 NaN 인코딩)은 다루지
 않습니다.
 
-일반 모델(`vstd/float_model.rs`)은 증명되어 있습니다. 폭별 공리만은 예외이고, 증명이 부르는 곳에서만 성립합니다(위
-참고).
+일반 모델(`vstd/float_model.rs`)은 증명되어 있습니다. 신뢰하는 부분은 둘입니다.
+- 폭별 공리: 증명이 부르는 곳에서만 성립합니다(위 참고).
+- 실행 `f16::sqrt`, `f32::sqrt`, `f64::sqrt`의 명세: 모든 호출에 적용됩니다. 해석되지 않은 `sqrt_ensures(x, r)`를
+  주고, `sqrt`가 불변식을 열지 않고, unwind하지 않으며, 할당도 해제도 하지 않는다고 가정합니다.
