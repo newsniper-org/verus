@@ -1102,8 +1102,24 @@ impl Verifier {
                     bucket_time.time_air += time1 - time0;
                 }
                 ValidityResult::UnexpectedOutput(err) => {
-                    util::PANIC_ON_DROP_VEC.store(false, std::sync::atomic::Ordering::SeqCst);
-                    panic!("unexpected output from solver: {} {}", context.span.as_string, err);
+                    // The solver's reply is not one that Verus expects: an error the solver
+                    // reported (such as for an `--smt-option` it does not accept), an `unknown`
+                    // for a reason that Verus does not recognize, or a reply from a solver
+                    // version that Verus does not support. The query is not proved.
+                    if is_first_check && level == Some(MessageLevel::Error) {
+                        self.count_errors += 1;
+                        self.func_fails.insert(context.fun.clone());
+                        invalidity = true;
+                    }
+                    if self.expand_flag {
+                        invalidity = true;
+                    }
+                    if let Some(level) = level {
+                        let msg = format!("{}: not proved: {}", context.desc, err);
+                        let help = "the solver's reply depends on its version and options: check any `--smt-option`, and that the solver is the version that Verus expects";
+                        reporter.report(&message(level, msg, &context.span).help(help).to_any());
+                    }
+                    break;
                 }
             }
         }
@@ -1195,8 +1211,15 @@ impl Verifier {
                 panic!("internal error: generated ill-typed AIR code: {}", err);
             }
             Err(ValidityResult::UnexpectedOutput(err)) => {
-                util::PANIC_ON_DROP_VEC.store(false, std::sync::atomic::Ordering::SeqCst);
-                panic!("unexpected output from solver: {} {}", context.span.as_string, err);
+                // (the query itself has already been reported)
+                let msg = format!("triage of the {}: stopped: {}", context.desc, err);
+                match &mut *diagnostics_to_report.borrow_mut() {
+                    Some(collected) => {
+                        collected.as_mut().push((note(&context.span, msg), MessageLevel::Note))
+                    }
+                    None => reporter.report(&note(&context.span, msg).to_any()),
+                }
+                return;
             }
             Err(_) => panic!("internal error: unexpected result from triage"),
         };

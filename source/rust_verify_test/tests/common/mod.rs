@@ -386,6 +386,9 @@ pub fn run_verus(
         } else if let Some(module) = option.strip_prefix("--verify-only-module ") {
             verus_args.push("--verify-only-module".to_string());
             verus_args.push(module.to_string());
+        } else if let Some(smt_option) = option.strip_prefix("--smt-option ") {
+            verus_args.push("--smt-option".to_string());
+            verus_args.push(smt_option.to_string());
         } else if *option == "--expand-errors" {
             verus_args.push("--expand-errors".to_string());
             verus_args.push("--multiple-errors".to_string());

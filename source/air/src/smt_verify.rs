@@ -169,6 +169,22 @@ pub(crate) fn parse_version_response(line: &str) -> Option<&str> {
     value.trim_matches(&[' ', '"'][..]).split_whitespace().next()
 }
 
+/// `ValidityResult::UnexpectedOutput` for a line of the solver's reply that Verus does not
+/// expect. An error the solver reports, `(error "..")`, can run over many lines (Z3 lists the
+/// legal parameters after an unknown one); its first line says what the error is.
+fn unexpected_output(line: &str) -> ValidityResult {
+    if line.starts_with("(error") {
+        ValidityResult::UnexpectedOutput(format!("the SMT solver reported an error: {}", line))
+    } else {
+        ValidityResult::UnexpectedOutput(format!("unexpected output from the SMT solver: {}", line))
+    }
+}
+
+/// The first line of an error that the solver reported in its reply, if it reported one
+fn solver_error(smt_output: &[String]) -> Option<ValidityResult> {
+    smt_output.iter().find(|line| line.starts_with("(error")).map(|line| unexpected_output(line))
+}
+
 /// Ask the solver why it answered `unknown`.
 fn smt_get_reason_unknown(
     context: &mut Context,
@@ -203,16 +219,31 @@ fn smt_get_reason_unknown(
             // longer message shows up when there's no push/pop around the query
             assert!(reason == None);
             reason = Some(ReasonUnknown::Incomplete("(incomplete quantifiers)".to_string()));
+        } else if line.starts_with("(:reason-unknown") {
+            // A reason that Verus does not know, such as one from a solver version that it does
+            // not support, from an `--smt-option` (`smt.max_conflicts`: "max-conflicts-reached"),
+            // or Z3's longer message for an arithmetic it gave up on when there's no push/pop
+            // ("smt tactic failed to show goal to be sat/unsat (incomplete (theory arithmetic))").
+            // The query is not proved; say why.
+            return Err(ValidityResult::UnexpectedOutput(format!(
+                "the SMT solver answered `unknown`, for a reason that Verus does not recognize: {}",
+                reason_text(&line)
+            )));
         } else if context.ignore_unexpected_smt {
             diagnostics.report(&context.message_interface.bare(
                 crate::messages::MessageLevel::Warning,
                 format!("warning: unexpected SMT output: {}", line).as_str(),
             ));
         } else {
-            return Err(ValidityResult::UnexpectedOutput(line));
+            return Err(unexpected_output(&line));
         }
     }
-    Ok(reason.expect("expected :reason-unknown"))
+    match reason {
+        Some(reason) => Ok(reason),
+        None => Err(ValidityResult::UnexpectedOutput(
+            "the SMT solver answered `unknown`, and gave no reason".to_string(),
+        )),
+    }
 }
 
 pub(crate) fn smt_check_assertion<'ctx>(
@@ -280,7 +311,7 @@ pub(crate) fn smt_check_assertion<'ctx>(
                 format!("warning: unexpected SMT output: {}", line).as_str(),
             ));
         } else {
-            return ValidityResult::UnexpectedOutput(line);
+            return unexpected_output(&line);
         }
     }
 
@@ -339,7 +370,7 @@ pub(crate) fn smt_check_assertion<'ctx>(
                 format!("warning: unexpected SMT output: {}", line).as_str(),
             ));
         } else {
-            return ValidityResult::UnexpectedOutput(line);
+            return unexpected_output(&line);
         }
     }
 
@@ -348,7 +379,11 @@ pub(crate) fn smt_check_assertion<'ctx>(
         context.set_solver_option_u32("rlimit", 0, false);
     }
 
-    let unsat = unsat.expect("expected sat/unsat/unknown from SMT solver");
+    let Some(unsat) = unsat else {
+        return ValidityResult::UnexpectedOutput(
+            "the SMT solver gave no answer (sat/unsat/unknown) to `(check-sat)`".to_string(),
+        );
+    };
 
     enum ResultDetermination<T> {
         Determined(ValidityResult),
@@ -441,10 +476,27 @@ pub(crate) fn smt_get_rlimit_count(context: &mut Context) -> Result<u64, Validit
     context.smt_log.log_get_info("all-statistics");
     let smt_data = context.smt_log.take_pipe_data();
     let smt_output = context.get_smt_process().send_commands(smt_data);
-    let statistics = crate::parser::parse_sexpression(&smt_output);
+    // An error that the solver reports for a command sent before (such as an `--smt-option` it
+    // does not accept, in the prelude) comes first. Check for it before parsing: only the first
+    // S-expression of the reply is parsed, and an error on one line would be read as statistics.
+    if let Some(error) = solver_error(&smt_output) {
+        return Err(error);
+    }
+    let statistics = match crate::parser::parse_sexpression(&smt_output) {
+        Ok(statistics) => statistics,
+        Err(err) => {
+            return Err(ValidityResult::UnexpectedOutput(format!(
+                "unexpected statistics from the SMT solver: {}",
+                err
+            )));
+        }
+    };
+    let Some(statistics) = statistics.as_list() else {
+        return Err(ValidityResult::UnexpectedOutput(format!(
+            "expected a list of statistics from the SMT solver"
+        )));
+    };
     let stats_map = statistics
-        .as_list()
-        .unwrap()
         .chunks(2)
         .map(|chunk| {
             let [key, value] = chunk else {
@@ -575,8 +627,20 @@ fn smt_get_model(
         return ValidityResult::Invalid(None, None, None);
     };
 
-    let model =
-        crate::parser::Parser::new(context.message_interface.clone()).lines_to_model(&smt_output);
+    if let Some(error) = solver_error(&smt_output) {
+        return error;
+    }
+    let model = match crate::parser::Parser::new(context.message_interface.clone())
+        .lines_to_model(&smt_output)
+    {
+        Ok(model) => model,
+        Err(err) => {
+            return ValidityResult::UnexpectedOutput(format!(
+                "unexpected model from the SMT solver: {}",
+                err
+            ));
+        }
+    };
     let mut model_defs: HashMap<Ident, ModelDef> = HashMap::new();
     for def in model.iter() {
         model_defs.insert(def.name.clone(), def.clone());
@@ -1024,10 +1088,15 @@ fn smt_triage_query_in_scope(
                     format!("warning: unexpected SMT output: {}", line).as_str(),
                 ));
             } else {
-                return Err(ValidityResult::UnexpectedOutput(line.clone()));
+                return Err(unexpected_output(line));
             }
         }
-        let outcome = match answer.expect("expected sat/unsat/unknown from SMT solver") {
+        let Some(answer) = answer else {
+            return Err(ValidityResult::UnexpectedOutput(
+                "the SMT solver gave no answer (sat/unsat/unknown) to `(check-sat)`".to_string(),
+            ));
+        };
+        let outcome = match answer {
             "unsat" => TriageOutcome::Proved,
             "sat" => TriageOutcome::Sat,
             _ => TriageOutcome::Unknown(smt_get_reason_unknown(context, diagnostics)?),

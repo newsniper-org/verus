@@ -922,17 +922,20 @@ impl Parser {
         }
     }
 
-    pub fn lines_to_model(&self, lines: &Vec<String>) -> ModelDefs {
-        let node = parse_sexpression(lines);
-        self.node_to_model(&node).expect("failed to parse SMT model")
+    /// The model in the solver's reply to `(get-model)`; `Err` if the reply is not one
+    pub fn lines_to_model(&self, lines: &Vec<String>) -> Result<ModelDefs, String> {
+        let node = parse_sexpression(lines)?;
+        self.node_to_model(&node)
     }
 }
 
-pub(crate) fn parse_sexpression(lines: &Vec<String>) -> Node {
+/// The first S-expression in the solver's reply `lines` (anything after it is ignored); `Err`,
+/// with the reason, if the reply does not start with one, as when the solver reports an error
+/// whose message runs over several lines (Z3 lists the legal parameters after an unknown one)
+pub(crate) fn parse_sexpression(lines: &Vec<String>) -> Result<Node, String> {
     let expr = lines.join("\n");
     let mut parser = sise::Parser::new(expr.as_str());
-    let node = sise::parse_tree(&mut parser).unwrap();
-    node
+    sise::parse_tree(&mut parser).map_err(|err| format!("cannot parse the reply: {}", err))
 }
 
 fn is_quoted_pair(nodes: &[Node]) -> bool {
