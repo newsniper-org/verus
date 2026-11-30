@@ -405,6 +405,13 @@ impl<A> Seq<A> {
                     assert(self[j_rest] == s_rest[j_rest]);
                 }
             }
+            // Name one element of the result here.  The fact above, instantiated at it, gives
+            // an index j with pred(j), which the solver needs to instantiate the inner
+            // existential of filter_index_range.  Z3 5.x does not find one on its own when
+            // !pred(last_idx).
+            if result.len() > 0 {
+                assert(result[0] == self.filter_index(pred)[0]);
+            }
         }
     }
 
@@ -3432,6 +3439,9 @@ pub proof fn lemma_sorted_unique<A>(x: Seq<A>, y: Seq<A>, leq: spec_fn(A, A) -> 
     broadcast use group_to_multiset_ensures;
 
     if x.len() == 0 || y.len() == 0 {
+        // Both lengths come from to_multiset_len; Z3 5.x needs the terms to trigger it.
+        assert(x.len() == x.to_multiset().len());
+        assert(y.len() == y.to_multiset().len());
     } else {
         assert(x.to_multiset().contains(x[0]));
         assert(x.to_multiset().contains(y[0]));
