@@ -27,6 +27,8 @@ test_verify_one_file_with_options! {
         #![cfg_attr(verus_keep_ghost, feature(nonzero_internals))]
         #![feature(hint_must_use)]
         #![cfg_attr(verus_keep_ghost, feature(fmt_internals))]
+        #![cfg_attr(verus_keep_ghost, feature(f16))]
+        #![cfg_attr(verus_keep_ghost, feature(f16b))]
         #![cfg_attr(verus_keep_ghost, feature(fmt_arguments_from_str))]
         #![cfg_attr(verus_keep_ghost, feature(panic_internals))]
         #![cfg_attr(
