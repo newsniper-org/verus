@@ -78,25 +78,28 @@ pub(crate) fn prelude_nodes(name_ctxt: &NameCtxt, config: PreludeConfig) -> Vec<
             :qid prelude_height_lt
             :skolemid skolem_prelude_height_lt
             )))),
+        // (fork) not `partial-order`: Z3 5.x has a builtin of that name (its special relations),
+        // so Z3 rejects this declaration when it runs the cvc5 encoding (`-V cvc5-smtlib`, and
+        // the cvc5 parts of `isolate`)
         SmtEncoding::Cvc5 => nodes_vec!(
-                    (declare-fun partial-order ([Height] [Height]) Bool)
+                    (declare-fun height_le ([Height] [Height]) Bool)
                     (axiom (forall ((x [Height])) (!
-                        (partial-order x x)
-                        :pattern ((partial-order x x))
+                        (height_le x x)
+                        :pattern ((height_le x x))
                         :qid prelude_partial_order_reflexive
                         :skolemid skolem_prelude_partial_order_reflexive)))
                     (axiom (forall ((x [Height]) (y [Height])) (!
-                        (=> (and (partial-order x y) (partial-order y x)) (= x y))
-                        :pattern ((partial-order x y) (partial-order y x))
+                        (=> (and (height_le x y) (height_le y x)) (= x y))
+                        :pattern ((height_le x y) (height_le y x))
                         :qid prelude_partial_order_antisymmetric
                         :skolemid skolem_prelude_partial_order_antisymmetric)))
                     (axiom (forall ((x [Height]) (y [Height]) (z [Height])) (!
-                        (=> (and (partial-order x y) (partial-order y z)) (partial-order x z))
-                        :pattern ((partial-order x y) (partial-order y z))
+                        (=> (and (height_le x y) (height_le y z)) (height_le x z))
+                        :pattern ((height_le x y) (height_le y z))
                         :qid prelude_partial_order_transitive
                         :skolemid skolem_prelude_partial_order_transitive)))
                     (axiom (forall ((x [Height]) (y [Height])) (!
-                        (= ([height_lt] x y) (and (partial-order x y) (not (= x y))))
+                        (= ([height_lt] x y) (and (height_le x y) (not (= x y))))
                         :pattern (([height_lt] x y))
                         :qid prelude_height_lt
                         :skolemid skolem_prelude_height_lt)))),

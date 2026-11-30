@@ -166,7 +166,7 @@ fn cvc5_smtlib_emits_cvc5_encoding_with_z3() {
     assert_eq!(smt_files.len(), 1);
     let smt = std::fs::read_to_string(&smt_files[0]).expect("read SMT log file");
     assert!(smt.contains("(set-logic ALL)"));
-    assert!(smt.contains("(declare-fun partial-order"));
+    assert!(smt.contains("(declare-fun height_le"));
     assert!(smt.contains("(set-option :auto_config false)"));
     assert!(!smt.contains(":skolemid"));
     assert!(!smt.contains("(set-option :incremental true)"));
