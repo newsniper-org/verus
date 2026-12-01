@@ -111,6 +111,9 @@ vstd의 `float_exec`(기본 broadcast group에 들어 있음)가 exec 코드의 
 | `clamp` | 경계가 NaN이 아니고 `min <= max`여야 함(아니면 panic). NaN이면 NaN, 그 밖에는 `ieee_eq`까지 잘라낸 값(0이면 부호는 어느 쪽이든) |
 | `signum` | 부호 bit에 따라 `1.0` 또는 `-1.0`, NaN이면 NaN |
 | `floor`, `ceil`, `round`, `round_ties_even`, `trunc`(std) | `r.same_value(x.ieee_floor())` 등 |
+| `x.classify()` | `ieee_is_nan`, `ieee_is_infinite`, `ieee_is_zero`, `ieee_is_subnormal`에 따라 `Nan`, `Infinite`, `Zero`, `Subnormal`, `Normal`(`float_exec::f32_exec::classify_spec`, spec 코드에서도 씀). `core::num::FpCategory`의 `==`, `!=`, `clone`, `match`를 쓸 수 있음 |
+| `&a + b`, `a + &b`, `-&a`, `a += &b` 등(core의 참조용 impl) | 값의 연산과 같음: `r.same_value((*a).ieee_add(b))` 등 |
+| `a, b: &f32`의 `a < b`, `a == b` 등 | `r == (*a).ieee_lt(*b)` 등(정확히) |
 | `recip` | `r.same_value(1.0.ieee_div(x))`(core는 `1.0 / x`로 계산) |
 | `fract`(std) | `r.same_value(x.ieee_sub(x.ieee_trunc()))`: 정확. 정수면 `+0.0`, 무한대면 NaN |
 | `next_up`, `next_down` | bit로 정확히(`f32_exec::next_up_bits`). `lemma_next_up`/`lemma_next_down`이 이것이 IEEE의 nextUp/nextDown임을 증명: NaN(과 +inf, 또는 -inf)은 그대로, 나머지는 `x`보다 큰 가장 작은 값(작은 가장 큰 값) |
@@ -144,6 +147,15 @@ fn add_small(x: f32, y: f32) -> (z: f32)
 
 그래서 이제 exec 코드의 `if x == 0.0 { .. }`도 `match x { 0.0 => .. }`만큼 증명합니다.
 
+float 타입은 `PartialEqSpecImpl`과 `PartialOrdSpecImpl`을 구현합니다(`obeys_eq_spec()`과
+`obeys_partial_cmp_spec()`은 참, `eq_spec`은 `ieee_eq`, `partial_cmp_spec`은 `partial_cmp`처럼
+`Less`/`Greater`/`Equal`/`None`). 그래서 std의 일반 명세도 IEEE 비교를 봅니다: 참조의 비교,
+`Option<f32>`의 `==`, `<[f64]>::contains`, `Range::contains`. `eq_spec`은 spec `==`가 아닙니다. NaN은 자기
+자신을 포함해 무엇과도 같지 않고, `0.0`과 `-0.0`은 같습니다. 그래서 float 타입은
+`vstd::laws_eq::obeys_concrete_eq`를 만족하지 않고, `laws_eq`에 들어 있지 않습니다. `-V alloc-check`에서는
+`f16`, `f32`, `f64`에 vstd의 `FbipPartialEq`/`FipPartialEq`/`FipStrictPartialEq`와 `PartialOrd` marker가
+있어서(비교는 명령어 하나) 이 비교를 `#[verifier::fip]` 함수에서도 할 수 있습니다.
+
 아직 명세가 없는 것:
 - `%`가 계산하는 값: Rust의 `%`는 0 쪽으로 버린 몫의 나머지이고, IEEE의 나머지(SMT-LIB의 `fp.rem`)가
   아닙니다. 문서의 식 `x - (x / y).trunc() * y`는 core가 하지 않는 반올림을 합니다. 모델의 `rem`이 정확한
@@ -154,8 +166,8 @@ fn add_small(x: f32, y: f32) -> (z: f32)
   `#[unstable_feature_bound(f16)]`가 붙어 있어 `assume_specification`이 아직 bound를 맞추지 못합니다.
 - Rust가 정밀도를 정하지 않은 메서드(`powf`, `exp`, `sin`, `to_degrees` 등).
 - `f32::NAN` 등 연관 상수.
-- 피연산자가 타입이 다른 참조인 연산자: `&f32 + f32`, `f32 * &f32`, `x += &y`(증명할 수 없는 전제 조건으로
-  거부됨)와 `&&f32`의 비교. 먼저 역참조하세요: `*a + b`, `*a < *b`.
+- spec과 proof 코드의 참조: 거기서는 비교의 오른쪽 피연산자가 참조이면(`b: &f32`의 `a < b`) 타입 검사를
+  통과하지 않습니다. 정수 타입도 마찬가지입니다. 역참조하세요: `*a < *b`.
 - `f128`.
 
 ### 정확한 IEEE 결과 가정하기(opt-in)
@@ -205,8 +217,10 @@ Rust 1.100에서 bfloat16(부호 1 bit, 지수 8 bit, 저장되는 가수 7 bit)
 `f16b`에도 `FloatBitsProperties`(`to_bits_spec`, `is_nan_spec`, `bits_eq`, `same_value` 등)가 있고, 넓힌
 f32와 잇는 보조정리(`lemma_f16b_widen_classification`, `lemma_f16b_widen_eq`)가 있습니다. `f16b`는 Verus의
 실수 타입이 아닙니다. `ieee_*` 연산이 없고 `by(bit_vector)`에도 쓸 수 없습니다(먼저 f32로 바꾸세요).
-`#[verifier::fip]` 코드에서 `f16b`의 `!=`, `<`, `<=`, `>`, `>=`는 trait이 제공하는 메서드라서 거부됩니다.
-`==`와 `partial_cmp`를 쓰세요.
+`f16b`의 `!=`, `<`, `<=`, `>`, `>=`는 core의 trait이 제공하는 메서드라서(`f16b`의 impl은 `eq`와
+`partial_cmp`만 정의함) 호출을 풀어 갈 impl이 없습니다. `-V alloc-check`에서는 vstd의 `f16b` marker impl
+(`FipPartialEq`, `FipPartialOrd`)이 이들을 덮어서 `#[verifier::fip]` 함수에서도 쓸 수 있습니다
+([할당 한계](./reference-allocates.ko.md)의 "연산자 trait" 참고).
 
 ## 일반 모델 (`vstd::float_model`)
 

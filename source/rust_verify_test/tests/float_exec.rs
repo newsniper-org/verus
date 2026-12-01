@@ -928,3 +928,313 @@ test_verify_one_file_with_options! {
         }
     } => Ok(())
 }
+
+// fork (fip+float): the operators of core's impls for references (`&a + b`, `a + &b`, `-&a`,
+// `a += &b`, ..) have the specifications of the operators of the values, and the comparisons of
+// references (`a < b` for `a, b: &f32`) are the IEEE comparisons, through the floats'
+// `PartialEqSpecImpl`/`PartialOrdSpecImpl` (vstd::float_exec)
+test_verify_one_file_with_options! {
+    #[test] ref_operators ["vstd"] => verus_code! {
+        use vstd::prelude::*;
+        use vstd::float::*;
+        use vstd::std_specs::cmp::{PartialEqSpec, PartialOrdIs};
+        fn arith(a: &f32, b: f32, c: &f64, d: f64) {
+            let x = a + b;
+            assert(x.same_value((*a).ieee_add(b)));
+            let y = b - a;
+            assert(y.same_value(b.ieee_sub(*a)));
+            let z = c * d;
+            assert(z.same_value((*c).ieee_mul(d)));
+            let w = d / c;
+            assert(w.same_value(d.ieee_div(*c)));
+            let n = -a;
+            assert(n == (*a).ieee_neg());
+            let e = core::ops::Add::add(a, a);
+            assert(e.same_value((*a).ieee_add(*a)));
+            let mut m = d;
+            m += c;
+            assert(m.same_value(d.ieee_add(*c)));
+            let mut q = b;
+            q /= a;
+            assert(q.same_value(b.ieee_div(*a)));
+        }
+        fn compare(a: &f32, b: &f32, c: &f64, d: &f64) {
+            let l = a < b;
+            assert(l == (*a).ieee_lt(*b));
+            let le = a <= b;
+            assert(le == (*a).ieee_le(*b));
+            let g = c > d;
+            assert(g == (*c).ieee_gt(*d));
+            let ge = c >= d;
+            assert(ge == (*c).ieee_ge(*d));
+            let e = a == b;
+            assert(e == (*a).ieee_eq(*b));
+            let n = c != d;
+            assert(n == !(*c).ieee_eq(*d));
+            let o = a.partial_cmp(b);
+            assert((o == Some(core::cmp::Ordering::Less)) == (*a).ieee_lt(*b));
+        }
+        // generic specifications of std see the floats' comparisons
+        fn generic(a: Option<f32>, b: Option<f32>, s: &[f64], x: f64, lo: f32, hi: f32)
+            requires
+                s@.len() > 0,
+                s@[0] == -x,
+                x.ieee_is_zero(),
+        {
+            let e = a == b;
+            assert(a.is_some() && b.is_some() ==> e == a.unwrap().ieee_eq(b.unwrap()));
+            // (`-0.0` is contained in a slice of `0.0`: IEEE `==`)
+            let h = s.contains(&x);
+            assert(h);
+            let r = lo..hi;
+            let c = r.contains(&lo);
+            assert(c == (lo.ieee_le(lo) && lo.ieee_lt(hi)));
+        }
+        proof fn specs(a: f32, b: f32) {
+            assert(a.eq_spec(&b) == a.ieee_eq(b));
+            assert(a.is_lt(&b) == a.ieee_lt(b));
+            assert(a.is_le(&b) == a.ieee_le(b));
+        }
+    } => Ok(())
+}
+
+test_verify_one_file_with_options! {
+    // the float comparisons are not spec `==`, and the results of `&a + b` are fixed only up to
+    // `same_value`
+    #[test] ref_operators_fail ["vstd"] => verus_code! {
+        use vstd::prelude::*;
+        use vstd::float::*;
+        fn nan_bits(a: &f32, b: f32) {
+            let x = a + b;
+            assert(x == (*a).ieee_add(b)); // FAILS
+        }
+        fn not_structural(a: &f64, b: &f64) {
+            let e = a == b;
+            if e {
+                assert(*a == *b); // FAILS
+            }
+        }
+        fn nan_not_contained(s: &[f32], x: f32)
+            requires x.ieee_is_nan(), s@.len() > 0, s@[0] == x,
+        {
+            let h = s.contains(&x);
+            assert(h); // FAILS
+        }
+    } => Err(err) => assert_fails(err, 3)
+}
+
+test_verify_one_file_with_options! {
+    #[test] ref_operators_fip ["vstd", "-V alloc-check"] => verus_code! {
+        use vstd::prelude::*;
+        use vstd::float::*;
+        #[verifier::fip]
+        fn arith(a: &f32, b: f64, c: &f64) -> (r: f32)
+            ensures r.same_value((*a).ieee_add(1.0f32))
+        {
+            let _s = c - b;
+            let _m = b * c;
+            let _n = -c;
+            let mut w = b;
+            w /= c;
+            a + 1.0f32
+        }
+        #[verifier::fip]
+        fn compare(a: &f32, b: &f32, s: &[f64], x: &f64) -> (r: bool)
+            ensures r == ((*a).ieee_lt(*b) && (*a).ieee_eq(*a))
+        {
+            let _h = s.contains(x);
+            a < b && a == a
+        }
+        fn counted(a: &f64, b: f64) -> f64
+            allocates 0
+            deallocates 0
+        {
+            let c = a + b;
+            if a < &c { c } else { -a }
+        }
+        #[verifier::fip]
+        fn classify_fip(x: f32) -> (r: bool)
+            ensures r == x.ieee_is_nan()
+        {
+            let c = x.classify();
+            c == core::num::FpCategory::Nan
+        }
+    } => Ok(())
+}
+
+// fork (fip+float): `classify` and `core::num::FpCategory`
+test_verify_one_file_with_options! {
+    #[test] classify ["vstd"] => verus_code! {
+        use vstd::prelude::*;
+        use vstd::float::*;
+        use core::num::FpCategory;
+        fn each(x: f32, y: f64) {
+            let c = x.classify();
+            assert(c == vstd::float_exec::f32_exec::classify_spec(x));
+            assert((c == FpCategory::Nan) == x.is_nan_spec());
+            assert((c == FpCategory::Infinite) == x.is_infinite_spec());
+            assert((c == FpCategory::Zero) == x.ieee_is_zero());
+            assert((c == FpCategory::Subnormal) == x.ieee_is_subnormal());
+            assert((c == FpCategory::Normal) == x.ieee_is_normal());
+            let d = y.classify();
+            let z = match d {
+                FpCategory::Zero => true,
+                _ => false,
+            };
+            assert(z == y.ieee_is_zero());
+            let e = c == FpCategory::Nan;
+            assert(e == x.ieee_is_nan());
+            let n = d != FpCategory::Normal;
+            assert(n == !y.ieee_is_normal());
+            let k = c.clone();
+            assert(k == c);
+        }
+        fn constants() {
+            assert(1.0f32.classify() == FpCategory::Normal);
+            assert((-0.0f64).classify() == FpCategory::Zero);
+            let s = f32::from_bits(1);
+            assert(s.classify() == FpCategory::Subnormal);
+            let i = f64::from_bits(0xfff0_0000_0000_0000);
+            assert(i.classify() == FpCategory::Infinite);
+        }
+        // core 1.100's `classify` tests the mantissa and exponent bits (core/src/num/f32.rs:796-803);
+        // the specification agrees with it on every bit pattern
+        proof fn is_core_f32(x: f32)
+            ensures
+                ({
+                    let b = f32_to_bits(x);
+                    let m = b & 0x007f_ffffu32;
+                    let e = b & 0x7f80_0000u32;
+                    x.classify() == if m == 0 && e == 0x7f80_0000u32 {
+                        FpCategory::Infinite
+                    } else if e == 0x7f80_0000u32 {
+                        FpCategory::Nan
+                    } else if m == 0 && e == 0 {
+                        FpCategory::Zero
+                    } else if e == 0 {
+                        FpCategory::Subnormal
+                    } else {
+                        FpCategory::Normal
+                    }
+                }),
+        {
+            let b = f32_to_bits(x);
+            assert(x.ieee_is_infinite() <==> (b & 0x007f_ffffu32) == 0 && (b & 0x7f80_0000u32) == 0x7f80_0000u32) by (bit_vector)
+                requires b == f32_to_bits(x);
+            assert(x.ieee_is_nan() <==> (b & 0x007f_ffffu32) != 0 && (b & 0x7f80_0000u32) == 0x7f80_0000u32) by (bit_vector)
+                requires b == f32_to_bits(x);
+            assert(x.ieee_is_zero() <==> (b & 0x007f_ffffu32) == 0 && (b & 0x7f80_0000u32) == 0) by (bit_vector)
+                requires b == f32_to_bits(x);
+            assert(x.ieee_is_subnormal() <==> (b & 0x007f_ffffu32) != 0 && (b & 0x7f80_0000u32) == 0) by (bit_vector)
+                requires b == f32_to_bits(x);
+        }
+        proof fn is_core_f64(x: f64)
+            ensures
+                ({
+                    let b = f64_to_bits(x);
+                    let m = b & 0x000f_ffff_ffff_ffffu64;
+                    let e = b & 0x7ff0_0000_0000_0000u64;
+                    x.classify() == if m == 0 && e == 0x7ff0_0000_0000_0000u64 {
+                        FpCategory::Infinite
+                    } else if e == 0x7ff0_0000_0000_0000u64 {
+                        FpCategory::Nan
+                    } else if m == 0 && e == 0 {
+                        FpCategory::Zero
+                    } else if e == 0 {
+                        FpCategory::Subnormal
+                    } else {
+                        FpCategory::Normal
+                    }
+                }),
+        {
+            let b = f64_to_bits(x);
+            assert(x.ieee_is_infinite() <==> (b & 0x000f_ffff_ffff_ffffu64) == 0 && (b & 0x7ff0_0000_0000_0000u64) == 0x7ff0_0000_0000_0000u64) by (bit_vector)
+                requires b == f64_to_bits(x);
+            assert(x.ieee_is_nan() <==> (b & 0x000f_ffff_ffff_ffffu64) != 0 && (b & 0x7ff0_0000_0000_0000u64) == 0x7ff0_0000_0000_0000u64) by (bit_vector)
+                requires b == f64_to_bits(x);
+            assert(x.ieee_is_zero() <==> (b & 0x000f_ffff_ffff_ffffu64) == 0 && (b & 0x7ff0_0000_0000_0000u64) == 0) by (bit_vector)
+                requires b == f64_to_bits(x);
+            assert(x.ieee_is_subnormal() <==> (b & 0x000f_ffff_ffff_ffffu64) != 0 && (b & 0x7ff0_0000_0000_0000u64) == 0) by (bit_vector)
+                requires b == f64_to_bits(x);
+        }
+    } => Ok(())
+}
+
+test_verify_one_file_with_options! {
+    #[test] classify_fail ["vstd"] => verus_code! {
+        use vstd::prelude::*;
+        use core::num::FpCategory;
+        fn any(x: f64) {
+            let c = x.classify();
+            assert(c == FpCategory::Normal); // FAILS
+        }
+        fn nan_is_not_infinite(x: f32)
+            requires x.ieee_is_nan(),
+        {
+            let c = x.classify();
+            assert(c == FpCategory::Infinite); // FAILS
+        }
+    } => Err(err) => assert_fails(err, 2)
+}
+
+test_verify_one_file_with_options! {
+    #[test] f16_ref_operators_and_classify ["no-auto-import-verus_builtin", "-V alloc-check"] => code! {
+        #![cfg_attr(verus_keep_ghost, feature(f16))]
+        use vstd::prelude::*;
+        use vstd::float::*;
+        use core::num::FpCategory;
+        verus! {
+        fn arith(a: &f16, b: f16) {
+            let x = a + b;
+            assert(x.same_value((*a).ieee_add(b)));
+            let y = b * a;
+            assert(y.same_value(b.ieee_mul(*a)));
+            let mut w = b;
+            w -= a;
+            assert(w.same_value(b.ieee_sub(*a)));
+            let n = -a;
+            assert(n == (*a).ieee_neg());
+        }
+        #[verifier::fip]
+        fn compare(a: &f16, b: &f16) -> (r: bool)
+            ensures r == ((*a).ieee_le(*b) && !(*a).ieee_eq(*b))
+        {
+            a <= b && a != b
+        }
+        fn classify(x: f16) {
+            let c = x.classify();
+            assert((c == FpCategory::Subnormal) == x.ieee_is_subnormal());
+            assert(1.0f16.classify() == FpCategory::Normal);
+        }
+        proof fn is_core_f16(x: f16)
+            ensures
+                ({
+                    let b = f16_to_bits(x);
+                    let m = b & 0x03ffu16;
+                    let e = b & 0x7c00u16;
+                    x.classify() == if m == 0 && e == 0x7c00u16 {
+                        FpCategory::Infinite
+                    } else if e == 0x7c00u16 {
+                        FpCategory::Nan
+                    } else if m == 0 && e == 0 {
+                        FpCategory::Zero
+                    } else if e == 0 {
+                        FpCategory::Subnormal
+                    } else {
+                        FpCategory::Normal
+                    }
+                }),
+        {
+            let b = f16_to_bits(x);
+            assert(x.ieee_is_infinite() <==> (b & 0x03ffu16) == 0 && (b & 0x7c00u16) == 0x7c00u16) by (bit_vector)
+                requires b == f16_to_bits(x);
+            assert(x.ieee_is_nan() <==> (b & 0x03ffu16) != 0 && (b & 0x7c00u16) == 0x7c00u16) by (bit_vector)
+                requires b == f16_to_bits(x);
+            assert(x.ieee_is_zero() <==> (b & 0x03ffu16) == 0 && (b & 0x7c00u16) == 0) by (bit_vector)
+                requires b == f16_to_bits(x);
+            assert(x.ieee_is_subnormal() <==> (b & 0x03ffu16) != 0 && (b & 0x7c00u16) == 0) by (bit_vector)
+                requires b == f16_to_bits(x);
+        }
+        }
+    } => Ok(())
+}
