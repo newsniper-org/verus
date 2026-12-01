@@ -68,8 +68,8 @@ vstd의 보조정리 `lemma_f32_ieee_classification`, `lemma_f32_ieee_eq`, `lemm
 assert(f32_to_bits(-0.0f32) == 0x8000_0000u32) by(bit_vector);
 ```
 
-`by(bit_vector)` 안에서 float의 `x as real`은 거부됩니다. 고정된 Z3 4.16.0은 이를 `fp.to_real`로 받아 틀린 값을
-증명합니다. symbolic `x`에 대해 `x == 0.5f32 ==> x as real == 2real`이 증명되었습니다([업스트림과 다른 점](./fork-changes.ko.md) 참고).
+`by(bit_vector)` 안에서 float의 `x as real`(그리고 `real`을 float으로 바꾸는 것)을 쓸 수 있습니다. 이는 fork가
+고정하는 Z3 5.4.2가 있어야 합니다. Z3 4.16.0은 두 변환 모두에서 틀린 값을 증명했습니다([업스트림과 다른 점](./fork-changes.ko.md) 참고).
 
 ## 상수 패턴
 

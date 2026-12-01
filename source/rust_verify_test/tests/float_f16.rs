@@ -327,16 +327,19 @@ test_verify_one_file_with_options! {
     } => Err(err) => assert_vir_error_msg(err, "`bit_vector` prover cannot handle type `f128`")
 }
 
-// fork: `as real` of an f16 is rejected in bit_vector, as for f32 and f64 (Z3 4.16.0's fp.to_real
-// gives 4x for every f16 in [0.5, 1))
+// fork: with Z3 4.16.0, `wrong` verified (its fp.to_real gave 4x for every f16 in [0.5, 1));
+// with the pinned Z3 5.4.2 it fails and `right` verifies
 test_verify_one_file_with_options! {
-    #[test] f16_as_real_rejected_in_bit_vector ["no-auto-import-verus_builtin"] => code! {
+    #[test] f16_as_real_in_bit_vector ["no-auto-import-verus_builtin"] => code! {
         #![cfg_attr(verus_keep_ghost, feature(f16))]
         use vstd::prelude::*;
         verus! {
-        proof fn f(x: f16) {
-            assert(0.5f16.ieee_le(x) && x.ieee_lt(1.0f16) ==> x as real == (x.ieee_mul(4.0f16)) as real) by(bit_vector);
+        proof fn right(x: f16) {
+            assert(x == 0.5f16 ==> x as real == 0.5real) by(bit_vector);
+        }
+        proof fn wrong(x: f16) {
+            assert(0.5f16.ieee_le(x) && x.ieee_lt(1.0f16) ==> x as real == (x.ieee_mul(4.0f16)) as real) by(bit_vector); // FAILS
         }
         }
-    } => Err(err) => assert_vir_error_msg(err, "`as real` of a floating-point value is not supported in `bit_vector` proofs")
+    } => Err(err) => assert_fails(err, 1)
 }
