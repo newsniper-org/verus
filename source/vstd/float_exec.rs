@@ -37,9 +37,9 @@
 //!   `std_specs::ops::rem_ensures` and no axiom yet. (Rust documents it as
 //!   `x - (x / y).trunc() * y`, which is not what core computes when the quotient is rounded; the
 //!   exact remainder is the model's `rem`.)
-//! * `From`: the lossless conversions to f32 and f64 are `as` casts (`std_specs::convert`), so the
-//!   cast axioms below say what they give. (f16's `From` impls carry `#[unstable_feature_bound]`,
-//!   which `assume_specification` cannot match yet.)
+//! * `From`: the lossless conversions to f16, f32 and f64 (and from f16 to f64) are `as` casts
+//!   (`std_specs::convert`), so the cast axioms below say what they give; `f16: From<bool>` is
+//!   0.0 or 1.0. (`f32: From<f16>` takes the feature `f32_from_f16` and is not specified.)
 //! * Methods whose precision Rust does not specify (`exp`, `sin`, `powf`, `to_degrees`, .., at the
 //!   end of this file): callable, with nothing said about the result.
 //!
