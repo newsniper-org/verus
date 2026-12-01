@@ -15,6 +15,9 @@
 //! Proved here, with no trust:
 //! * `lemma_f16_model`, `lemma_f32_model`, `lemma_f64_model`, `lemma_f16b_model`: the model's
 //!   classification, equalities, comparisons and negation are the builtin `ieee_*`;
+//! * `lemma_compare_ieee`: the comparisons on every pair of bit patterns, in three classes: with a
+//!   NaN all are false, between finite values they are those of the values, and -inf and +inf are
+//!   below and above every other value;
 //! * `lemma_round_real_rne`, `lemma_round_real_nearest`: `round_real` with `NearestTiesToEven`
 //!   is IEEE's rounding to nearest (no finite float is nearer; ties to an even significand;
 //!   +inf exactly from the overflow threshold);
@@ -23,7 +26,11 @@
 //!   `lemma_f16b_widen_is_convert`: bfloat16's widening to f32 is that conversion;
 //! * `lemma_round_sqrt`: `round_sqrt`, which needs no real square root, is the square root
 //!   rounded once; `lemma_sqrt_ieee`: `sqrt` on every bit pattern, in five classes, is IEEE's
-//!   squareRoot.
+//!   squareRoot;
+//! * `lemma_round_int`, `lemma_round_nonneg_to_int`: the integer each rounding mode gives (floor,
+//!   ceil, toward zero, nearest with ties away from zero or to even);
+//!   `lemma_round_to_integral_ieee`: `round_to_integral` on every bit pattern, in five classes, is
+//!   IEEE's roundToIntegral (that integer, with the operand's sign).
 //!
 //! Trusted, and only when called: `f16_axioms::axiom_add` and the others say that the builtin
 //! ieee operations of f16, f32 and f64 (which round to nearest, ties to even) are the model's;
@@ -394,6 +401,16 @@ pub open spec fn round_nonneg_to_int(s: real, rm: RoundingMode, negative: bool) 
     }
 }
 
+/// A real v rounded to an integer by rm: the integer that IEEE roundToIntegral gives for a value
+/// v (lemma_round_int says which one it is in each mode).
+pub open spec fn round_int(v: real, rm: RoundingMode) -> int {
+    if v < 0real {
+        -round_nonneg_to_int(0real - v, rm, true)
+    } else {
+        round_nonneg_to_int(v, rm, false)
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // GenericFloat
 // ---------------------------------------------------------------------------------------------
@@ -450,9 +467,14 @@ impl<const EXPONENT: usize, const MANTISSA: usize> GenericFloat<EXPONENT, MANTIS
         Self::emin() - MANTISSA as int
     }
 
-    /// The formats this model covers.
+    /// The formats this model covers. M <= emax holds in every IEEE format (f16: 10 <= 15,
+    /// bfloat16: 7 <= 127, f32: 23 <= 127, f64: 52 <= 1023); with it every integer of magnitude at
+    /// most 2^M is a finite value, so `round_to_integral` is exact (lemma_round_to_integral_ieee).
     pub open spec fn wf_format() -> bool {
-        2 <= EXPONENT && 1 <= MANTISSA && 1 + EXPONENT + MANTISSA <= 128
+        &&& 2 <= EXPONENT
+        &&& 1 <= MANTISSA
+        &&& 1 + EXPONENT + MANTISSA <= 128
+        &&& MANTISSA as int <= Self::emax()
     }
 
     pub open spec fn wf(self) -> bool {
@@ -583,6 +605,16 @@ impl<const EXPONENT: usize, const MANTISSA: usize> GenericFloat<EXPONENT, MANTIS
 
     pub open spec fn ieee_le(self, other: Self) -> bool {
         self.ieee_lt(other) || self.ieee_eq(other)
+    }
+
+    /// IEEE `>`: `other < self`.
+    pub open spec fn ieee_gt(self, other: Self) -> bool {
+        other.ieee_lt(self)
+    }
+
+    /// IEEE `>=`: `other <= self`.
+    pub open spec fn ieee_ge(self, other: Self) -> bool {
+        other.ieee_le(self)
     }
 
     // --- special values ---
@@ -888,10 +920,9 @@ impl<const EXPONENT: usize, const MANTISSA: usize> GenericFloat<EXPONENT, MANTIS
     }
 
     /// Round to an integral value in this format (IEEE roundToIntegral; Rust's floor, ceil,
-    /// round, round_ties_even and trunc are the five modes). A result zero keeps the sign. This
-    /// assumes emax >= MANTISSA, as in every IEEE format (then every integer up to the largest
-    /// finite value's is representable); in a format with emax < MANTISSA the largest finite
-    /// values are not integers, and rounding one away from zero gives the largest finite value.
+    /// round, round_ties_even and trunc are the five modes). A result zero keeps the sign. The
+    /// rounded integer is representable because `wf_format` has M <= emax
+    /// (lemma_round_to_integral_ieee).
     pub open spec fn round_to_integral(self, rm: RoundingMode) -> Self {
         if self.is_nan() {
             Self::nan()
@@ -2237,6 +2268,698 @@ pub proof fn lemma_sqrt_ieee<const E: usize, const M: usize>(
 }
 
 // ---------------------------------------------------------------------------------------------
+// Rounding to an integer, and round_to_integral
+// ---------------------------------------------------------------------------------------------
+/// The magnitude of a value below zero rounds as a value above zero in the mirrored mode (the
+/// directed modes swap).
+pub proof fn lemma_round_nonneg_to_int_neg(s: real, rm: RoundingMode)
+    ensures
+        round_nonneg_to_int(s, rm, true) == round_nonneg_to_int(s, rm.neg(), false),
+{
+}
+
+/// Rounding s >= 0 (the magnitude of a value at least zero) to an integer n, in each mode: n is
+/// floor(s) or floor(s) + 1, and an integral s is kept; TowardZero and TowardNegative give floor(s)
+/// (n <= s < n + 1); TowardPositive gives ceil(s) (n - 1 < s <= n); the nearest modes give an
+/// integer no farther from s than any integer j, and if another j is as near (a tie, at distance
+/// 1/2), n is the one above it (NearestTiesToAway) or the even one (NearestTiesToEven).
+pub proof fn lemma_round_nonneg_to_int(s: real, rm: RoundingMode, j: int)
+    requires
+        s >= 0real,
+    ensures
+        ({
+            let n = round_nonneg_to_int(s, rm, false);
+            let f = s.floor();
+            &&& 0 <= f <= n <= f + 1
+            &&& s == f as real ==> n == f
+            &&& rm == RoundingMode::TowardZero || rm == RoundingMode::TowardNegative ==> (n as real)
+                <= s && s < (n + 1) as real
+            &&& rm == RoundingMode::TowardPositive ==> ((n - 1) as real) < s && s <= n as real
+            &&& rm == RoundingMode::NearestTiesToAway || rm == RoundingMode::NearestTiesToEven
+                ==> real_dist(n as real, s) <= 0.5real && real_dist(n as real, s) <= real_dist(
+                j as real,
+                s,
+            )
+            &&& rm == RoundingMode::NearestTiesToAway && real_dist(n as real, s) == real_dist(
+                j as real,
+                s,
+            ) && j != n ==> 0 <= j < n && real_dist(j as real, s) == 0.5real
+            &&& rm == RoundingMode::NearestTiesToEven && real_dist(n as real, s) == real_dist(
+                j as real,
+                s,
+            ) && j != n ==> n % 2 == 0 && real_dist(j as real, s) == 0.5real
+        }),
+{
+    let f = s.floor();
+    let fr = s - f as real;
+    assert(0real <= fr < 1real);
+    assert(f >= 0);
+    if j <= f {
+        assert(real_dist(j as real, s) == fr + (f - j) as real);
+    } else {
+        assert(real_dist(j as real, s) == (j - f - 1) as real + (1real - fr));
+    }
+}
+
+/// round_int(v, rm), the integer roundToIntegral gives for v, in each mode: an integral v is kept;
+/// TowardNegative gives floor(v), TowardPositive ceil(v), TowardZero the one of them toward zero;
+/// the nearest modes give an integer no farther from v than any integer j, and on a tie (another j
+/// as near) the one farther from zero (NearestTiesToAway) or the even one (NearestTiesToEven).
+/// The result has the sign of v (or is 0).
+pub proof fn lemma_round_int(v: real, rm: RoundingMode, j: int)
+    ensures
+        ({
+            let n = round_int(v, rm);
+            &&& v == v.floor() as real ==> n == v.floor()
+            &&& v >= 0real ==> n >= 0
+            &&& v <= 0real ==> n <= 0
+            &&& rm == RoundingMode::TowardNegative ==> (n as real) <= v && v < (n + 1) as real
+            &&& rm == RoundingMode::TowardPositive ==> ((n - 1) as real) < v && v <= n as real
+            &&& rm == RoundingMode::TowardZero && v >= 0real ==> (n as real) <= v && v < (n
+                + 1) as real
+            &&& rm == RoundingMode::TowardZero && v < 0real ==> ((n - 1) as real) < v && v
+                <= n as real
+            &&& rm == RoundingMode::NearestTiesToAway || rm == RoundingMode::NearestTiesToEven
+                ==> real_dist(n as real, v) <= 0.5real && real_dist(n as real, v) <= real_dist(
+                j as real,
+                v,
+            )
+            &&& rm == RoundingMode::NearestTiesToAway && real_dist(n as real, v) == real_dist(
+                j as real,
+                v,
+            ) && j != n ==> real_dist(j as real, 0real) < real_dist(n as real, 0real)
+            &&& rm == RoundingMode::NearestTiesToEven && real_dist(n as real, v) == real_dist(
+                j as real,
+                v,
+            ) && j != n ==> n % 2 == 0
+        }),
+{
+    if v < 0real {
+        // v's magnitude t rounds in the mirrored mode; n == -m
+        let t = 0real - v;
+        let rn = rm.neg();
+        lemma_round_nonneg_to_int_neg(t, rm);
+        lemma_round_nonneg_to_int(t, rn, -j);
+        let m = round_nonneg_to_int(t, rn, false);
+        let n = round_int(v, rm);
+        assert(n == -m && m >= 0);
+        if v == v.floor() as real {
+            let fv = v.floor();
+            assert(t == (-fv) as real);
+            assert(t.floor() == -fv);
+        }
+        assert(real_dist(n as real, v) == real_dist(m as real, t));
+        assert(real_dist(j as real, v) == real_dist((-j) as real, t));
+        assert(real_dist(n as real, 0real) == m as real);
+        assert(real_dist(j as real, 0real) == real_dist((-j) as real, 0real));
+        if m % 2 == 0 {
+            let k = m / 2;
+            assert(-m == (-k) * 2);
+            lemma_mod_multiples_basic(-k, 2);
+        }
+    } else {
+        lemma_round_nonneg_to_int(v, rm, j);
+    }
+}
+
+/// An integer n with 1 <= n <= 2^M is a finite value of the format (this needs M <= emax).
+pub proof fn lemma_int_representable<const E: usize, const M: usize>(n: int) -> (z: GenericFloat<
+    E,
+    M,
+>)
+    requires
+        GenericFloat::<E, M>::wf_format(),
+        1 <= n <= pow2(M as nat),
+    ensures
+        z.wf(),
+        z.is_finite(),
+        !z.is_zero(),
+        !z.sign_bit(),
+        z.value() == n as real,
+{
+    let pm = pow2(M as nat) as int;
+    lemma_pow2_pos(M as nat);
+    lemma_pow2_unfold((M + 1) as nat);
+    let k = ilog2_int(n);
+    lemma_ilog2_int(n);
+    if k > M as int {
+        lemma_pow2_strictly_increases(M as nat, k as nat);
+    }
+    assert(0 <= k <= M as int);
+    let shift = (M as int - k) as nat;
+    lemma_pow2_pos(shift);
+    let sig = n * pow2(shift);
+    lemma_pow2_adds(k as nat, shift);
+    lemma_pow2_adds((k + 1) as nat, shift);
+    assert(k as nat + shift == M as nat);
+    assert((k + 1) as nat + shift == (M + 1) as nat);
+    assert(pm <= sig < 2 * pm) by (nonlinear_arith)
+        requires
+            pow2(k as nat) <= n < pow2((k + 1) as nat),
+            sig == n * pow2(shift),
+            pow2(shift) > 0,
+            pow2(k as nat) * pow2(shift) == pm,
+            pow2((k + 1) as nat) * pow2(shift) == 2 * pm,
+    ;
+    lemma_overflow_threshold::<E, M>();
+    let bias = GenericFloat::<E, M>::bias();
+    let be = k + bias;
+    assert(1 <= be < GenericFloat::<E, M>::max_biased_exponent());
+    lemma_pow2_pos(E as nat);
+    let z = GenericFloat::<E, M>::from_fields(false, be, sig - pm);
+    lemma_from_fields::<E, M>(false, be, sig - pm);
+    assert(z.significand() == sig);
+    assert(z.quantum() == -(shift as int));
+    lemma_pow2r_add(shift as int, -(shift as int));
+    lemma2_to64();
+    assert(pow2r(0) == 1real);
+    assert(pow2r(shift as int) == pow2(shift) as real);
+    assert((sig as real) * pow2r(-(shift as int)) == n as real) by (nonlinear_arith)
+        requires
+            sig == n * pow2(shift),
+            pow2r(shift as int) == pow2(shift) as real,
+            pow2r(shift as int + -(shift as int)) == pow2r(shift as int) * pow2r(-(shift as int)),
+            pow2r(0) == 1real,
+            shift as int + -(shift as int) == 0,
+    ;
+    z
+}
+
+/// The integer round_to_integral rounds a finite nonzero x to, by the mode and the sign: the
+/// magnitude a of x, the integer n it rounds to, and n with the sign of x is round_int.
+pub proof fn lemma_round_to_integral_int<const E: usize, const M: usize>(
+    x: GenericFloat<E, M>,
+    rm: RoundingMode,
+)
+    requires
+        x.wf(),
+        x.is_finite(),
+        !x.is_zero(),
+    ensures
+        ({
+            let neg = x.sign_bit();
+            let a = if neg {
+                0real - x.value()
+            } else {
+                x.value()
+            };
+            let n = round_nonneg_to_int(a, rm, neg);
+            &&& a > 0real
+            &&& a.floor() <= n <= a.floor() + 1
+            &&& a == a.floor() as real ==> n == a.floor()
+            &&& round_int(x.value(), rm) == if neg {
+                -n
+            } else {
+                n
+            }
+        }),
+{
+    let neg = x.sign_bit();
+    let v = x.value();
+    lemma_value_sign(x);
+    let a = if neg {
+        0real - v
+    } else {
+        v
+    };
+    assert(a > 0real);
+    let rm2 = if neg {
+        rm.neg()
+    } else {
+        rm
+    };
+    lemma_round_nonneg_to_int_neg(a, rm);
+    lemma_round_nonneg_to_int(a, rm2, 0);
+    assert(round_nonneg_to_int(a, rm, neg) == round_nonneg_to_int(a, rm2, false));
+}
+
+/// round_to_integral of a finite nonzero x with quantum >= 0 (an integer) is x, in every mode.
+pub proof fn lemma_round_to_integral_integer<const E: usize, const M: usize>(
+    x: GenericFloat<E, M>,
+    rm: RoundingMode,
+)
+    requires
+        x.wf(),
+        x.is_finite(),
+        !x.is_zero(),
+        x.quantum() >= 0,
+    ensures
+        x.round_to_integral(rm) == x,
+        x.value() == round_int(x.value(), rm) as real,
+{
+    let neg = x.sign_bit();
+    let v = x.value();
+    lemma_value_sign(x);
+    let jj = lemma_value_on_grid(x, 0);
+    lemma2_to64();
+    assert(pow2r(0) == 1real);
+    assert(v == jj as real) by (nonlinear_arith)
+        requires
+            v == (jj as real) * pow2r(0),
+            pow2r(0) == 1real,
+    ;
+    let aj: int = if neg {
+        -jj
+    } else {
+        jj
+    };
+    let a = if neg {
+        0real - v
+    } else {
+        v
+    };
+    assert(a == aj as real);
+    assert(a.floor() == aj);
+    lemma_round_to_integral_int(x, rm);
+    let n = round_nonneg_to_int(a, rm, neg);
+    assert(n == aj && n != 0);
+    assert((if neg {
+        0real - (n as real)
+    } else {
+        n as real
+    }) == v);
+    lemma_round_representable(x, RoundingMode::TowardZero);
+}
+
+/// round_to_integral of a finite nonzero x with quantum < 0 (below 2^M): a finite float with the
+/// sign bit of x and the value round_int(x.value(), rm). (The integer is at most 2^M, a value of
+/// the format because M <= emax.)
+pub proof fn lemma_round_to_integral_fraction<const E: usize, const M: usize>(
+    x: GenericFloat<E, M>,
+    rm: RoundingMode,
+)
+    requires
+        x.wf(),
+        x.is_finite(),
+        !x.is_zero(),
+        x.quantum() < 0,
+    ensures
+        x.round_to_integral(rm).wf(),
+        x.round_to_integral(rm).is_finite(),
+        x.round_to_integral(rm).sign_bit() == x.sign_bit(),
+        x.round_to_integral(rm).value() == round_int(x.value(), rm) as real,
+{
+    let neg = x.sign_bit();
+    let v = x.value();
+    let y = x.round_to_integral(rm);
+    lemma_field_ranges(x);
+    lemma_value_sign(x);
+    lemma_round_to_integral_int(x, rm);
+    let a = if neg {
+        0real - v
+    } else {
+        v
+    };
+    let n = round_nonneg_to_int(a, rm, neg);
+    lemma_value_below(x, 0);
+    lemma2_to64();
+    let pm = pow2(M as nat);
+    assert(pow2r(M as int) == pm as real);
+    assert(M as int + 0 == M as int);
+    assert(a == real_dist(v, 0real));
+    assert(a < pm as real);
+    assert(a.floor() < pm);
+    assert(0 <= n <= pm);
+    if n == 0 {
+        lemma_from_fields::<E, M>(neg, 0, 0);
+        assert(y == GenericFloat::<E, M>::zero(neg));
+        lemma_value_zero(y);
+    } else {
+        let z = lemma_int_representable::<E, M>(n);
+        if neg {
+            lemma_neg_value(z);
+            let zn = z.neg();
+            assert(zn.value() == 0real - (n as real));
+            assert(zn.is_finite() && !zn.is_zero());
+            lemma_round_representable(zn, RoundingMode::TowardZero);
+            assert(y == zn);
+        } else {
+            lemma_round_representable(z, RoundingMode::TowardZero);
+            assert(y == z);
+        }
+    }
+}
+
+/// round_to_integral on every bit pattern, in five classes that cover them all:
+/// 1. a NaN gives a NaN;
+/// 2. +0 and -0 give themselves;
+/// 3. +inf and -inf give themselves;
+/// 4. a finite nonzero value with quantum >= 0 (an integer: every value of magnitude at least 2^M
+///    is one) gives itself, in every mode;
+/// 5. a finite nonzero value with quantum < 0 (of magnitude below 2^M) gives the finite float
+///    whose value is round_int(x.value(), rm) (a zero result keeps the sign of x).
+/// In classes 2, 4 and 5 the result is finite, has the sign bit of x, and its value is
+/// round_int(x.value(), rm), the integer lemma_round_int describes: floor (TowardNegative), ceil
+/// (TowardPositive), toward zero (TowardZero), nearest with ties away from zero
+/// (NearestTiesToAway) or to even (NearestTiesToEven). That is IEEE 754's roundToIntegral
+/// (§5.9), and Rust's floor, ceil, trunc, round and round_ties_even.
+pub proof fn lemma_round_to_integral_ieee<const E: usize, const M: usize>(
+    x: GenericFloat<E, M>,
+    rm: RoundingMode,
+)
+    requires
+        x.wf(),
+    ensures
+        x.is_nan() || x.is_zero() || x.is_infinite() || (x.is_finite() && !x.is_zero()
+            && x.quantum() >= 0) || (x.is_finite() && !x.is_zero() && x.quantum() < 0),
+        x.is_nan() ==> x.round_to_integral(rm).is_nan(),
+        x.is_zero() ==> x.round_to_integral(rm) == x,
+        x.is_infinite() ==> x.round_to_integral(rm) == x,
+        x.is_finite() && !x.is_zero() && x.quantum() >= 0 ==> x.round_to_integral(rm) == x,
+        x.is_finite() ==> {
+            let y = x.round_to_integral(rm);
+            &&& y.wf()
+            &&& y.is_finite()
+            &&& y.sign_bit() == x.sign_bit()
+            &&& y.value() == round_int(x.value(), rm) as real
+        },
+{
+    lemma_field_ranges(x);
+    lemma_nan_is_nan::<E, M>();
+    if x.is_zero() {
+        lemma_value_zero(x);
+        assert(round_int(0real, rm) == 0);
+    } else if x.is_finite() {
+        if x.quantum() >= 0 {
+            lemma_round_to_integral_integer(x, rm);
+        } else {
+            lemma_round_to_integral_fraction(x, rm);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Comparisons and values
+// ---------------------------------------------------------------------------------------------
+/// The magnitude bits are the biased exponent, then the mantissa field.
+pub proof fn lemma_magnitude_fields<const E: usize, const M: usize>(x: GenericFloat<E, M>)
+    requires
+        GenericFloat::<E, M>::wf_format(),
+    ensures
+        x.magnitude() == x.biased_exponent() * pow2(M as nat) + x.mantissa_field(),
+{
+    let pe = pow2(E as nat) as int;
+    let pm = pow2(M as nat) as int;
+    lemma_pow2_pos(E as nat);
+    lemma_pow2_pos(M as nat);
+    lemma_pow2_adds(M as nat, E as nat);
+    assert((E + M) as nat == M as nat + E as nat);
+    assert(pow2((E + M) as nat) == pm * pe);
+    let b = x.bits as int;
+    assert(x.magnitude() == b % (pm * pe));
+    lemma_breakdown(b, pm, pe);
+    assert(x.biased_exponent() == (b / pm) % pe);
+    assert(x.mantissa_field() == b % pm);
+    assert(b % (pm * pe) == pm * ((b / pm) % pe) + b % pm);
+}
+
+/// The value is 0 exactly for the zeros; otherwise it has the sign of the sign bit.
+pub proof fn lemma_value_sign<const E: usize, const M: usize>(x: GenericFloat<E, M>)
+    requires
+        GenericFloat::<E, M>::wf_format(),
+    ensures
+        (x.value() == 0real) == x.is_zero(),
+        !x.sign_bit() ==> x.value() >= 0real,
+        x.sign_bit() ==> x.value() <= 0real,
+{
+    lemma_field_ranges(x);
+    lemma_value_zero(x);
+    lemma_pow2_pos(M as nat);
+    let sig = x.significand();
+    let p = pow2r(x.quantum());
+    lemma_pow2r_pos(x.quantum());
+    assert(sig >= 0);
+    assert((sig as real) * p >= 0real) by (nonlinear_arith)
+        requires
+            sig >= 0,
+            p > 0real,
+    ;
+    if !x.is_zero() {
+        assert(sig >= 1);
+        assert((sig as real) * p > 0real) by (nonlinear_arith)
+            requires
+                sig >= 1,
+                p > 0real,
+        ;
+    }
+}
+
+/// Of two values with sign bit 0, the one with the larger magnitude bits has the larger value.
+pub proof fn lemma_value_monotone<const E: usize, const M: usize>(
+    x: GenericFloat<E, M>,
+    y: GenericFloat<E, M>,
+)
+    requires
+        GenericFloat::<E, M>::wf_format(),
+        !x.sign_bit(),
+        !y.sign_bit(),
+        x.magnitude() < y.magnitude(),
+    ensures
+        x.value() < y.value(),
+{
+    lemma_field_ranges(x);
+    lemma_field_ranges(y);
+    lemma_magnitude_fields(x);
+    lemma_magnitude_fields(y);
+    let pm = pow2(M as nat) as int;
+    lemma_pow2_pos(M as nat);
+    let bex = x.biased_exponent();
+    let mx = x.mantissa_field();
+    let bey = y.biased_exponent();
+    let my = y.mantissa_field();
+    // the magnitude bits are lexicographic: biased exponent, then mantissa
+    lemma_fundamental_div_mod_converse(x.magnitude(), pm, bex, mx);
+    lemma_fundamental_div_mod_converse(y.magnitude(), pm, bey, my);
+    lemma_div_is_ordered(x.magnitude(), y.magnitude(), pm);
+    assert(bex < bey || (bex == bey && mx < my));
+    let sx = x.significand();
+    let qx = x.quantum();
+    let sy = y.significand();
+    let qy = y.quantum();
+    lemma_pow2r_pos(qx);
+    lemma_pow2r_pos(qy);
+    if qx == qy {
+        assert(sx < sy);
+        assert((sx as real) * pow2r(qx) < (sy as real) * pow2r(qy)) by (nonlinear_arith)
+            requires
+                sx < sy,
+                qx == qy,
+                pow2r(qx) > 0real,
+        ;
+    } else {
+        // x is below 2^(M + qy) = 2^M * 2^qy, and y is at least that
+        assert(qx < qy && bey >= 1 && sy >= pm);
+        lemma_value_below(x, qy);
+        lemma_value_sign(x);
+        lemma_pow2r_add(M as int, qy);
+        assert(pow2r(M as int) == pm as real);
+        assert((pm as real) * pow2r(qy) <= (sy as real) * pow2r(qy)) by (nonlinear_arith)
+            requires
+                pm <= sy,
+                pow2r(qy) > 0real,
+        ;
+    }
+}
+
+/// Two values with the same sign bit and the same magnitude bits are the same bits.
+pub proof fn lemma_magnitude_same<const E: usize, const M: usize>(
+    x: GenericFloat<E, M>,
+    y: GenericFloat<E, M>,
+)
+    requires
+        x.wf(),
+        y.wf(),
+        x.sign_bit() == y.sign_bit(),
+        x.magnitude() == y.magnitude(),
+    ensures
+        x == y,
+{
+    lemma_field_ranges(x);
+    lemma_field_ranges(y);
+    lemma_magnitude_fields(x);
+    lemma_magnitude_fields(y);
+    let pm = pow2(M as nat) as int;
+    lemma_pow2_pos(M as nat);
+    let bex = x.biased_exponent();
+    let mx = x.mantissa_field();
+    let bey = y.biased_exponent();
+    let my = y.mantissa_field();
+    lemma_fundamental_div_mod_converse(x.magnitude(), pm, bex, mx);
+    lemma_fundamental_div_mod_converse(y.magnitude(), pm, bey, my);
+    assert(bex == bey && mx == my);
+    lemma_fields_roundtrip(x);
+    lemma_fields_roundtrip(y);
+}
+
+/// Two finite values are equal exactly when they are the same bits or both zeros.
+pub proof fn lemma_value_eq<const E: usize, const M: usize>(
+    x: GenericFloat<E, M>,
+    y: GenericFloat<E, M>,
+)
+    requires
+        x.wf(),
+        y.wf(),
+        x.is_finite(),
+        y.is_finite(),
+    ensures
+        (x.value() == y.value()) == (x == y || (x.is_zero() && y.is_zero())),
+{
+    lemma_value_sign(x);
+    lemma_value_sign(y);
+    if x.value() == y.value() && !x.is_zero() && !y.is_zero() {
+        lemma_round_representable(x, RoundingMode::TowardZero);
+        lemma_round_representable(y, RoundingMode::TowardZero);
+    }
+}
+
+/// For finite values, ieee_lt is < of the values.
+pub proof fn lemma_value_lt<const E: usize, const M: usize>(
+    x: GenericFloat<E, M>,
+    y: GenericFloat<E, M>,
+)
+    requires
+        x.wf(),
+        y.wf(),
+        x.is_finite(),
+        y.is_finite(),
+    ensures
+        x.ieee_lt(y) == (x.value() < y.value()),
+{
+    lemma_value_sign(x);
+    lemma_value_sign(y);
+    lemma_value_eq(x, y);
+    if !x.sign_bit() && !y.sign_bit() {
+        if x.magnitude() < y.magnitude() {
+            lemma_value_monotone(x, y);
+        } else if y.magnitude() < x.magnitude() {
+            lemma_value_monotone(y, x);
+        } else {
+            lemma_magnitude_same(x, y);
+        }
+    } else if x.sign_bit() && y.sign_bit() {
+        // mirrored: the negations have sign bit 0, the same magnitude bits, and negated values
+        lemma_neg_value(x);
+        lemma_neg_value(y);
+        let nx = x.neg();
+        let ny = y.neg();
+        lemma_magnitude_fields(x);
+        lemma_magnitude_fields(y);
+        lemma_magnitude_fields(nx);
+        lemma_magnitude_fields(ny);
+        if x.magnitude() > y.magnitude() {
+            lemma_value_monotone(ny, nx);
+        } else if x.magnitude() < y.magnitude() {
+            lemma_value_monotone(nx, ny);
+        } else {
+            lemma_magnitude_same(x, y);
+        }
+    }
+}
+
+/// An infinity is below (-inf) or above (+inf) every other value that is not a NaN, and equal only
+/// to itself.
+pub proof fn lemma_compare_infinity<const E: usize, const M: usize>(
+    x: GenericFloat<E, M>,
+    y: GenericFloat<E, M>,
+)
+    requires
+        x.wf(),
+        y.wf(),
+        x.is_infinite(),
+        !y.is_nan(),
+    ensures
+        y.is_infinite() && y.sign_bit() == x.sign_bit() ==> x == y,
+        x.ieee_eq(y) == (x == y),
+        y.ieee_eq(x) == (x == y),
+        x.ieee_lt(y) == (x.sign_bit() && x != y),
+        y.ieee_lt(x) == (!x.sign_bit() && x != y),
+{
+    lemma_field_ranges(x);
+    lemma_field_ranges(y);
+    lemma_magnitude_fields(x);
+    lemma_magnitude_fields(y);
+    let pm = pow2(M as nat) as int;
+    lemma_pow2_pos(M as nat);
+    lemma_overflow_threshold::<E, M>();
+    let mb = GenericFloat::<E, M>::max_biased_exponent();
+    assert(mb == pow2(E as nat) - 1) by {
+        lemma_pow2_unfold(E as nat);
+    }
+    let bey = y.biased_exponent();
+    let my = y.mantissa_field();
+    assert(x.magnitude() == mb * pm);
+    // y's magnitude is at most the infinities', equal only for an infinity
+    if bey < mb {
+        assert(bey * pm + my < mb * pm) by (nonlinear_arith)
+            requires
+                bey < mb,
+                0 <= my < pm,
+        ;
+    } else {
+        assert(bey == mb && my == 0);
+    }
+    assert(y.magnitude() <= x.magnitude());
+    assert(y.magnitude() == x.magnitude() <==> y.is_infinite());
+    if y.is_infinite() && y.sign_bit() == x.sign_bit() {
+        lemma_magnitude_same(x, y);
+    }
+    if x == y {
+        assert(y.is_infinite());
+    }
+}
+
+/// The comparisons on every pair of bit patterns, in three classes that cover them all:
+/// 1. x or y a NaN: ieee_eq, ieee_lt, ieee_le, ieee_gt and ieee_ge are all false;
+/// 2. x and y finite: they are ==, <, <=, > and >= of the values (so -0 == +0 and neither zero is
+///    below the other);
+/// 3. neither a NaN, and one an infinity: -inf is below and +inf above every other value, and an
+///    infinity equals only itself (ieee_le and ieee_ge are ieee_lt and ieee_gt, or ieee_eq).
+/// That is IEEE 754's comparison (§5.11) of the values, extended by -inf < every finite < +inf,
+/// with NaN unordered.
+pub proof fn lemma_compare_ieee<const E: usize, const M: usize>(
+    x: GenericFloat<E, M>,
+    y: GenericFloat<E, M>,
+)
+    requires
+        x.wf(),
+        y.wf(),
+    ensures
+        x.is_nan() || y.is_nan() || (x.is_finite() && y.is_finite()) || x.is_infinite()
+            || y.is_infinite(),
+        x.is_nan() || y.is_nan() ==> !x.ieee_eq(y) && !x.ieee_lt(y) && !x.ieee_le(y),
+        x.is_nan() || y.is_nan() ==> !x.ieee_gt(y) && !x.ieee_ge(y),
+        x.is_finite() && y.is_finite() ==> {
+            &&& x.ieee_eq(y) == (x.value() == y.value())
+            &&& x.ieee_lt(y) == (x.value() < y.value())
+            &&& x.ieee_le(y) == (x.value() <= y.value())
+            &&& x.ieee_gt(y) == (x.value() > y.value())
+            &&& x.ieee_ge(y) == (x.value() >= y.value())
+        },
+        !x.is_nan() && !y.is_nan() && (x.is_infinite() || y.is_infinite()) ==> {
+            &&& x.ieee_eq(y) == (x == y)
+            &&& x.ieee_lt(y) == (x != y && ((x.is_infinite() && x.sign_bit()) || (y.is_infinite()
+                && !y.sign_bit())))
+            &&& x.ieee_gt(y) == (x != y && ((y.is_infinite() && y.sign_bit()) || (x.is_infinite()
+                && !x.sign_bit())))
+        },
+{
+    lemma_field_ranges(x);
+    lemma_field_ranges(y);
+    if x.is_finite() && y.is_finite() {
+        lemma_value_eq(x, y);
+        lemma_value_lt(x, y);
+        lemma_value_lt(y, x);
+    } else if !x.is_nan() && !y.is_nan() {
+        if x.is_infinite() {
+            lemma_compare_infinity(x, y);
+        }
+        if y.is_infinite() {
+            lemma_compare_infinity(y, x);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
 // Concrete float types as GenericFloat
 // ---------------------------------------------------------------------------------------------
 /// A type whose values are the values of the format GenericFloat<E, M>, by their bits.
@@ -2274,6 +2997,18 @@ impl Float<8, 7> for core::num::f16b {
     }
 }
 
+/// The formats of f16, bfloat16, f32 and f64 are ones the model covers (for the lemmas that
+/// require `wf_format()` of a format no value's `wf()` gives, such as a conversion's target).
+pub proof fn lemma_wf_format_ieee()
+    ensures
+        GenericFloat::<5, 10>::wf_format(),
+        GenericFloat::<8, 7>::wf_format(),
+        GenericFloat::<8, 23>::wf_format(),
+        GenericFloat::<11, 52>::wf_format(),
+{
+    lemma2_to64();
+}
+
 // Per-width correspondences, proved from the default encoding's definitions on the bits.
 pub proof fn lemma_f16_model(x: f16, y: f16)
     ensures
@@ -2290,6 +3025,9 @@ pub proof fn lemma_f16_model(x: f16, y: f16)
         x.model().sign_bit() == x.is_sign_negative_spec(),
         x.model().ieee_eq(y.model()) == x.ieee_eq(y),
         x.model().ieee_lt(y.model()) == x.ieee_lt(y),
+        x.model().ieee_le(y.model()) == x.ieee_le(y),
+        x.model().ieee_gt(y.model()) == x.ieee_gt(y),
+        x.model().ieee_ge(y.model()) == x.ieee_ge(y),
         x.model().same_value(y.model()) == x.same_value(y),
         x.model().neg() == x.ieee_neg().model(),
 {
@@ -2323,6 +3061,9 @@ pub proof fn lemma_f32_model(x: f32, y: f32)
         x.model().sign_bit() == x.is_sign_negative_spec(),
         x.model().ieee_eq(y.model()) == x.ieee_eq(y),
         x.model().ieee_lt(y.model()) == x.ieee_lt(y),
+        x.model().ieee_le(y.model()) == x.ieee_le(y),
+        x.model().ieee_gt(y.model()) == x.ieee_gt(y),
+        x.model().ieee_ge(y.model()) == x.ieee_ge(y),
         x.model().same_value(y.model()) == x.same_value(y),
         x.model().neg() == x.ieee_neg().model(),
 {
@@ -2356,6 +3097,9 @@ pub proof fn lemma_f64_model(x: f64, y: f64)
         x.model().sign_bit() == x.is_sign_negative_spec(),
         x.model().ieee_eq(y.model()) == x.ieee_eq(y),
         x.model().ieee_lt(y.model()) == x.ieee_lt(y),
+        x.model().ieee_le(y.model()) == x.ieee_le(y),
+        x.model().ieee_gt(y.model()) == x.ieee_gt(y),
+        x.model().ieee_ge(y.model()) == x.ieee_ge(y),
         x.model().same_value(y.model()) == x.same_value(y),
         x.model().neg() == x.ieee_neg().model(),
 {
@@ -2375,7 +3119,8 @@ pub proof fn lemma_f64_model(x: f64, y: f64)
     ;
 }
 
-/// bfloat16 by its bits; its classification and comparisons are those of the widened f32.
+/// bfloat16 by its bits; its classification and comparisons are those of the widened f32 (core
+/// compares bfloat16 values by widening them).
 pub proof fn lemma_f16b_model(x: core::num::f16b, y: core::num::f16b)
     ensures
         x.model().wf(),
@@ -2385,9 +3130,21 @@ pub proof fn lemma_f16b_model(x: core::num::f16b, y: core::num::f16b)
         x.model().is_zero() ==> x.model().value() == 0real,
         x.model().sign_bit() == x.is_sign_negative_spec(),
         x.model().is_nan() == f16b_to_f32(x).ieee_is_nan(),
+        x.model().is_infinite() == f16b_to_f32(x).ieee_is_infinite(),
+        x.model().is_finite() == (!f16b_to_f32(x).ieee_is_nan() && !f16b_to_f32(
+            x,
+        ).ieee_is_infinite()),
         x.model().is_zero() == f16b_to_f32(x).ieee_is_zero(),
+        x.model().is_subnormal() == f16b_to_f32(x).ieee_is_subnormal(),
+        x.model().is_normal() == f16b_to_f32(x).ieee_is_normal(),
+        x.model().is_negative() == f16b_to_f32(x).ieee_is_negative(),
+        x.model().is_positive() == f16b_to_f32(x).ieee_is_positive(),
+        x.model().sign_bit() == f16b_to_f32(x).is_sign_negative_spec(),
         x.model().ieee_eq(y.model()) == f16b_to_f32(x).ieee_eq(f16b_to_f32(y)),
         x.model().ieee_lt(y.model()) == f16b_to_f32(x).ieee_lt(f16b_to_f32(y)),
+        x.model().ieee_le(y.model()) == f16b_to_f32(x).ieee_le(f16b_to_f32(y)),
+        x.model().ieee_gt(y.model()) == f16b_to_f32(x).ieee_gt(f16b_to_f32(y)),
+        x.model().ieee_ge(y.model()) == f16b_to_f32(x).ieee_ge(f16b_to_f32(y)),
         x.model().same_value(y.model()) == x.same_value(y),
 {
     lemma_value_zero(x.model());
