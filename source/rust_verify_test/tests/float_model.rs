@@ -187,6 +187,25 @@ test_verify_one_file_with_options! {
             assert(f16_to_bits(spec_literal_decimal::<f16>("0.000000059604645").ieee_div(2.0f16)) == 0u16) by (bit_vector);
             assert(s.ieee_div(two).model().bits == 0);
         }
+
+        /// ceil(-0.5) is -0: a zero result of round_to_integral keeps the sign.
+        proof fn probe_ceil_neg_half() {
+            lemma2_to64();
+            let x = -0.5f16;
+            f16_axioms::axiom_round_to_integral(x);
+            lemma_f16_model(x, x);
+            assert(x.model().bits == 0xb800);
+            assert(x.model().significand() == 1024 && x.model().quantum() == -11);
+            lemma_pow2r_neg(11);
+            assert(pow2r(-11) == 1real / 2048real);
+            assert(1024real * (1real / 2048real) == 0.5real) by (nonlinear_arith);
+            assert(x.model().value() == -0.5real);
+            assert(round_nonneg_to_int(0.5real, RoundingMode::TowardPositive, true) == 0);
+            assert(x.model().round_to_integral(RoundingMode::TowardPositive) == F16Model::zero(true));
+            assert(F16Model::zero(true).bits == 0x8000);
+            assert(f16_to_bits((-0.5f16).ieee_ceil()) == 0x8000u16) by (bit_vector);
+            assert(x.ieee_ceil().model().bits == 0x8000);
+        }
         }
     } => Ok(())
 }
@@ -387,8 +406,29 @@ test_verify_one_file_with_options! {
             assert(s.ieee_div(two).model().bits == 0);
         }
 
+        proof fn probe_ceil_neg_half()
+            ensures
+                false, // FAILS
+        {
+            lemma2_to64();
+            let x = -0.5f16;
+            f16_axioms::axiom_round_to_integral(x);
+            lemma_f16_model(x, x);
+            assert(x.model().bits == 0xb800);
+            assert(x.model().significand() == 1024 && x.model().quantum() == -11);
+            lemma_pow2r_neg(11);
+            assert(pow2r(-11) == 1real / 2048real);
+            assert(1024real * (1real / 2048real) == 0.5real) by (nonlinear_arith);
+            assert(x.model().value() == -0.5real);
+            assert(round_nonneg_to_int(0.5real, RoundingMode::TowardPositive, true) == 0);
+            assert(x.model().round_to_integral(RoundingMode::TowardPositive) == F16Model::zero(true));
+            assert(F16Model::zero(true).bits == 0x8000);
+            assert(f16_to_bits((-0.5f16).ieee_ceil()) == 0x8000u16) by (bit_vector);
+            assert(x.ieee_ceil().model().bits == 0x8000);
         }
-    } => Err(err) => assert_fails(err, 6)
+
+        }
+    } => Err(err) => assert_fails(err, 7)
 }
 
 test_verify_one_file_with_options! {
@@ -398,10 +438,12 @@ test_verify_one_file_with_options! {
         use vstd::prelude::*;
         use vstd::float::*;
         use vstd::float_model::*;
+        use vstd::std_specs::bfloat::*;
         use vstd::arithmetic::power2::*;
         verus! {
         // widening is exact: f16 to f32, and bfloat16 to f32 is core's widening
         proof fn widen(x: f16, b: core::num::f16b) {
+            lemma_wf_format_ieee();
             lemma_f16_model(x, x);
             lemma_convert_widening::<5, 10, 8, 23>(x.model(), RoundingMode::TowardZero);
             assert(!x.ieee_is_nan() ==> x.model().convert::<8, 23>(RoundingMode::TowardZero)
@@ -461,6 +503,84 @@ test_verify_one_file_with_options! {
             lemma_value_zero(nz);
             assert(pz != nz);
             assert(pz.add(nz, RoundingMode::NearestTiesToEven) == pz);
+        }
+        // floor of a finite f32: its value is the integer at or below, with the sign of x
+        proof fn floor_bounds(x: f32)
+            requires
+                !x.ieee_is_nan() && !x.ieee_is_infinite(),
+            ensures
+                x.ieee_floor().model().value() <= x.model().value() < x.ieee_floor().model().value() + 1real,
+                x.ieee_floor().is_sign_negative_spec() == x.is_sign_negative_spec(),
+        {
+            f32_axioms::axiom_round_to_integral(x);
+            lemma_f32_model(x, x);
+            lemma_f32_model(x.ieee_floor(), x.ieee_floor());
+            lemma_round_to_integral_ieee(x.model(), RoundingMode::TowardNegative);
+            lemma_round_int(x.model().value(), RoundingMode::TowardNegative, 0);
+        }
+        // the integer rounding of each mode, at a tie and below zero
+        proof fn round_int_modes() {
+            assert(round_int(2.5real, RoundingMode::NearestTiesToAway) == 3);
+            assert(round_int(2.5real, RoundingMode::NearestTiesToEven) == 2);
+            assert(round_int(-2.5real, RoundingMode::NearestTiesToAway) == -3);
+            assert(round_int(-2.5real, RoundingMode::TowardNegative) == -3);
+            assert(round_int(-2.5real, RoundingMode::TowardPositive) == -2);
+            assert(round_int(-2.5real, RoundingMode::TowardZero) == -2);
+            lemma_round_int(-2.5real, RoundingMode::NearestTiesToAway, -2);
+            assert(real_dist(-2real, -2.5real) == real_dist(-3real, -2.5real));
+        }
+        // ceil(-0.5) is -0 in the model
+        proof fn ceil_neg_half_is_neg_zero(x: f16)
+            requires
+                x == -0.5f16,
+        {
+            lemma2_to64();
+            lemma_f16_model(x, x);
+            lemma_round_to_integral_ieee(x.model(), RoundingMode::TowardPositive);
+            assert(x.model().bits == 0xb800);
+            assert(x.model().significand() == 1024 && x.model().quantum() == -11);
+            lemma_pow2r_neg(11);
+            assert(1024real * (1real / 2048real) == 0.5real) by (nonlinear_arith);
+            assert(x.model().value() == -0.5real);
+            let y = x.model().round_to_integral(RoundingMode::TowardPositive);
+            assert(y.value() == 0real && y.sign_bit());
+        }
+        // the comparisons of finite f64 values are those of the values
+        proof fn compare_by_value(x: f64, y: f64)
+            requires
+                !x.ieee_is_nan() && !x.ieee_is_infinite(),
+                !y.ieee_is_nan() && !y.ieee_is_infinite(),
+            ensures
+                x.ieee_lt(y) == (x.model().value() < y.model().value()),
+                x.ieee_ge(y) == (x.model().value() >= y.model().value()),
+                x.ieee_eq(y) == (x.model().value() == y.model().value()),
+        {
+            lemma_f64_model(x, y);
+            lemma_f64_model(y, x);
+            lemma_compare_ieee(x.model(), y.model());
+        }
+        // -0 and +0: equal, and neither below the other
+        proof fn zeros_compare() {
+            lemma_wf_format_ieee();
+            lemma2_to64();
+            let pz = GenericFloat::<5, 10>::zero(false);
+            let nz = GenericFloat::<5, 10>::zero(true);
+            lemma_from_fields::<5, 10>(false, 0, 0);
+            lemma_from_fields::<5, 10>(true, 0, 0);
+            lemma_compare_ieee(nz, pz);
+            assert(!nz.ieee_lt(pz) && nz.ieee_le(pz) && nz.ieee_eq(pz) && nz != pz);
+        }
+        // bfloat16: <= of the widened values is <= of the values
+        proof fn f16b_le(a: core::num::f16b, b: core::num::f16b)
+            requires
+                a.is_finite_spec() && b.is_finite_spec(),
+            ensures
+                f16b_to_f32(a).ieee_le(f16b_to_f32(b)) == (a.model().value() <= b.model().value()),
+                f16b_to_f32(a).ieee_is_subnormal() == a.model().is_subnormal(),
+        {
+            lemma_f16b_model(a, b);
+            lemma_f16b_model(b, a);
+            lemma_compare_ieee(a.model(), b.model());
         }
         proof fn ilog(x: real)
             requires
@@ -630,6 +750,7 @@ test_verify_one_file_with_options! {
         }
         // a widening conversion keeps the value, so it does not make every f16 1.0
         proof fn widen_keeps(x: f16) {
+            lemma_wf_format_ieee();
             lemma_f16_model(x, x);
             lemma_convert_widening::<5, 10, 8, 23>(x.model(), RoundingMode::TowardZero);
             assert(!x.ieee_is_nan() ==> x.model().convert::<8, 23>(RoundingMode::TowardZero).value()
@@ -672,6 +793,37 @@ test_verify_one_file_with_options! {
             assert(GenericFloat::<5, 10>::round_sqrt(2real, RoundingMode::NearestTiesToEven).bits
                 == 0x3da9); // FAILS
         }
+        // ties away from zero: 2.5 rounds to 3, not 2
+        proof fn tie_away_is_two() {
+            assert(round_int(2.5real, RoundingMode::NearestTiesToAway) == 2); // FAILS
+        }
+        // ceil(-0.5) is -0, not +0
+        proof fn ceil_neg_half_is_pos_zero(x: f16)
+            requires
+                x == -0.5f16,
+        {
+            lemma2_to64();
+            lemma_f16_model(x, x);
+            lemma_round_to_integral_ieee(x.model(), RoundingMode::TowardPositive);
+            assert(x.model().bits == 0xb800);
+            assert(x.model().significand() == 1024 && x.model().quantum() == -11);
+            lemma_pow2r_neg(11);
+            assert(1024real * (1real / 2048real) == 0.5real) by (nonlinear_arith);
+            assert(x.model().value() == -0.5real);
+            let y = x.model().round_to_integral(RoundingMode::TowardPositive);
+            assert(y.value() == 0real && !y.sign_bit()); // FAILS
+        }
+        // -0 is not below +0
+        proof fn neg_zero_below() {
+            lemma_wf_format_ieee();
+            lemma2_to64();
+            let pz = GenericFloat::<5, 10>::zero(false);
+            let nz = GenericFloat::<5, 10>::zero(true);
+            lemma_from_fields::<5, 10>(false, 0, 0);
+            lemma_from_fields::<5, 10>(true, 0, 0);
+            lemma_compare_ieee(nz, pz);
+            assert(nz.ieee_lt(pz)); // FAILS
+        }
         // the executable sqrt says nothing until its axiom is called
         fn sqrt_no_axiom(x: f32) -> (r: f32)
             requires
@@ -683,7 +835,7 @@ test_verify_one_file_with_options! {
         }
 
         }
-    } => Err(err) => assert_fails(err, 6)
+    } => Err(err) => assert_fails(err, 9)
 }
 
 
