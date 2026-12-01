@@ -54,18 +54,18 @@ use super::prelude::*;
 #[cfg(verus_keep_ghost)]
 use super::std_specs::cmp::{PartialEqSpec, PartialOrdSpec};
 #[cfg(verus_keep_ghost)]
+use super::std_specs::cmp::{PartialEqSpecImpl, PartialOrdSpecImpl};
+#[cfg(verus_keep_ghost)]
 use super::std_specs::cmp::{
     eq_ensures, ge_ensures, gt_ensures, le_ensures, lt_ensures, ne_ensures, partial_cmp_ensures,
 };
+#[cfg(verus_keep_ghost)]
+use super::std_specs::ops::{AddAssignSpec, DivAssignSpec, MulAssignSpec, SubAssignSpec};
 #[cfg(verus_keep_ghost)]
 use super::std_specs::ops::{
     AddSpec, DivSpec, MulSpec, NegSpec, RemSpec, SubSpec, add_ensures, div_ensures, mul_ensures,
     neg_ensures, rem_ensures, sub_ensures,
 };
-#[cfg(verus_keep_ghost)]
-use super::std_specs::ops::{AddAssignSpec, DivAssignSpec, MulAssignSpec, SubAssignSpec};
-#[cfg(verus_keep_ghost)]
-use super::std_specs::cmp::{PartialEqSpecImpl, PartialOrdSpecImpl};
 use core::cmp::Ordering;
 use core::num::FpCategory;
 
@@ -1139,20 +1139,72 @@ macro_rules! float_ref_op_specs {
 
 macro_rules! float_ref_op_specs_all {
     ($fN:ty, $mod:ident) => {
-        float_ref_op_specs!($fN, $mod, [
-            (Add, add, AddSpec, add_req, AddAssign, add_assign, AddAssignSpec, add_assign_req,
-                add_ensures, axiom_ref_add_req, axiom_add_ref_req, axiom_ref_add_ref_req,
-                axiom_add_assign_ref_req),
-            (Sub, sub, SubSpec, sub_req, SubAssign, sub_assign, SubAssignSpec, sub_assign_req,
-                sub_ensures, axiom_ref_sub_req, axiom_sub_ref_req, axiom_ref_sub_ref_req,
-                axiom_sub_assign_ref_req),
-            (Mul, mul, MulSpec, mul_req, MulAssign, mul_assign, MulAssignSpec, mul_assign_req,
-                mul_ensures, axiom_ref_mul_req, axiom_mul_ref_req, axiom_ref_mul_ref_req,
-                axiom_mul_assign_ref_req),
-            (Div, div, DivSpec, div_req, DivAssign, div_assign, DivAssignSpec, div_assign_req,
-                div_ensures, axiom_ref_div_req, axiom_div_ref_req, axiom_ref_div_ref_req,
-                axiom_div_assign_ref_req)
-        ]);
+        float_ref_op_specs!(
+            $fN,
+            $mod,
+            [
+                (
+                    Add,
+                    add,
+                    AddSpec,
+                    add_req,
+                    AddAssign,
+                    add_assign,
+                    AddAssignSpec,
+                    add_assign_req,
+                    add_ensures,
+                    axiom_ref_add_req,
+                    axiom_add_ref_req,
+                    axiom_ref_add_ref_req,
+                    axiom_add_assign_ref_req
+                ),
+                (
+                    Sub,
+                    sub,
+                    SubSpec,
+                    sub_req,
+                    SubAssign,
+                    sub_assign,
+                    SubAssignSpec,
+                    sub_assign_req,
+                    sub_ensures,
+                    axiom_ref_sub_req,
+                    axiom_sub_ref_req,
+                    axiom_ref_sub_ref_req,
+                    axiom_sub_assign_ref_req
+                ),
+                (
+                    Mul,
+                    mul,
+                    MulSpec,
+                    mul_req,
+                    MulAssign,
+                    mul_assign,
+                    MulAssignSpec,
+                    mul_assign_req,
+                    mul_ensures,
+                    axiom_ref_mul_req,
+                    axiom_mul_ref_req,
+                    axiom_ref_mul_ref_req,
+                    axiom_mul_assign_ref_req
+                ),
+                (
+                    Div,
+                    div,
+                    DivSpec,
+                    div_req,
+                    DivAssign,
+                    div_assign,
+                    DivAssignSpec,
+                    div_assign_req,
+                    div_ensures,
+                    axiom_ref_div_req,
+                    axiom_div_ref_req,
+                    axiom_ref_div_ref_req,
+                    axiom_div_assign_ref_req
+                )
+            ]
+        );
     };
 }
 
@@ -1162,6 +1214,59 @@ float_ref_op_specs_all!(f64, f64_ref_ops);
 float_ref_op_specs_all!(f16, f16_ref_ops);
 
 verus! {
+
+broadcast use super::seq::group_seq_axioms;
+
+/// The number whose base-256 digits are `a`, most significant first. The byte conversions'
+/// specifications are this sum written out (`to_be_bytes`: `a = r@`; `to_le_bytes`:
+/// `a = r@.reverse()`).
+pub open spec fn base256(a: Seq<int>) -> int
+    decreases a.len(),
+{
+    if a.len() == 0 {
+        0
+    } else {
+        base256(a.take(a.len() - 1)) * 256 + a[a.len() - 1]
+    }
+}
+
+/// Base-256 digits are unique: two sequences of digits in `0..256` that give the same number
+/// are the same. So `x.to_be_bytes()` of `x = f32::from_be_bytes(a)` is `a`, and so on. (This is
+/// linear integer arithmetic, but Z3 5.x does not find it unaided for 4 or 8 digits.) One digit
+/// at a time, from the last: the difference of the last digits is a multiple of 256 and smaller
+/// than 256 in size, so 0.
+pub proof fn lemma_base256_unique(a: Seq<int>, b: Seq<int>)
+    requires
+        a.len() == b.len(),
+        forall|i: int| 0 <= i < a.len() ==> 0 <= #[trigger] a[i] < 256,
+        forall|i: int| 0 <= i < b.len() ==> 0 <= #[trigger] b[i] < 256,
+        base256(a) == base256(b),
+    ensures
+        a == b,
+    decreases a.len(),
+{
+    if a.len() > 0 {
+        let n = a.len() - 1;
+        let (ah, bh) = (a.take(n), b.take(n));
+        assert(base256(a) == base256(ah) * 256 + a[n]);
+        assert(base256(b) == base256(bh) * 256 + b[n]);
+        assert(a[n] == b[n] && base256(ah) == base256(bh)) by {
+            let d = base256(ah) - base256(bh);
+            assert(a[n] - b[n] == -256 * d) by (nonlinear_arith)
+                requires
+                    base256(a) == base256(ah) * 256 + a[n],
+                    base256(b) == base256(bh) * 256 + b[n],
+                    base256(a) == base256(b),
+                    d == base256(ah) - base256(bh),
+            ;
+        }
+        lemma_base256_unique(ah, bh);
+        assert(a =~= ah.push(a[n]));
+        assert(b =~= bh.push(b[n]));
+    } else {
+        assert(a =~= b);
+    }
+}
 
 // `core::num::FpCategory`, the result of `classify`: an enum with five variants and no fields,
 // `#[derive(Copy, Clone, PartialEq, Eq, Debug)]` (core 1.100 `core/src/num/mod.rs:1529-1569`).
@@ -1202,7 +1307,6 @@ pub assume_specification[ <FpCategory as Clone>::clone ](x: &FpCategory) -> (r: 
 ;
 
 } // verus!
-
 // Casts. `ieee_float_cast` is spec `x as ..`, which the verus macro cannot tell from an integer
 // cast when the type is a macro parameter. `$lo`/`$hi` are floats that are exactly representable:
 // an `x <= $lo` saturates to the minimum, an `x >= $hi` to the maximum, and every `x` strictly
@@ -1623,7 +1727,6 @@ pub broadcast group group_float_exec {
 }
 
 } // verus!
-
 // ---------------------------------------------------------------------------------------------
 // The methods whose precision Rust does not specify: callable, with no value
 // ---------------------------------------------------------------------------------------------
