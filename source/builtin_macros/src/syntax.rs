@@ -2730,6 +2730,36 @@ fn is_unsuffixed_decimal_lit(expr: &Expr) -> bool {
     }
 }
 
+/// The signed digits of a negated unsuffixed decimal literal: "-1.5" for `-1.5` and `-(1.5)`,
+/// "1.5" for `-(-1.5)` and `- -1.5`. The operand of the outer `-` is an unsuffixed decimal
+/// literal, maybe in parentheses or under more `-`, with no attributes on the way.
+/// Folding the signs into the literal keeps the value: negation flips the sign exactly (of a
+/// zero too), a float literal string is rounded as its magnitude and then given its sign, and
+/// a negated `real` is `0.0 - r`.
+fn negated_decimal_digits(expr: &Expr) -> Option<String> {
+    fn fold(expr: &Expr, negative: bool) -> Option<String> {
+        match expr {
+            Expr::Lit(ExprLit { lit: Lit::Float(lit), attrs })
+                if lit.suffix() == "" && attrs.is_empty() =>
+            {
+                // `base10_digits()` never carries a sign, so it is the magnitude
+                let digits = lit.base10_digits();
+                Some(if negative { format!("-{}", digits) } else { digits.to_string() })
+            }
+            Expr::Paren(paren) if paren.attrs.is_empty() => fold(&paren.expr, negative),
+            Expr::Group(group) if group.attrs.is_empty() => fold(&group.expr, negative),
+            Expr::Unary(unary) if matches!(unary.op, UnOp::Neg(_)) && unary.attrs.is_empty() => {
+                fold(&unary.expr, !negative)
+            }
+            _ => None,
+        }
+    }
+    match expr {
+        Expr::Unary(unary) if matches!(unary.op, UnOp::Neg(_)) => fold(&unary.expr, true),
+        _ => None,
+    }
+}
+
 const ILLEGAL_CALLEES: &[&str] = &["forall", "exists", "choose"];
 
 impl Visitor {
@@ -3210,16 +3240,12 @@ impl Visitor {
             UnOp::Not(..) => InsideArith::Fixed,
             _ => InsideArith::None,
         };
-        // `-1.5`, with an unsuffixed decimal literal: keep the digits, since in ghost code,
-        // visiting the operand turns the literal into `spec_literal_decimal("1.5")`
-        let negated_decimal = match (&unary.op, &*unary.expr) {
-            (UnOp::Neg(_), Expr::Lit(ExprLit { lit: Lit::Float(lit), attrs }))
-                if lit.suffix() == "" && attrs.is_empty() =>
-            {
-                Some(lit.base10_digits().to_string())
-            }
-            _ => None,
-        };
+        // `-1.5`, `-(1.5)`, `-(-1.5)`, with an unsuffixed decimal literal: keep the signed
+        // digits, since in ghost code, visiting the operand turns the literal into
+        // `spec_literal_decimal("1.5")`. (In a pattern or a type, the literal stays a Rust
+        // literal, and so does its negation.)
+        let negated_decimal =
+            if self.inside_pat_or_type() { None } else { negated_decimal_digits(expr) };
 
         self.visit_expr_with_arith(expr, sub_inside_arith);
 
@@ -3235,16 +3261,16 @@ impl Visitor {
                     let arg = &unary.expr;
                     if let Expr::Lit(..) = &**arg {
                         // leave native Rust literal with native Rust negation
-                    } else if let Some(digits) = negated_decimal {
-                        // The operand is now `spec_literal_decimal("1.5")`. Fold the sign into
-                        // the literal, `spec_literal_decimal("-1.5")`, instead of
+                    } else if let Some(n) = negated_decimal {
+                        // The operand is now `spec_literal_decimal("1.5")`, maybe in parentheses
+                        // or negated again. Fold the signs into the literal,
+                        // `spec_literal_decimal("-1.5")`, instead of
                         // `(spec_literal_decimal("1.5")).spec_neg()`: a method call needs the
                         // literal's type first (E0282), and that type often comes only from
-                        // where the value goes (`let a: f32 = -1.5;`, `x == -1.5`).
-                        // The value is the same: a float literal string is rounded as its
-                        // magnitude and then negated, and real `-1.5` is `0.0 - 1.5`.
-                        // (`base10_digits()` never carries a sign, so `digits` is the magnitude)
-                        let n = format!("-{}", digits);
+                        // where the value goes (`let a: f32 = -1.5;`, `x == -(1.5)`).
+                        // The value is the same (see `negated_decimal_digits`): a float literal
+                        // string is rounded as its magnitude and then negated, and real `-1.5`
+                        // is `0.0 - 1.5`.
                         *expr = quote_verbatim!(verus_builtin, span, attrs => #verus_builtin::spec_literal_decimal(#n));
                     } else {
                         *expr = quote_verbatim!(span, attrs => (#arg).spec_neg());
@@ -3303,7 +3329,7 @@ impl Visitor {
             | BinOp::Shr(..) => InsideArith::Fixed,
             _ => InsideArith::None,
         };
-        // An unsuffixed decimal literal operand (`x == 1.5`, `2.5 > x`) becomes
+        // An unsuffixed decimal literal operand (`x == 1.5`, `2.5 > x`, `2.0 * x`) becomes
         // `spec_literal_decimal`, whose type has to come from the other operand (see below)
         let (decimal_left, decimal_right) =
             if self.use_spec_traits && self.inside_ghost > 0 && !self.inside_pat_or_type() {
@@ -3429,6 +3455,23 @@ impl Visitor {
                 BinOp::Gt(..) if swap => {
                     let right = quote_spanned! { right.span() => (#right) };
                     *expr = quote_verbatim!(span, attrs => #right.spec_lt(#left));
+                }
+                // A literal on the left of `+`, `-`, `*`, `/` (`2.0 * x`, `1.0 - x`): as above, a
+                // method call on the literal would be E0282. The `spec_*_decimal` functions give
+                // both operands one type and keep their order. (Mirroring would not be exact even
+                // for `+` and `*`: float `+` and `*` have no commutativity axiom in the default
+                // SMT encoding, so `2.0 + x` must be `2.0f32 + x`, not `x + 2.0f32`.)
+                BinOp::Add(..) if decimal_left => {
+                    *expr = quote_verbatim!(verus_builtin, span, attrs => #verus_builtin::spec_add_decimal(#left, #right));
+                }
+                BinOp::Sub(..) if decimal_left => {
+                    *expr = quote_verbatim!(verus_builtin, span, attrs => #verus_builtin::spec_sub_decimal(#left, #right));
+                }
+                BinOp::Mul(..) if decimal_left => {
+                    *expr = quote_verbatim!(verus_builtin, span, attrs => #verus_builtin::spec_mul_decimal(#left, #right));
+                }
+                BinOp::Div(..) if decimal_left => {
+                    *expr = quote_verbatim!(verus_builtin, span, attrs => #verus_builtin::spec_div_decimal(#left, #right));
                 }
                 BinOp::Eq(..) => {
                     *expr = quote_verbatim!(verus_builtin, span, attrs => #verus_builtin::spec_eq(#left, #right));
