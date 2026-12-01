@@ -211,19 +211,20 @@ f32와 잇는 보조정리(`lemma_f16b_widen_classification`, `lemma_f16b_widen_
 `GenericFloat<EXPONENT, MANTISSA>`는 지수 `EXPONENT` bit, 저장되는 가수 `MANTISSA` bit인 IEEE 754 이진 형식의
 값을 bit 패턴으로 나타냅니다(spec 전용). `MANTISSA`는 숨은 bit를 세지 않습니다. f16은 `GenericFloat<5, 10>`,
 bfloat16은 `<8, 7>`, f32는 `<8, 23>`, f64는 `<11, 52>`입니다. `wf()`는 모델이 다루는 형식이고(2 <= E,
-1 <= M, 1 + E + M <= 128) bit가 맞게 들어간다는 뜻입니다.
+1 <= M, 1 + E + M <= 128, 그리고 IEEE 형식이 모두 그렇듯 M <= emax. f16, bfloat16, f32, f64에서는
+`lemma_wf_format_ieee`가 증명함) bit가 맞게 들어간다는 뜻입니다.
 
 - **형식:** `bias()`, `emin()`, `emax()`(IEEE의 뜻. Rust의 `MIN_EXP`/`MAX_EXP`는 하나 큼), `precision()`(M + 1,
   Rust의 `MANTISSA_DIGITS`), `overflow_threshold()`.
 - **필드와 값:** `sign_bit()`, `biased_exponent()`, `mantissa_field()`, `from_fields(..)`, 그리고 유한값의 실수
   값 `value()` = `significand() * 2^quantum()`.
 - **분류, 동등, 비교:** `is_nan`, `is_infinite`, `is_finite`, `is_zero`, `is_subnormal`, `is_normal`,
-  `is_negative`, `is_positive`, `bits_eq`, `same_value`, `ieee_eq`, `ieee_lt`, `ieee_le`.
+  `is_negative`, `is_positive`, `bits_eq`, `same_value`, `ieee_eq`, `ieee_lt`, `ieee_le`, `ieee_gt`,
+  `ieee_ge`.
 - **반올림:** `RoundingMode`(`NearestTiesToEven`, `NearestTiesToAway`, `TowardPositive`, `TowardNegative`,
-  `TowardZero`)와 `round_real(r, rm)`: 실수를 그 형식으로 반올림합니다.
+  `TowardZero`), `round_real(r, rm)`(실수를 그 형식으로 반올림), `round_int(v, rm)`(실수를 정수로 반올림).
 - **연산(모두 반올림 방식을 받음):** `add`, `sub`, `mul`, `div`, `mul_add`(한 번만 반올림), `sqrt`, `rem`(0 쪽
-  몫의 나머지, Rust의 `%`: 정확), `round_to_integral`(IEEE 형식이 모두 그렇듯 emax >= M을 가정), `from_int`,
-  다른 형식으로의 `convert::<E2, M2>`.
+  몫의 나머지, Rust의 `%`: 정확), `round_to_integral`, `from_int`, 다른 형식으로의 `convert::<E2, M2>`.
   - 정확히 0인 결과의 부호와 특수한 경우(`0 * inf`, `inf - inf`, `x / 0` 등)는 `round_real`이 아니라 연산이
     정합니다.
   - NaN 결과는 조용한 NaN 하나이고, `same_value`로만 비교하세요.
@@ -233,9 +234,14 @@ bfloat16은 `<8, 7>`, f32는 `<8, 23>`, f64는 `<11, 52>`입니다. `wf()`는 �
 있습니다.
 
 **증명된 것**(vstd, 신뢰 없음):
-- `lemma_f16_model`, `lemma_f32_model`, `lemma_f64_model`: 모델의 분류, 동등, 비교, 부호 반전이 builtin
-  `ieee_*`와 같습니다. `lemma_f16b_model`: bfloat16은 NaN, 무한대, 유한, 0, 부호 bit를 bit로 주고, 동등과
-  비교는 넓힌 f32의 것과 같습니다.
+- `lemma_f16_model`, `lemma_f32_model`, `lemma_f64_model`: 모델의 분류, 동등, 비교(`<`, `<=`, `>`, `>=`),
+  부호 반전이 builtin `ieee_*`와 같습니다. `lemma_f16b_model`: bfloat16은 NaN, 무한대, 유한, 부호 bit를 bit로
+  주고, 분류와 동등과 비교는 넓힌 f32의 것과 같습니다.
+- `lemma_compare_ieee`: 모든 bit 패턴 쌍의 비교를, 모두를 덮는 세 부류로 증명합니다.
+  - NaN이 있으면 `ieee_eq`, `ieee_lt`, `ieee_le`, `ieee_gt`, `ieee_ge`가 모두 거짓입니다.
+  - 둘 다 유한하면 `value()`의 `==`, `<`, `<=`, `>`, `>=`와 같습니다. 그래서 -0과 +0은 같고, 어느 쪽도
+    다른 쪽보다 작지 않습니다.
+  - 나머지(무한대가 있음)에서는 -inf가 다른 모든 값보다 작고 +inf가 크며, 무한대는 자기 자신과만 같습니다.
 - `lemma_round_real_rne`, `lemma_round_real_nearest`: `NearestTiesToEven`의 `round_real`은 IEEE의 가장 가까운
   값 반올림입니다.
   - 실수 a > 0이 `overflow_threshold()`(최대 유한값 + 그 ulp의 절반)보다 작으면, 결과보다 a에 더 가까운 유한값은
@@ -249,6 +255,17 @@ bfloat16은 `<8, 7>`, f32는 `<8, 23>`, f64는 `<11, 52>`입니다. `wf()`는 �
 - `lemma_round_sqrt`: s >= 0, s * s == v인 모든 s에 대해 `round_sqrt(v, rm)`은 `round_real(s, rm)`, 곧 제곱근을
   한 번 반올림한 것입니다(모든 방식).
 - `lemma_sqrt_ieee`: 모든 bit 패턴에서의 `sqrt`(아래).
+- `lemma_round_int`(크기에 대해서는 `lemma_round_nonneg_to_int`): 방식마다 `round_int(v, rm)`이 주는 정수입니다.
+  `TowardNegative`는 floor(v), `TowardPositive`는 ceil(v), `TowardZero`는 그 둘 중 0 쪽입니다. 가장 가까운 값
+  방식은 v에서 다른 어떤 정수보다 멀지 않은 정수를 주고, 동점이면 0에서 먼 쪽(`NearestTiesToAway`)이나 짝수
+  쪽(`NearestTiesToEven`)입니다.
+- `lemma_round_to_integral_ieee`: 모든 bit 패턴에서의 `round_to_integral`을, 모두를 덮는 다섯 부류로
+  증명합니다.
+  - NaN은 NaN을, 0과 무한대는 자기 자신을 줍니다.
+  - `quantum() >= 0`인 유한하고 0이 아닌 값(정수)은 자기 자신을 줍니다.
+  - 그 밖의 유한값(크기가 2^M 미만)은 값이 `round_int(x.value(), rm)`인 유한값을 줍니다. M <= emax이므로
+    그 정수는 표현할 수 있습니다.
+  - 유한한 x의 결과는 x의 부호 bit를 지킵니다. 결과가 0이어도 그렇습니다(`ceil(-0.5)`는 -0).
 
 ### 모든 bit 패턴에서의 제곱근
 
