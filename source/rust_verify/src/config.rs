@@ -184,7 +184,7 @@ const EXTENDED_KEYS: &[(&str, &str)] = &[
     ),
     (
         EXTENDED_FLOAT_TARGET_TEST,
-        "=<facts>: for testing Verus: check the crate's use of floats against a made-up target too, given by comma-separated facts `arch:<target_arch>`, `abi:<target_abi>`, `rustc-abi:<abi>`, `cpu:<cpu>`, `feature:<target feature>` (any number), `name:<name>`. The real target is still checked",
+        "=<facts>: for testing Verus: check the crate's use of floats against a made-up target too, given by comma-separated facts `arch:<target_arch>`, `abi:<target_abi>`, `rustc-abi:<abi>`, `cpu:<cpu>`, `feature:<target feature>` (any number), `reliable:f16` (rustc's two reliable-`f16` cfgs are set), `name:<name>`. The real target is still checked",
     ),
 ];
 
