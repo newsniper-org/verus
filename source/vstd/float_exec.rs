@@ -40,6 +40,8 @@
 //! * `From`: the lossless conversions to f32 and f64 are `as` casts (`std_specs::convert`), so the
 //!   cast axioms below say what they give. (f16's `From` impls carry `#[unstable_feature_bound]`,
 //!   which `assume_specification` cannot match yet.)
+//! * Methods whose precision Rust does not specify (`exp`, `sin`, `powf`, `to_degrees`, .., at the
+//!   end of this file): callable, with nothing said about the result.
 //!
 //! Each axiom also carries the operator trait's own contract (`obeys_add_spec() ==> o ==
 //! x.add_spec(y)`, ..), which holds for `x.add(y)` already, so that a module assuming
@@ -1621,3 +1623,144 @@ pub broadcast group group_float_exec {
 }
 
 } // verus!
+
+// ---------------------------------------------------------------------------------------------
+// The methods whose precision Rust does not specify: callable, with no value
+// ---------------------------------------------------------------------------------------------
+// Rust 1.100 documents each method below under "# Unspecified precision": "The precision of this
+// function is non-deterministic. This means it varies by platform, Rust version, and can even
+// differ within the same execution from one invocation to the next." (std/src/num/f64.rs:311-314,
+// and the same words at each of the others). So no specification here says anything about a
+// result. A call returns a value of its own, which is not a function of the arguments: two calls
+// of `x.exp()` need not agree, and `x.sin()` need not lie in [-1, 1]. To learn something about a
+// result, test it at run time (`if r >= -1.0 && r <= 1.0 { .. }`).
+//
+// The specifications assume only what the implementations show:
+// * no invariant is opened and nothing unwinds: each method is a `#[rustc_nounwind]` intrinsic,
+//   a C function declared in an `unsafe extern "C"` block (std's `sys/cmath.rs`, core's
+//   `num/imp/libm.rs`), or float arithmetic on those;
+// * no call into an allocator: the Rust code makes none, and the C math functions are assumed not
+//   to call Rust's allocator either.
+macro_rules! unspecified_precision_specs {
+    ($fN:ty, $cfg:meta, unary: $($u:ident)*) => {
+        verus! { $(
+            #[cfg($cfg)]
+            pub assume_specification[ <$fN>::$u ](x: $fN) -> $fN
+                opens_invariants none
+                no_unwind
+                allocates
+                    0int,
+                deallocates
+                    0,
+            ;
+        )* } // verus!
+    };
+    ($fN:ty, $cfg:meta, binary: $($b:ident)*) => {
+        verus! { $(
+            #[cfg($cfg)]
+            pub assume_specification[ <$fN>::$b ](x: $fN, y: $fN) -> $fN
+                opens_invariants none
+                no_unwind
+                allocates
+                    0int,
+                deallocates
+                    0,
+            ;
+        )* } // verus!
+    };
+    ($fN:ty, $cfg:meta, powi) => {
+        verus! {
+            #[cfg($cfg)]
+            pub assume_specification[ <$fN>::powi ](x: $fN, n: i32) -> $fN
+                opens_invariants none
+                no_unwind
+                allocates
+                    0int,
+                deallocates
+                    0,
+            ;
+        } // verus!
+    };
+    ($fN:ty, $cfg:meta, sin_cos) => {
+        verus! {
+            #[cfg($cfg)]
+            pub assume_specification[ <$fN>::sin_cos ](x: $fN) -> ($fN, $fN)
+                opens_invariants none
+                no_unwind
+                allocates
+                    0int,
+                deallocates
+                    0,
+            ;
+        } // verus!
+    };
+    ($fN:ty, $cfg:meta, ln_gamma) => {
+        verus! {
+            #[cfg($cfg)]
+            pub assume_specification[ <$fN>::ln_gamma ](x: $fN) -> ($fN, i32)
+                opens_invariants none
+                no_unwind
+                allocates
+                    0int,
+                deallocates
+                    0,
+            ;
+        } // verus!
+    };
+    // deprecated since Rust 1.10, but still a std method with unspecified precision
+    ($fN:ty, $cfg:meta, abs_sub) => {
+        verus! {
+            #[cfg($cfg)]
+            #[allow(deprecated)]
+            pub assume_specification[ <$fN>::abs_sub ](x: $fN, y: $fN) -> $fN
+                opens_invariants none
+                no_unwind
+                allocates
+                    0int,
+                deallocates
+                    0,
+            ;
+        } // verus!
+    };
+}
+
+// f32 and f64: all in std except `to_degrees` and `to_radians` (core). `gamma` and `ln_gamma`
+// are unstable (`float_gamma`), and so are `erf` and `erfc` (`float_erf`).
+macro_rules! unspecified_precision_std_specs {
+    ($fN:ty, $mod:ident) => {
+        pub mod $mod {
+            use super::*;
+
+            unspecified_precision_specs!($fN, all(feature = "std", not(verus_verify_core)), unary:
+                exp exp2 ln log2 log10 cbrt sin cos tan asin acos atan exp_m1 ln_1p sinh cosh tanh
+                asinh acosh atanh gamma erf erfc);
+            unspecified_precision_specs!($fN, all(feature = "std", not(verus_verify_core)), binary:
+                powf log hypot atan2);
+            unspecified_precision_specs!($fN, all(feature = "std", not(verus_verify_core)), powi);
+            unspecified_precision_specs!($fN, all(feature = "std", not(verus_verify_core)), sin_cos);
+            unspecified_precision_specs!($fN, all(feature = "std", not(verus_verify_core)), ln_gamma);
+            unspecified_precision_specs!($fN, all(feature = "std", not(verus_verify_core)), abs_sub);
+            unspecified_precision_specs!($fN, not(verus_verify_core), unary: to_degrees to_radians);
+        }
+    };
+}
+
+unspecified_precision_std_specs!(f32, f32_unspecified_precision);
+unspecified_precision_std_specs!(f64, f64_unspecified_precision);
+
+// f16 (unstable `f16`): `powi`, `cbrt`, `to_degrees` and `to_radians` are in core, the others in
+// std. f16 has no `abs_sub`.
+#[cfg(verus_keep_ghost)]
+pub mod f16_unspecified_precision {
+    use super::*;
+
+    unspecified_precision_specs!(f16, all(feature = "std", not(verus_verify_core)), unary:
+        exp exp2 ln log2 log10 sin cos tan asin acos atan exp_m1 ln_1p sinh cosh tanh asinh acosh
+        atanh gamma erf erfc);
+    unspecified_precision_specs!(f16, all(feature = "std", not(verus_verify_core)), binary:
+        powf log hypot atan2);
+    unspecified_precision_specs!(f16, all(feature = "std", not(verus_verify_core)), sin_cos);
+    unspecified_precision_specs!(f16, all(feature = "std", not(verus_verify_core)), ln_gamma);
+    unspecified_precision_specs!(f16, not(verus_verify_core), powi);
+    unspecified_precision_specs!(f16, not(verus_verify_core), unary: cbrt to_degrees to_radians);
+}

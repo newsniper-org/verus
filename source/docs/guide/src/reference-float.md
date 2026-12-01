@@ -124,6 +124,7 @@ spec operations:
 | `f32::from(b)` (a `bool`) | `1.0` or `0.0` (positive) |
 | `a % b` (and `%=`) | `rem_ensures(a, b, r)` only: accepted, no axiom yet |
 | `mul_add` (std) | `mul_add_ensures(x, a, b, r)`; `f32_axioms::axiom_mul_add` and `f64_axioms::axiom_mul_add` (called explicitly, see below) say it is the model's `mul_add` |
+| `exp`, `sin`, `powf`, `to_degrees`, ... (unspecified precision, below) | nothing about the result |
 
 `same_value` is as far as Rust specifies a result: a NaN result has a sign and payload that Rust
 leaves non-deterministic (RFC 3514), and two runs of the same operation can give different NaN
@@ -169,11 +170,56 @@ Not specified yet:
   that double rounding can change the result.
 - f16's `From` impls (`From<i8>`, `From<u8>`, `From<bool>`, `f64: From<f16>`): they carry
   `#[unstable_feature_bound(f16)]`, a bound `assume_specification` cannot match yet.
-- The methods whose precision Rust does not specify (`powf`, `exp`, `sin`, `to_degrees`, ...).
 - `f32::NAN` and the other associated consts.
 - References in spec and proof code: there, a reference as the right operand of a comparison
   (`a < b` with `b: &f32`) does not type-check, as for the integer types. Dereference: `*a < *b`.
 - `f128`.
+
+### Methods whose precision Rust does not specify
+
+Rust documents some float methods under "Unspecified precision": "The precision of this function is
+non-deterministic. This means it varies by platform, Rust version, and can even differ within the
+same execution from one invocation to the next." On Rust 1.100 these are:
+- `f32` and `f64`: `powi`, `powf`, `exp`, `exp2`, `ln`, `log`, `log2`, `log10`, `cbrt`, `hypot`,
+  `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `sin_cos`, `exp_m1`, `ln_1p`, `sinh`,
+  `cosh`, `tanh`, `asinh`, `acosh`, `atanh`, `gamma`, `ln_gamma`, `erf`, `erfc` and the deprecated
+  `abs_sub` (std); `to_degrees` and `to_radians` (core).
+- `f16`: the same without `abs_sub`. `powi`, `cbrt`, `to_degrees` and `to_radians` are in core, the
+  others in std.
+- `gamma`, `ln_gamma` (`#![feature(float_gamma)]`) and `erf`, `erfc` (`#![feature(float_erf)]`) of
+  `f32` and `f64` are unstable.
+
+vstd lets exec code call them, and says nothing about their results:
+- Each call returns a value of its own, which is not a function of the arguments. Two calls of
+  `x.exp()` need not give the same value, and Verus cannot prove that they do. So there is no spec
+  function `exp` for a result to be equal to, and spec code cannot call these methods.
+- There are no range, special value or NaN facts either. Verus cannot prove `x.sin() <= 1.0`,
+  `0.0f64.exp() == 1.0`, or that `x.sin()` of a finite `x` is not a NaN. The docs' examples show
+  such values, but an example is not a guarantee, and the precision is unspecified.
+- What is assumed: the methods open no invariants, do not unwind, and neither allocate nor
+  deallocate. So they can be called under `-V alloc-check` and in `#[verifier::fip]` functions.
+
+To use a result, test it at run time. The branch knows what it tested:
+
+```rust
+fn checked_sin(x: f64) -> (r: Option<f64>)
+    ensures
+        r matches Some(v) ==> v.ieee_ge(-1.0f64) && v.ieee_le(1.0f64),
+{
+    let s = x.sin();
+    if s >= -1.0 && s <= 1.0 {
+        Some(s)
+    } else {
+        None
+    }
+}
+```
+
+Future work: a specification of the values needs functions whose results are fixed. The `libm` crate
+(a Rust port of musl's libm) computes these functions with fixed algorithms in plain Rust float
+arithmetic, so its functions could be specified, or even verified, in terms of the operations
+above. The std methods cannot: which code computes them is not fixed (the target's C library,
+compiler-builtins, or the compiler itself, for a call it evaluates while compiling).
 
 ### Assuming exact IEEE results (opt-in)
 
@@ -423,3 +469,10 @@ axioms hold only where a proof calls them (see above). The specifications of the
 `f16::sqrt`, `f32::sqrt` and `f64::sqrt` (and of `mul_add`) apply to every call: they give the
 uninterpreted `sqrt_ensures(x, r)` (`mul_add_ensures(x, a, b, r)`), and assume that the method opens
 no invariants, does not unwind, and neither allocates nor deallocates.
+
+The specifications of the methods whose precision Rust does not specify (the end of
+`vstd/float_exec.rs`) say nothing about a result. They assume that each method opens no invariants,
+does not unwind, and neither allocates nor deallocates. Rust's code shows the first two: each
+method is an intrinsic marked `#[rustc_nounwind]`, a C function declared `extern "C"` (std's
+`sys/cmath.rs`, core's `num/imp/libm.rs`), or float arithmetic on those. That the C math library
+calls no Rust allocator is assumed.

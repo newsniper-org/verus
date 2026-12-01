@@ -122,6 +122,7 @@ vstd의 `float_exec`(기본 broadcast group에 들어 있음)가 exec 코드의 
 | `f32::from(b)`(`bool`) | `1.0` 또는 `0.0`(양수) |
 | `a % b`(와 `%=`) | `rem_ensures(a, b, r)`만: 받아들이되 공리는 아직 없음 |
 | `mul_add`(std) | `mul_add_ensures(x, a, b, r)`. `f32_axioms::axiom_mul_add`와 `f64_axioms::axiom_mul_add`(직접 불러야 함, 아래 참고)가 모델의 `mul_add`라고 말함 |
+| `exp`, `sin`, `powf`, `to_degrees` 등(정밀도가 정해지지 않음, 아래 참고) | 결과에 대해서는 아무것도 없음 |
 
 결과를 Rust가 정해 주는 것은 `same_value`까지입니다. NaN 결과의 부호와 payload는 Rust가 정하지 않고(RFC 3514),
 같은 연산을 두 번 돌려도 NaN의 bit가 다를 수 있습니다. IEEE 결과가 NaN이 아니면 `same_value`에서 정확한 값이
@@ -164,11 +165,56 @@ float 타입은 `PartialEqSpecImpl`과 `PartialOrdSpecImpl`을 구현합니다(`
   바꿀 수 있습니다.
 - f16의 `From` impl(`From<i8>`, `From<u8>`, `From<bool>`, `f64: From<f16>`):
   `#[unstable_feature_bound(f16)]`가 붙어 있어 `assume_specification`이 아직 bound를 맞추지 못합니다.
-- Rust가 정밀도를 정하지 않은 메서드(`powf`, `exp`, `sin`, `to_degrees` 등).
 - `f32::NAN` 등 연관 상수.
 - spec과 proof 코드의 참조: 거기서는 비교의 오른쪽 피연산자가 참조이면(`b: &f32`의 `a < b`) 타입 검사를
   통과하지 않습니다. 정수 타입도 마찬가지입니다. 역참조하세요: `*a < *b`.
 - `f128`.
+
+### Rust가 정밀도를 정하지 않은 메서드
+
+Rust는 float 메서드 몇 개를 "Unspecified precision" 아래에 문서화합니다. "The precision of this function is
+non-deterministic. This means it varies by platform, Rust version, and can even differ within the
+same execution from one invocation to the next." 곧 정밀도가 platform과 Rust 버전에 따라 다르고, 한 실행
+안에서도 호출마다 다를 수 있습니다. Rust 1.100에서 그런 메서드는 다음과 같습니다.
+- `f32`, `f64`: `powi`, `powf`, `exp`, `exp2`, `ln`, `log`, `log2`, `log10`, `cbrt`, `hypot`, `sin`,
+  `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `sin_cos`, `exp_m1`, `ln_1p`, `sinh`, `cosh`, `tanh`,
+  `asinh`, `acosh`, `atanh`, `gamma`, `ln_gamma`, `erf`, `erfc`와 deprecated된 `abs_sub`(std),
+  `to_degrees`, `to_radians`(core)
+- `f16`: 위에서 `abs_sub`를 뺀 것. `powi`, `cbrt`, `to_degrees`, `to_radians`는 core에, 나머지는 std에
+  있습니다.
+- `f32`와 `f64`의 `gamma`, `ln_gamma`(`#![feature(float_gamma)]`)와 `erf`, `erfc`(`#![feature(float_erf)]`)는
+  unstable입니다.
+
+vstd는 exec 코드가 이 메서드를 부를 수 있게 하고, 결과에 대해서는 아무것도 말하지 않습니다.
+- 호출마다 제 값을 돌려주고, 그 값은 인자의 함수가 아닙니다. 같은 `x`로 `x.exp()`를 두 번 불러도 같은 값이
+  나온다는 보장이 없고, Verus도 같다고 증명할 수 없습니다. 그래서 결과와 같다고 할 spec 함수 `exp`가 없고,
+  spec 코드에서는 이 메서드를 부를 수 없습니다.
+- 범위, 특수값, NaN에 대한 사실도 없습니다. `x.sin() <= 1.0`, `0.0f64.exp() == 1.0`, 유한한 `x`의
+  `x.sin()`이 NaN이 아니라는 것 모두 증명할 수 없습니다. 문서의 예제가 그런 값을 보여 주지만, 예제는 보장이
+  아니고 정밀도는 정해지지 않았습니다.
+- 가정하는 것: 불변식을 열지 않고, unwind하지 않으며, 할당도 해제도 하지 않습니다. 그래서
+  `-V alloc-check` 아래에서도, `#[verifier::fip]` 함수 안에서도 부를 수 있습니다.
+
+결과를 쓰려면 실행 중에 검사하세요. 검사한 분기는 검사한 것을 압니다.
+
+```rust
+fn checked_sin(x: f64) -> (r: Option<f64>)
+    ensures
+        r matches Some(v) ==> v.ieee_ge(-1.0f64) && v.ieee_le(1.0f64),
+{
+    let s = x.sin();
+    if s >= -1.0 && s <= 1.0 {
+        Some(s)
+    } else {
+        None
+    }
+}
+```
+
+앞으로 할 일: 값을 명세하려면 결과가 정해진 함수가 있어야 합니다. `libm` crate(musl의 libm을 Rust로 옮긴 것)는
+이 함수들을 정해진 알고리즘으로, 보통의 Rust float 연산으로 계산합니다. 그래서 그 함수들은 위의 연산으로
+명세하거나 검증까지 할 수 있습니다. std 메서드는 그럴 수 없습니다. 어떤 코드가 계산하는지가 정해져 있지 않기
+때문입니다(target의 C 라이브러리, compiler-builtins, 또는 컴파일하면서 호출을 직접 계산하는 컴파일러).
 
 ### 정확한 IEEE 결과 가정하기(opt-in)
 
@@ -413,3 +459,9 @@ NaN 인코딩과 i686의 C ABI는 문서로만 적습니다([target 검사](#tar
 - 실행 `f16::sqrt`, `f32::sqrt`, `f64::sqrt`(와 `mul_add`)의 명세: 모든 호출에 적용됩니다. 해석되지 않은
   `sqrt_ensures(x, r)`(`mul_add_ensures(x, a, b, r)`)를 주고, 메서드가 불변식을 열지 않고, unwind하지 않으며,
   할당도 해제도 하지 않는다고 가정합니다.
+
+Rust가 정밀도를 정하지 않은 메서드의 명세(`vstd/float_exec.rs`의 끝)는 결과에 대해 아무것도 말하지 않습니다.
+- 각 메서드가 불변식을 열지 않고, unwind하지 않으며, 할당도 해제도 하지 않는다고 가정합니다.
+- 앞의 둘은 Rust 코드가 보여 줍니다. 각 메서드는 `#[rustc_nounwind]` intrinsic이거나, `extern "C"`로 선언한
+  C 함수(std의 `sys/cmath.rs`, core의 `num/imp/libm.rs`)이거나, 그것들 위의 float 연산입니다.
+- C 수학 라이브러리가 Rust allocator를 부르지 않는다는 것은 가정입니다.
