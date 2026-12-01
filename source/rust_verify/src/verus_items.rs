@@ -266,6 +266,9 @@ pub(crate) enum BinaryOpItem {
     Equality(EqualityItem),
     SpecOrd(SpecOrdItem),
     SpecArith(SpecArithItem),
+    // the `spec_*_decimal` functions: `SpecArith` with both operands of one `Decimal` type, for
+    // an unsuffixed decimal literal on the left (`2.0 * x`)
+    SpecArithDecimal(SpecArithItem),
     SpecBitwise(SpecBitwiseItem),
     IeeeFloat(IeeeFloatBinaryItem),
 }
@@ -636,6 +639,10 @@ fn verus_items_map() -> Vec<(&'static str, VerusItem)> {
         ("verus::verus_builtin::SpecMul::spec_mul",       VerusItem::BinaryOp(BinaryOpItem::SpecArith(SpecArithItem::Mul))),
         ("verus::verus_builtin::SpecEuclideanOrRealDiv::spec_euclidean_or_real_div", VerusItem::BinaryOp(BinaryOpItem::SpecArith(SpecArithItem::EuclideanOrRealDiv))),
         ("verus::verus_builtin::SpecEuclideanMod::spec_euclidean_mod", VerusItem::BinaryOp(BinaryOpItem::SpecArith(SpecArithItem::EuclideanMod))),
+        ("verus::verus_builtin::spec_add_decimal",        VerusItem::BinaryOp(BinaryOpItem::SpecArithDecimal(SpecArithItem::Add))),
+        ("verus::verus_builtin::spec_sub_decimal",        VerusItem::BinaryOp(BinaryOpItem::SpecArithDecimal(SpecArithItem::Sub))),
+        ("verus::verus_builtin::spec_mul_decimal",        VerusItem::BinaryOp(BinaryOpItem::SpecArithDecimal(SpecArithItem::Mul))),
+        ("verus::verus_builtin::spec_div_decimal",        VerusItem::BinaryOp(BinaryOpItem::SpecArithDecimal(SpecArithItem::EuclideanOrRealDiv))),
 
         ("verus::verus_builtin::SpecBitAnd::spec_bitand", VerusItem::BinaryOp(BinaryOpItem::SpecBitwise(SpecBitwiseItem::BitAnd))),
         ("verus::verus_builtin::SpecBitOr::spec_bitor",   VerusItem::BinaryOp(BinaryOpItem::SpecBitwise(SpecBitwiseItem::BitOr))),
