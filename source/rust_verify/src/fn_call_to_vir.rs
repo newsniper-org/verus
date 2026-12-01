@@ -2420,6 +2420,7 @@ fn verus_item_to_vir<'tcx, 'a>(
         VerusItem::BinaryOp(
             BinaryOpItem::Arith(_)
             | BinaryOpItem::SpecArith(_)
+            | BinaryOpItem::SpecArithDecimal(_)
             | BinaryOpItem::SpecBitwise(_)
             | BinaryOpItem::SpecOrd(_),
         ) => {
@@ -2484,9 +2485,10 @@ fn verus_item_to_vir<'tcx, 'a>(
                         ArithItem::BuiltinMul => BinaryOp::Arith(ArithOp::Mul(ob)),
                     }
                 }
-                VerusItem::BinaryOp(BinaryOpItem::SpecArith(spec_arith_item))
-                    if matches!(&*undecorate_typ(&expr_typ()?), TypX::Real) =>
-                {
+                VerusItem::BinaryOp(
+                    BinaryOpItem::SpecArith(spec_arith_item)
+                    | BinaryOpItem::SpecArithDecimal(spec_arith_item),
+                ) if matches!(&*undecorate_typ(&expr_typ()?), TypX::Real) => {
                     use vir::ast::RealArithOp;
                     match spec_arith_item {
                         SpecArithItem::Add => BinaryOp::RealArith(RealArithOp::Add),
@@ -2498,9 +2500,10 @@ fn verus_item_to_vir<'tcx, 'a>(
                         }
                     }
                 }
-                VerusItem::BinaryOp(BinaryOpItem::SpecArith(spec_arith_item))
-                    if matches!(&*undecorate_typ(&expr_typ()?), TypX::Float(_)) =>
-                {
+                VerusItem::BinaryOp(
+                    BinaryOpItem::SpecArith(spec_arith_item)
+                    | BinaryOpItem::SpecArithDecimal(spec_arith_item),
+                ) if matches!(&*undecorate_typ(&expr_typ()?), TypX::Float(_)) => {
                     use vir::ast::IeeeFloatBinaryOp;
                     match spec_arith_item {
                         SpecArithItem::Add => BinaryOp::IeeeFloat(IeeeFloatBinaryOp::Add),
@@ -2514,7 +2517,10 @@ fn verus_item_to_vir<'tcx, 'a>(
                         }
                     }
                 }
-                VerusItem::BinaryOp(BinaryOpItem::SpecArith(spec_arith_item)) => {
+                VerusItem::BinaryOp(
+                    BinaryOpItem::SpecArith(spec_arith_item)
+                    | BinaryOpItem::SpecArithDecimal(spec_arith_item),
+                ) => {
                     let range = crate::rust_to_vir_base::get_range(&expr_typ()?);
                     match spec_arith_item {
                         SpecArithItem::Add => {

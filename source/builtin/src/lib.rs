@@ -1476,6 +1476,82 @@ pub fn spec_eq_decimal<hint_please_add_suffix_on_literal_like_100f32_or_100real:
     unimplemented!()
 }
 
+// `+`, `-`, `*` and `/` in ghost code with an unsuffixed decimal literal on the left, like
+// `2.0 * x` or `1.0 - x`: both operands have one type, so the literal takes the type of the
+// other operand, as it does in `x * 2.0`. (As the method call `(2.0).spec_mul(x)`, the literal
+// would need its type before the call is resolved, E0282.) rust_verify lowers each function like
+// the `SpecAdd`, `SpecSub`, `SpecMul` or `SpecEuclideanOrRealDiv` method, with the operands in
+// the same order. (`2.0 + x` is not written `x + 2.0`: in the default SMT encoding, float `+`
+// and `*` are uninterpreted functions with no commutativity axiom (vir/src/prelude.rs), so
+// `2.0 + x` would not be `2.0f32 + x`.)
+#[cfg(verus_keep_ghost)]
+#[rustc_diagnostic_item = "verus::verus_builtin::spec_add_decimal"]
+#[allow(non_camel_case_types)]
+#[verifier::spec]
+pub fn spec_add_decimal<
+    hint_please_add_suffix_on_literal_like_100f32_or_100real: Decimal
+        + SpecAdd<
+            hint_please_add_suffix_on_literal_like_100f32_or_100real,
+            Output = hint_please_add_suffix_on_literal_like_100f32_or_100real,
+        >,
+>(
+    _lhs: hint_please_add_suffix_on_literal_like_100f32_or_100real,
+    _rhs: hint_please_add_suffix_on_literal_like_100f32_or_100real,
+) -> hint_please_add_suffix_on_literal_like_100f32_or_100real {
+    unimplemented!()
+}
+
+#[cfg(verus_keep_ghost)]
+#[rustc_diagnostic_item = "verus::verus_builtin::spec_sub_decimal"]
+#[allow(non_camel_case_types)]
+#[verifier::spec]
+pub fn spec_sub_decimal<
+    hint_please_add_suffix_on_literal_like_100f32_or_100real: Decimal
+        + SpecSub<
+            hint_please_add_suffix_on_literal_like_100f32_or_100real,
+            Output = hint_please_add_suffix_on_literal_like_100f32_or_100real,
+        >,
+>(
+    _lhs: hint_please_add_suffix_on_literal_like_100f32_or_100real,
+    _rhs: hint_please_add_suffix_on_literal_like_100f32_or_100real,
+) -> hint_please_add_suffix_on_literal_like_100f32_or_100real {
+    unimplemented!()
+}
+
+#[cfg(verus_keep_ghost)]
+#[rustc_diagnostic_item = "verus::verus_builtin::spec_mul_decimal"]
+#[allow(non_camel_case_types)]
+#[verifier::spec]
+pub fn spec_mul_decimal<
+    hint_please_add_suffix_on_literal_like_100f32_or_100real: Decimal
+        + SpecMul<
+            hint_please_add_suffix_on_literal_like_100f32_or_100real,
+            Output = hint_please_add_suffix_on_literal_like_100f32_or_100real,
+        >,
+>(
+    _lhs: hint_please_add_suffix_on_literal_like_100f32_or_100real,
+    _rhs: hint_please_add_suffix_on_literal_like_100f32_or_100real,
+) -> hint_please_add_suffix_on_literal_like_100f32_or_100real {
+    unimplemented!()
+}
+
+#[cfg(verus_keep_ghost)]
+#[rustc_diagnostic_item = "verus::verus_builtin::spec_div_decimal"]
+#[allow(non_camel_case_types)]
+#[verifier::spec]
+pub fn spec_div_decimal<
+    hint_please_add_suffix_on_literal_like_100f32_or_100real: Decimal
+        + SpecEuclideanOrRealDiv<
+            hint_please_add_suffix_on_literal_like_100f32_or_100real,
+            Output = hint_please_add_suffix_on_literal_like_100f32_or_100real,
+        >,
+>(
+    _lhs: hint_please_add_suffix_on_literal_like_100f32_or_100real,
+    _rhs: hint_please_add_suffix_on_literal_like_100f32_or_100real,
+) -> hint_please_add_suffix_on_literal_like_100f32_or_100real {
+    unimplemented!()
+}
+
 pub trait SpecOrd<Rhs = Self> {
     #[cfg(verus_keep_ghost)]
     #[rustc_diagnostic_item = "verus::verus_builtin::SpecOrd::spec_lt"]
