@@ -1682,3 +1682,99 @@ test_verify_one_file! {
         assert!(err.warnings[0].message.contains("`#[verifier(verifier::verify)]` is deprecated"));
     }
 }
+
+// fork: `#[unstable_feature_bound(f)]` (an attribute of `staged_api` crates; core 1.100 puts it on
+// the f16 and f128 `From` impls, core/src/convert/num.rs:223-260) gives the item the clause
+// `UnstableFeature(f)`, which says which crates may use the item, not which types it applies to.
+// Verus ignores it: as a bound of a trait impl or a function inside `verus!` ...
+test_verify_one_file_with_options! {
+    #[test] unstable_feature_bound_in_verus ["no-auto-import-verus_builtin"] => code! {
+        #![feature(staged_api)]
+        #![unstable(feature = "probe_feature", issue = "none")]
+        use vstd::prelude::*;
+        verus! {
+        pub struct S(pub u8);
+        pub trait T {
+            fn get(&self) -> (r: u8)
+                ensures
+                    r == 7;
+        }
+        #[unstable_feature_bound(probe_feature)]
+        impl T for S {
+            fn get(&self) -> (r: u8) {
+                7
+            }
+        }
+        #[unstable_feature_bound(probe_feature)]
+        fn use_it(s: &S) {
+            let r = s.get();
+            assert(r == 7);
+        }
+        #[unstable_feature_bound(probe_feature)]
+        fn use_it_fails(s: &S) {
+            let r = s.get();
+            assert(r == 8); // FAILS
+        }
+        }
+    } => Err(err) => assert_fails(err, 1)
+}
+
+// ... and in an `assume_specification` for a method of an impl with the attribute, when the bounds
+// are matched and when the impl is translated (a.rs: a `staged_api` crate with the type and the
+// impl; b.rs: the specification and its use)
+#[test]
+fn assume_specification_unstable_feature_bound() {
+    let tempdir = tempfile::TempDir::new().expect("temp dir");
+    let dir = tempdir.path();
+    let a = format!(
+        "#![feature(staged_api)]\n#![unstable(feature = \"probe_feature\", issue = \"none\")]\n{}\nuse vstd::prelude::*;\n{}",
+        FEATURE_PRELUDE,
+        "verus!{
+        pub struct S(pub u8);
+        }
+        #[unstable_feature_bound(probe_feature)]
+        impl From<u8> for S {
+            fn from(x: u8) -> S { S(x) }
+        }
+        "
+    );
+    let b = format!(
+        "{}\n#![feature(probe_feature)]\nuse vstd::prelude::*;\n{}",
+        FEATURE_PRELUDE,
+        "verus!{
+        pub assume_specification[ <a::S as From<u8>>::from ](x: u8) -> (r: a::S)
+            ensures
+                r.0 == x,
+        ;
+        fn use_it(x: u8) {
+            let s = a::S::from(x);
+            assert(s.0 == x);
+            let t: a::S = x.into();
+            assert(t.0 == x);
+        }
+        fn use_it_fails(x: u8) {
+            let s = a::S::from(x);
+            assert(s.0 == 0); // FAILS
+        }
+        }
+        "
+    );
+    std::fs::write(dir.join("a.rs"), a).expect("write a.rs");
+    std::fs::write(dir.join("b.rs"), b).expect("write b.rs");
+    let out_a = run_verus_raw(&["--crate-type=lib", "--export", "a.vir", "a.rs", "--compile"], dir);
+    assert!(out_a.status.success(), "a failed:\n{}", String::from_utf8_lossy(&out_a.stderr));
+    let out_b = run_verus_raw(
+        &["--crate-type=lib", "b.rs", "--import", "a=a.vir", "--extern", "a=liba.rlib"],
+        dir,
+    );
+    let stderr = String::from_utf8_lossy(&out_b.stderr);
+    assert!(!out_b.status.success(), "b should fail once:\n{}", stderr);
+    assert!(!stderr.contains("trait bound mismatch"), "unexpected error:\n{}", stderr);
+    assert!(!stderr.contains("this type of bound"), "unexpected error:\n{}", stderr);
+    assert_eq!(
+        stderr.matches("error: assertion failed").count(),
+        1,
+        "expected exactly the FAILS line to fail:\n{}",
+        stderr
+    );
+}

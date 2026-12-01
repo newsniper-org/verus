@@ -264,6 +264,85 @@ test_verify_one_file_with_options! {
     } => Err(err) => assert_fails(err, 2)
 }
 
+// f16's lossless `From` conversions (`f16: From<i8>`, `From<u8>`, `From<bool>`, `f64: From<f16>`)
+// are the `as` casts, as for f32 and f64 (std_specs::convert); `Into` forwards to `From`. (Their
+// impls carry `#[unstable_feature_bound(f16)]`, which `assume_specification` ignores.)
+test_verify_one_file_with_options! {
+    #[test] f16_from_into ["no-auto-import-verus_builtin"] => code! {
+        #![cfg_attr(verus_keep_ghost, feature(f16))]
+        use vstd::prelude::*;
+        use vstd::float::*;
+        verus! {
+        fn int_to_f16(x: i8, y: u8) {
+            let a = f16::from(x);
+            assert(a == x as f16);
+            let b: f16 = y.into();
+            assert(b == y as f16);
+            let e = x as f16;
+            assert(a == e);
+        }
+        fn int_to_f16_exact(x: u8) {
+            let a = f16::from(x);
+            let n = a as u8;
+            assert(!(x as f16).ieee_is_nan() && -1.0f16 < (x as f16) && (x as f16) < 256.0f16
+                && (x as f16 as u8) == x) by(bit_vector);
+            assert(n == x);
+        }
+        fn bool_to_f16(b: bool) {
+            let a = f16::from(b);
+            let c: f16 = b.into();
+            assert(b ==> a == 1.0f16);
+            assert(!b ==> a == 0.0f16 && !a.is_sign_negative_spec());
+            assert(c == a);
+        }
+        fn f16_to_f64(x: f16) {
+            let a = f64::from(x);
+            assert(a.same_value(x as f64));
+            assert(x.is_nan_spec() == a.is_nan_spec());
+            let b: f64 = x.into();
+            assert(!x.is_nan_spec() ==> a == b);
+        }
+        fn f16_to_f64_exact(x: f16)
+            requires
+                x.to_bits_spec() == 0x3c00u16,
+        {
+            let a = f64::from(x);
+            assert(x == 1.0f16) by(bit_vector)
+                requires
+                    f16_to_bits(x) == 0x3c00u16,
+            ;
+            assert((1.0f16 as f64) == 1.0f64) by(bit_vector);
+            assert(a == 1.0f64);
+        }
+        }
+    } => Ok(())
+}
+
+test_verify_one_file_with_options! {
+    #[test] f16_from_into_fails ["no-auto-import-verus_builtin"] => code! {
+        #![cfg_attr(verus_keep_ghost, feature(f16))]
+        use vstd::prelude::*;
+        use vstd::float::*;
+        verus! {
+        // a NaN's bits after the conversion are not determined
+        fn f16_to_f64_nan_open(x: f16)
+            requires
+                x.is_nan_spec(),
+        {
+            let a = f64::from(x);
+            let b = f64::from(x);
+            assert(a == b); // FAILS
+        }
+        fn sentinel(x: i8, b: bool, f: f16) {
+            let a = f16::from(x);
+            let c = f16::from(b);
+            let d = f64::from(f);
+            assert(false); // FAILS
+        }
+        }
+    } => Err(err) => assert_fails(err, 2)
+}
+
 // f128 has no ieee semantics: its casts, negation and `bit_vector` use are rejected (the f16
 // versions of the first three tests were rejected before f16 was supported)
 test_verify_one_file_with_options! {
