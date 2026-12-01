@@ -1734,6 +1734,200 @@ unsafe impl FipStrictPartialEq for L {{}}
     );
 }
 
+// The operator markers of a crate that was not verified with -V alloc-check are rejected in a
+// crate that imports it, by every route that would rely on them: a bound (`g::<L>` with
+// `T: FipPartialEq`), and the marker of a closed type, which counts in every function as if it
+// were a bound (`a != b` at `L`). The methods of the marker's operator impl are always in the
+// exported .vir (a trait impl's items have the trait's visibility, `pub(crate)` on one is E0449),
+// also for a type that is visible only in its crate, and say there that their crate was not
+// checked; a marker impl that is not imported is one that Verus does not check.
+#[test]
+fn fip_op_markers_from_unchecked_crate_rejected() {
+    let tempdir = tempfile::TempDir::new().expect("temp dir");
+    let dir = tempdir.path();
+    let pre = format!("{}\nuse vstd::prelude::*;\nuse vstd::alloc_check::*;\n", FEATURE_PRELUDE);
+    // `L::eq` says `allocates 0`, but boxes a value and frees it: without -V alloc-check, neither
+    // the bound nor the markers are checked
+    let eq_impl = "impl PartialEq for L {
+    fn eq(&self, o: &L) -> bool allocates 0 {
+        let b = Box::new(self.x);
+        let r = *b == o.x;
+        r
+    }
+}
+impl vstd::std_specs::cmp::PartialEqSpecImpl for L {
+    open spec fn obeys_eq_spec() -> bool { false }
+    closed spec fn eq_spec(&self, other: &L) -> bool { self.x == other.x }
+}
+unsafe impl FbipPartialEq for L {}
+unsafe impl FipPartialEq for L {}
+";
+    std::fs::write(
+        dir.join("ulib.rs"),
+        format!(
+            "{pre}verus! {{
+pub struct L {{ pub x: u64 }}
+{eq_impl}pub fn mk(x: u64) -> L {{ L {{ x }} }}
+}}
+"
+        ),
+    )
+    .expect("write");
+    // (the same, for a type that is visible only in its crate)
+    std::fs::write(
+        dir.join("plib.rs"),
+        format!(
+            "{}\n#![allow(private_interfaces)]\nuse vstd::prelude::*;
+verus! {{
+mod m {{
+use vstd::prelude::*;
+use vstd::alloc_check::*;
+pub(crate) struct L {{ pub(crate) x: u64 }}
+{eq_impl}pub(crate) fn mk(x: u64) -> L {{ L {{ x }} }}
+}}
+pub fn pair(x: u64, y: u64) -> (m::L, m::L) {{ (m::mk(x), m::mk(y)) }}
+}}
+",
+            FEATURE_PRELUDE
+        ),
+    )
+    .expect("write");
+    // and for comparison, a crate verified with -V alloc-check: `L::eq` is fip, `D::eq` only
+    // allocates nothing (it may free), so `D` has only `FbipPartialEq`
+    std::fs::write(
+        dir.join("clib.rs"),
+        format!(
+            "{pre}verus! {{
+pub struct L {{ pub x: u64 }}
+impl PartialEq for L {{
+    #[verifier::fip]
+    fn eq(&self, o: &L) -> bool allocates 0 {{ self.x == o.x }}
+}}
+impl vstd::std_specs::cmp::PartialEqSpecImpl for L {{
+    open spec fn obeys_eq_spec() -> bool {{ false }}
+    closed spec fn eq_spec(&self, other: &L) -> bool {{ self.x == other.x }}
+}}
+unsafe impl FbipPartialEq for L {{}}
+unsafe impl FipPartialEq for L {{}}
+pub struct D {{ pub x: u64 }}
+impl PartialEq for D {{
+    fn eq(&self, o: &D) -> bool allocates 0 {{
+        let w: Vec<u8> = Vec::new();
+        let r = self.x == o.x;
+        drop(w);
+        r
+    }}
+}}
+impl vstd::std_specs::cmp::PartialEqSpecImpl for D {{
+    open spec fn obeys_eq_spec() -> bool {{ false }}
+    closed spec fn eq_spec(&self, other: &D) -> bool {{ self.x == other.x }}
+}}
+unsafe impl FbipPartialEq for D {{}}
+}}
+"
+        ),
+    )
+    .expect("write");
+    for (lib, checked) in [("ulib", false), ("plib", false), ("clib", true)] {
+        let file = format!("{lib}.rs");
+        let vir = format!("{lib}.vir");
+        let mut args = vec!["--crate-type=lib", file.as_str()];
+        if checked {
+            args.extend_from_slice(&["-V", "alloc-check"]);
+        }
+        args.extend_from_slice(&["--compile", "--export", vir.as_str()]);
+        let out = run_verus_raw(&args, dir);
+        assert!(out.status.success(), "{lib}:\n{}", String::from_utf8_lossy(&out.stderr));
+    }
+    let run = |name: &str, body: &str, deps: &[&str]| {
+        std::fs::write(dir.join(format!("{name}.rs")), format!("{pre}verus!{{ {body} }}\n"))
+            .expect("write");
+        let file = format!("{name}.rs");
+        let mut args = vec!["--crate-type=lib", file.as_str(), "-V", "alloc-check", "--compile"];
+        args.extend_from_slice(deps);
+        let out = run_verus_raw(&args, dir);
+        (out.status.success(), String::from_utf8_lossy(&out.stderr).to_string())
+    };
+    let ulib = ["--import", "ulib=ulib.vir", "--extern", "ulib=libulib.rlib"];
+    let plib = ["--import", "plib=plib.vir", "--extern", "plib=libplib.rlib"];
+    let clib = ["--import", "clib=clib.vir", "--extern", "clib=libclib.rlib"];
+    let generic = "#[verifier::fip]
+fn g<T: FipPartialEq>(a: &T, b: &T) -> bool { a != b }
+";
+    let not_accepted = |(ok, e): (bool, String)| {
+        assert!(!ok, "should be rejected:\n{}", e);
+        assert!(
+            e.contains("PartialEq` impl is not accepted: `")
+                && e.contains("::eq` must be checked by Verus and bounded by `allocates 0`"),
+            "unexpected:\n{}",
+            e
+        );
+    };
+    // through a bound
+    not_accepted(run(
+        "u_bound",
+        &format!("{generic}#[verifier::fip] fn h(a: &ulib::L, b: &ulib::L) -> bool {{ g(a, b) }}"),
+        &ulib,
+    ));
+    // through the marker of the closed type `ulib::L`: in a function that counts its
+    // deallocations, and in a fip function (where the compiled-program check would reject the
+    // call of `ulib::L::eq`, a function of another crate, too)
+    not_accepted(run(
+        "u_counted",
+        "fn c(a: &ulib::L, b: &ulib::L) -> bool allocates 0 deallocates 0 { a != b }",
+        &ulib,
+    ));
+    not_accepted(run(
+        "u_fip",
+        "#[verifier::fip] fn f(a: ulib::L, b: ulib::L) -> bool { a != b }",
+        &ulib,
+    ));
+    // a type visible only in its crate, whose values another crate can still compare
+    not_accepted(run(
+        "p_bound",
+        &format!(
+            "{generic}#[verifier::fip] fn h(x: u64, y: u64) -> bool {{ let p = plib::pair(x, y); g(&p.0, &p.1) }}"
+        ),
+        &plib,
+    ));
+    // a crate that is linked but not imported: its marker impls are not checked by Verus
+    let (ok, e) = run(
+        "n_bound",
+        &format!(
+            "#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExL(ulib::L);
+pub assume_specification [ulib::mk] (_0: u64) -> ulib::L;
+{generic}#[verifier::fip] fn h(x: u64, y: u64) -> bool {{ let a = ulib::mk(x); let b = ulib::mk(y); g(&a, &b) }}"
+        ),
+        &["--extern", "ulib=libulib.rlib"],
+    );
+    assert!(
+        !ok && e.contains(
+            "PartialEq` impl is not checked by Verus (every impl of it must be one that Verus checks)"
+        ),
+        "{}",
+        e
+    );
+    // the crate verified with -V alloc-check: both routes are accepted
+    let (ok, e) = run(
+        "c_ok",
+        &format!(
+            "{generic}#[verifier::fip] fn h(a: &clib::L, b: &clib::L) -> bool {{ g(a, b) }}
+fn c(a: &clib::L, b: &clib::L) -> bool allocates 0 deallocates 0 {{ a != b }}"
+        ),
+        &clib,
+    );
+    assert!(ok, "{}", e);
+    // but `FbipPartialEq` alone does not bound the deallocations of `clib::D`'s comparisons
+    let (ok, e) = run(
+        "c_fbip",
+        "fn c(a: &clib::D, b: &clib::D) -> bool allocates 0 deallocates 0 { a != b }",
+        &clib,
+    );
+    assert!(!ok && e.contains("postcondition not satisfied"), "{}", e);
+}
+
 // std's functions that compare their arguments (`contains`, `Option::eq`, `sort_unstable`, ...)
 // deallocate only if a comparison does: their `deallocates_when` conditions name the comparison
 // markers (`partial_eq_is_fip`, `ord_is_fip`, ...)
