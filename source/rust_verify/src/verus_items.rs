@@ -195,6 +195,9 @@ pub(crate) enum ArithItem {
 pub(crate) enum EqualityItem {
     Equal,
     SpecEq,
+    // `spec_eq_decimal`: `spec_eq` with both operands of one `Decimal` type, for an unsuffixed
+    // decimal literal operand
+    SpecEqDecimal,
     ExtEqual,
     ExtEqualDeep,
 }
@@ -489,6 +492,9 @@ pub(crate) enum VerusItem {
     BinaryOp(BinaryOpItem),
     UnaryOp(UnaryOpItem),
     Chained(ChainedItem),
+    // the `spec_chained_decimal_*` functions: like `Chained`, for a chain with an unsuffixed
+    // decimal literal, all of whose elements have one type
+    ChainedDecimal(ChainedItem),
     Assert(AssertItem),
     UseTypeInvariant,
     WithTriggers,
@@ -614,6 +620,7 @@ fn verus_items_map() -> Vec<(&'static str, VerusItem)> {
 
         ("verus::verus_builtin::equal",                   VerusItem::BinaryOp(BinaryOpItem::Equality(EqualityItem::Equal))),
         ("verus::verus_builtin::spec_eq",                 VerusItem::BinaryOp(BinaryOpItem::Equality(EqualityItem::SpecEq))),
+        ("verus::verus_builtin::spec_eq_decimal",         VerusItem::BinaryOp(BinaryOpItem::Equality(EqualityItem::SpecEqDecimal))),
         ("verus::verus_builtin::ext_equal",               VerusItem::BinaryOp(BinaryOpItem::Equality(EqualityItem::ExtEqual))),
         ("verus::verus_builtin::ext_equal_deep",          VerusItem::BinaryOp(BinaryOpItem::Equality(EqualityItem::ExtEqualDeep))),
 
@@ -651,6 +658,13 @@ fn verus_items_map() -> Vec<(&'static str, VerusItem)> {
         ("verus::verus_builtin::spec_chained_gt",         VerusItem::Chained(ChainedItem::Gt)),
         ("verus::verus_builtin::spec_chained_cmp",        VerusItem::Chained(ChainedItem::Cmp)),
         ("verus::verus_builtin::spec_chained_eq",         VerusItem::Chained(ChainedItem::Eq)),
+        ("verus::verus_builtin::spec_chained_decimal_value", VerusItem::ChainedDecimal(ChainedItem::Value)),
+        ("verus::verus_builtin::spec_chained_decimal_le", VerusItem::ChainedDecimal(ChainedItem::Le)),
+        ("verus::verus_builtin::spec_chained_decimal_lt", VerusItem::ChainedDecimal(ChainedItem::Lt)),
+        ("verus::verus_builtin::spec_chained_decimal_ge", VerusItem::ChainedDecimal(ChainedItem::Ge)),
+        ("verus::verus_builtin::spec_chained_decimal_gt", VerusItem::ChainedDecimal(ChainedItem::Gt)),
+        ("verus::verus_builtin::spec_chained_decimal_cmp", VerusItem::ChainedDecimal(ChainedItem::Cmp)),
+        ("verus::verus_builtin::spec_chained_decimal_eq", VerusItem::ChainedDecimal(ChainedItem::Eq)),
 
         ("verus::verus_builtin::assert_",                 VerusItem::Assert(AssertItem::Assert)),
         ("verus::verus_builtin::assert_by",               VerusItem::Assert(AssertItem::AssertBy)),

@@ -1451,6 +1451,21 @@ pub fn spec_eq<Lhs: SpecEq<Rhs>, Rhs>(_lhs: Lhs, _rhs: Rhs) -> bool {
     unimplemented!()
 }
 
+// `==` and `!=` in ghost code when an operand is an unsuffixed decimal literal, like `x == 1.5`
+// or `x != -0.5`: both operands have one type, so the literal takes the type of the other
+// operand, as it does in `x < 1.5`. With `spec_eq`, the literal's type would be ambiguous,
+// since every type has several `SpecEq<_>` impls.
+#[cfg(verus_keep_ghost)]
+#[rustc_diagnostic_item = "verus::verus_builtin::spec_eq_decimal"]
+#[allow(non_camel_case_types)]
+#[verifier::spec]
+pub fn spec_eq_decimal<hint_please_add_suffix_on_literal_like_100f32_or_100real: Decimal>(
+    _lhs: hint_please_add_suffix_on_literal_like_100f32_or_100real,
+    _rhs: hint_please_add_suffix_on_literal_like_100f32_or_100real,
+) -> bool {
+    unimplemented!()
+}
+
 pub trait SpecOrd<Rhs = Self> {
     #[cfg(verus_keep_ghost)]
     #[rustc_diagnostic_item = "verus::verus_builtin::SpecOrd::spec_lt"]
@@ -1624,6 +1639,78 @@ pub fn spec_chained_cmp(_chain: SpecChain) -> bool {
 #[rustc_diagnostic_item = "verus::verus_builtin::spec_chained_eq"]
 #[verifier::spec]
 pub fn spec_chained_eq<T: Chainable>(_left: SpecChain, _right: T) -> SpecChain {
+    unimplemented!()
+}
+
+// Chained comparisons with an unsuffixed decimal literal among the elements, like
+// `0.0 <= x < 1.5`: all elements have one type `T`, so each literal takes the type of the other
+// elements. (A chain of reals or of floats has one element type anyway; chains of integers,
+// which may mix integer types, use `SpecChain`.)
+pub struct SpecChainDecimal<T> {
+    data: PhantomData<T>,
+}
+
+#[cfg(verus_keep_ghost)]
+#[rustc_diagnostic_item = "verus::verus_builtin::spec_chained_decimal_value"]
+#[verifier::spec]
+pub fn spec_chained_decimal_value<T: Decimal>(_a: T) -> SpecChainDecimal<T> {
+    unimplemented!()
+}
+
+#[cfg(verus_keep_ghost)]
+#[rustc_diagnostic_item = "verus::verus_builtin::spec_chained_decimal_le"]
+#[verifier::spec]
+pub fn spec_chained_decimal_le<T: Decimal>(
+    _left: SpecChainDecimal<T>,
+    _right: T,
+) -> SpecChainDecimal<T> {
+    unimplemented!()
+}
+
+#[cfg(verus_keep_ghost)]
+#[rustc_diagnostic_item = "verus::verus_builtin::spec_chained_decimal_lt"]
+#[verifier::spec]
+pub fn spec_chained_decimal_lt<T: Decimal>(
+    _left: SpecChainDecimal<T>,
+    _right: T,
+) -> SpecChainDecimal<T> {
+    unimplemented!()
+}
+
+#[cfg(verus_keep_ghost)]
+#[rustc_diagnostic_item = "verus::verus_builtin::spec_chained_decimal_ge"]
+#[verifier::spec]
+pub fn spec_chained_decimal_ge<T: Decimal>(
+    _left: SpecChainDecimal<T>,
+    _right: T,
+) -> SpecChainDecimal<T> {
+    unimplemented!()
+}
+
+#[cfg(verus_keep_ghost)]
+#[rustc_diagnostic_item = "verus::verus_builtin::spec_chained_decimal_gt"]
+#[verifier::spec]
+pub fn spec_chained_decimal_gt<T: Decimal>(
+    _left: SpecChainDecimal<T>,
+    _right: T,
+) -> SpecChainDecimal<T> {
+    unimplemented!()
+}
+
+#[cfg(verus_keep_ghost)]
+#[rustc_diagnostic_item = "verus::verus_builtin::spec_chained_decimal_eq"]
+#[verifier::spec]
+pub fn spec_chained_decimal_eq<T: Decimal>(
+    _left: SpecChainDecimal<T>,
+    _right: T,
+) -> SpecChainDecimal<T> {
+    unimplemented!()
+}
+
+#[cfg(verus_keep_ghost)]
+#[rustc_diagnostic_item = "verus::verus_builtin::spec_chained_decimal_cmp"]
+#[verifier::spec]
+pub fn spec_chained_decimal_cmp<T: Decimal>(_chain: SpecChainDecimal<T>) -> bool {
     unimplemented!()
 }
 

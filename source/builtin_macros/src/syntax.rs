@@ -2717,6 +2717,19 @@ fn chain_count(expr: &Expr) -> u32 {
     }
 }
 
+/// Is `expr` an unsuffixed decimal literal like `1.5`, maybe negated or in parentheses?
+/// In ghost code such a literal becomes `spec_literal_decimal("1.5")`, whose type is left to
+/// type inference.
+fn is_unsuffixed_decimal_lit(expr: &Expr) -> bool {
+    match expr {
+        Expr::Lit(ExprLit { lit: Lit::Float(lit), .. }) => lit.suffix() == "",
+        Expr::Unary(ExprUnary { op: UnOp::Neg(_), expr, .. }) => is_unsuffixed_decimal_lit(expr),
+        Expr::Paren(paren) => is_unsuffixed_decimal_lit(&paren.expr),
+        Expr::Group(group) => is_unsuffixed_decimal_lit(&group.expr),
+        _ => false,
+    }
+}
+
 const ILLEGAL_CALLEES: &[&str] = &["forall", "exists", "choose"];
 
 impl Visitor {
@@ -2730,6 +2743,12 @@ impl Visitor {
             return false;
         }
         let mut rights: Vec<(Expr, &'static str, proc_macro2::Span)> = Vec::new();
+        // A chain with an unsuffixed decimal literal among its elements (`0.0 <= x < 1.5`) uses
+        // the `spec_chained_decimal_*` functions, which give all elements one type, so that the
+        // literal gets its type from the other elements.
+        let decimal_ok =
+            self.use_spec_traits && self.inside_ghost > 0 && !self.inside_pat_or_type();
+        let mut decimal = false;
 
         let mut cur_expr = take_expr(expr);
 
@@ -2749,6 +2768,7 @@ impl Visitor {
                 };
                 let left = *binary.left;
                 let mut right = *binary.right;
+                decimal |= decimal_ok && is_unsuffixed_decimal_lit(&right);
                 self.visit_expr_mut(&mut right);
                 rights.push((right, op, span));
 
@@ -2757,6 +2777,7 @@ impl Visitor {
                 panic!("chain_operators");
             }
         }
+        decimal |= decimal_ok && is_unsuffixed_decimal_lit(&cur_expr);
         self.visit_expr_mut(&mut cur_expr);
 
         self.inside_arith = inside_arith;
@@ -2769,15 +2790,26 @@ impl Visitor {
         // goal:
         //   spec_chained_cmp(spec_chained_le(spec_chained_le(spec_chained_le(spec_chained_value(e0), e1), e2), e3))
 
+        // `spec_chained_le` is `spec_chained_decimal_le` in a chain with a decimal literal
+        let chain_fn = |name: &str, span: proc_macro2::Span| {
+            if decimal {
+                Ident::new(&name.replacen("spec_chained_", "spec_chained_decimal_", 1), span)
+            } else {
+                Ident::new(name, span)
+            }
+        };
+
         let span = cur_expr.span();
-        let mut toks = quote_spanned_builtin!(verus_builtin, span => #verus_builtin::spec_chained_value(#cur_expr));
+        let value = chain_fn("spec_chained_value", span);
+        let mut toks =
+            quote_spanned_builtin!(verus_builtin, span => #verus_builtin::#value(#cur_expr));
         for (right, op, span) in rights.iter().rev() {
-            let ident = Ident::new(op, *span);
+            let ident = chain_fn(*op, *span);
             toks = quote_spanned_builtin!(verus_builtin, *span => #verus_builtin::#ident(#toks, #right));
         }
         let span = rights[0].2;
-        toks =
-            quote_spanned_builtin!(verus_builtin, span => #verus_builtin::spec_chained_cmp(#toks));
+        let cmp = chain_fn("spec_chained_cmp", span);
+        toks = quote_spanned_builtin!(verus_builtin, span => #verus_builtin::#cmp(#toks));
 
         *expr = Expr::Verbatim(toks);
 
@@ -3178,6 +3210,16 @@ impl Visitor {
             UnOp::Not(..) => InsideArith::Fixed,
             _ => InsideArith::None,
         };
+        // `-1.5`, with an unsuffixed decimal literal: keep the digits, since in ghost code,
+        // visiting the operand turns the literal into `spec_literal_decimal("1.5")`
+        let negated_decimal = match (&unary.op, &*unary.expr) {
+            (UnOp::Neg(_), Expr::Lit(ExprLit { lit: Lit::Float(lit), attrs }))
+                if lit.suffix() == "" && attrs.is_empty() =>
+            {
+                Some(lit.base10_digits().to_string())
+            }
+            _ => None,
+        };
 
         self.visit_expr_with_arith(expr, sub_inside_arith);
 
@@ -3193,6 +3235,17 @@ impl Visitor {
                     let arg = &unary.expr;
                     if let Expr::Lit(..) = &**arg {
                         // leave native Rust literal with native Rust negation
+                    } else if let Some(digits) = negated_decimal {
+                        // The operand is now `spec_literal_decimal("1.5")`. Fold the sign into
+                        // the literal, `spec_literal_decimal("-1.5")`, instead of
+                        // `(spec_literal_decimal("1.5")).spec_neg()`: a method call needs the
+                        // literal's type first (E0282), and that type often comes only from
+                        // where the value goes (`let a: f32 = -1.5;`, `x == -1.5`).
+                        // The value is the same: a float literal string is rounded as its
+                        // magnitude and then negated, and real `-1.5` is `0.0 - 1.5`.
+                        // (`base10_digits()` never carries a sign, so `digits` is the magnitude)
+                        let n = format!("-{}", digits);
+                        *expr = quote_verbatim!(verus_builtin, span, attrs => #verus_builtin::spec_literal_decimal(#n));
                     } else {
                         *expr = quote_verbatim!(span, attrs => (#arg).spec_neg());
                     }
@@ -3250,6 +3303,14 @@ impl Visitor {
             | BinOp::Shr(..) => InsideArith::Fixed,
             _ => InsideArith::None,
         };
+        // An unsuffixed decimal literal operand (`x == 1.5`, `2.5 > x`) becomes
+        // `spec_literal_decimal`, whose type has to come from the other operand (see below)
+        let (decimal_left, decimal_right) =
+            if self.use_spec_traits && self.inside_ghost > 0 && !self.inside_pat_or_type() {
+                (is_unsuffixed_decimal_lit(&binary.left), is_unsuffixed_decimal_lit(&binary.right))
+            } else {
+                (false, false)
+            };
 
         self.visit_expr_with_arith(expr, sub_inside_arith);
 
@@ -3339,7 +3400,36 @@ impl Visitor {
             let attrs = &binary.attrs;
             let left = &binary.left;
             let right = &binary.right;
+            // With `spec_eq`, a literal's type would be ambiguous (E0283: every type has
+            // several `SpecEq<_>` impls); `spec_eq_decimal` gives both operands one type.
+            let decimal_eq = decimal_left || decimal_right;
+            // A method call needs the type of its receiver first (E0282), so a literal on the
+            // left of an ordering goes to the right: `2.5 > x` is `x < 2.5`. (A literal has no
+            // effects, so the order of evaluation does not change.)
+            let swap = decimal_left && !decimal_right;
             match binary.op {
+                BinOp::Eq(..) if decimal_eq => {
+                    *expr = quote_verbatim!(verus_builtin, span, attrs => #verus_builtin::spec_eq_decimal(#left, #right));
+                }
+                BinOp::Ne(..) if decimal_eq => {
+                    *expr = quote_verbatim!(verus_builtin, span, attrs => ! #verus_builtin::spec_eq_decimal(#left, #right));
+                }
+                BinOp::Le(..) if swap => {
+                    let right = quote_spanned! { right.span() => (#right) };
+                    *expr = quote_verbatim!(span, attrs => #right.spec_ge(#left));
+                }
+                BinOp::Lt(..) if swap => {
+                    let right = quote_spanned! { right.span() => (#right) };
+                    *expr = quote_verbatim!(span, attrs => #right.spec_gt(#left));
+                }
+                BinOp::Ge(..) if swap => {
+                    let right = quote_spanned! { right.span() => (#right) };
+                    *expr = quote_verbatim!(span, attrs => #right.spec_le(#left));
+                }
+                BinOp::Gt(..) if swap => {
+                    let right = quote_spanned! { right.span() => (#right) };
+                    *expr = quote_verbatim!(span, attrs => #right.spec_lt(#left));
+                }
                 BinOp::Eq(..) => {
                     *expr = quote_verbatim!(verus_builtin, span, attrs => #verus_builtin::spec_eq(#left, #right));
                 }

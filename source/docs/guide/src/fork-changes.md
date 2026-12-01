@@ -198,6 +198,13 @@ The new checks run only when their option is given (`-V alloc-check`, `-V alloc-
 * **vstd.** Besides the modules above, the std specifications carry `allocates` bounds, and
   `vstd::std_specs::ptr` specifies `ptr::NonNull` (taken from upstream pull request #3258, which
   was not merged at the base commit).
+* **Unsuffixed decimal literals in ghost code.** A literal like `1.5`, whose type (`real`, `f32`,
+  `f64`) comes from type inference, now also works negated (`let a: f32 = -1.5;`: the sign is part
+  of the literal, so `-0.0` is negative zero), with `==` and `!=` (`x == -1.5`: both operands have
+  one type), on the left of `<`, `<=`, `>`, `>=` (`2.5 > x` is `x < 2.5`), and in a chain
+  (`0.0 <= r < 1.0`: all elements have one type). Type inference rejected each of these forms
+  before (E0282, E0283), so no program that was accepted changes meaning. A literal still needs a
+  suffix when nothing else gives its type (`1.5 == 1.5`, `2.0 * x`). (Proposed upstream too.)
 
 ## Tools and tests
 

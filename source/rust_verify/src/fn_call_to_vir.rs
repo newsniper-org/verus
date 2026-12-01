@@ -675,6 +675,13 @@ fn verus_item_to_vir<'tcx, 'a>(
                     mk_expr(ExprX::Const(Constant::Float64(f64::to_bits(f))))
                 }
                 TypX::Real => {
+                    // The syntax macro folds the sign of a negated literal into the string
+                    // (`-1.5` is `spec_literal_decimal("-1.5")`). A `Constant::Real` has no sign,
+                    // so a negative literal is `0.0 - 1.5`, which is what `spec_neg` makes.
+                    let (negative, s) = match s.strip_prefix('-') {
+                        Some(abs) => (true, abs),
+                        None => (false, &*s),
+                    };
                     let is_valid_real = s.chars().all(|c| c.is_ascii_digit() || c == '.')
                         && s.chars().filter(|c| *c == '.').count() == 1
                         && !s.starts_with(".")
@@ -685,7 +692,17 @@ fn verus_item_to_vir<'tcx, 'a>(
                             "real literal must be digits, followed by a decimal point, followed by digits",
                         );
                     }
-                    mk_expr(ExprX::Const(Constant::Real(s.to_string())))
+                    let abs = mk_expr(ExprX::Const(Constant::Real(s.to_string())))?;
+                    if negative {
+                        let zero = mk_expr(ExprX::Const(Constant::Real("0.0".to_string())))?;
+                        mk_expr(ExprX::Binary(
+                            BinaryOp::RealArith(vir::ast::RealArithOp::Sub),
+                            zero,
+                            abs,
+                        ))
+                    } else {
+                        Ok(abs)
+                    }
                 }
                 _ => {
                     return err_span(
@@ -2058,7 +2075,7 @@ fn verus_item_to_vir<'tcx, 'a>(
                 }
             }
         }
-        VerusItem::Chained(chained_item) => {
+        VerusItem::Chained(chained_item) | VerusItem::ChainedDecimal(chained_item) => {
             record_spec_fn(bctx, expr);
             let vir_args = mk_vir_args(bctx, &args)?;
             match chained_item {
@@ -2267,7 +2284,7 @@ fn verus_item_to_vir<'tcx, 'a>(
         VerusItem::BinaryOp(BinaryOpItem::Equality(equ_item)) => {
             record_spec_fn(bctx, expr);
 
-            if matches!(equ_item, EqualityItem::SpecEq) {
+            if matches!(equ_item, EqualityItem::SpecEq | EqualityItem::SpecEqDecimal) {
                 let t1 = typ_of_expr_adjusted(bctx, args[0].span, &args[0].hir_id)?;
                 let t2 = typ_of_expr_adjusted(bctx, args[1].span, &args[1].hir_id)?;
                 // REVIEW: there's some code that (harmlessly) uses == on types that are
@@ -2784,6 +2801,7 @@ fn uncompilable_verus_fn(verus_item: &VerusItem) -> bool {
         | VerusItem::UnaryOp(_)
         | VerusItem::BinaryOp(_)
         | VerusItem::Chained(_)
+        | VerusItem::ChainedDecimal(_)
         | VerusItem::UseTypeInvariant
         | VerusItem::WithTriggers
         | VerusItem::OpenInvariantBlock(_)
