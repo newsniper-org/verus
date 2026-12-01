@@ -2013,6 +2013,13 @@ where
                 let bound = GenericBoundX::ConstTyp(t1, t2);
                 bounds.push(Arc::new(bound));
             }
+            ClauseKind::UnstableFeature(_) => {
+                // fork: `#[unstable_feature_bound(..)]` restricts which crates may use the item,
+                // not which types it applies to (see `remove_ignored_trait_bounds_from_predicates`).
+                // (Reached for an impl such as core's `impl From<u8> for f16` once an
+                // `assume_specification` specifies its method: `collect_external_trait_impls`
+                // translates the impl.)
+            }
             _ => {
                 return err_span(*span, "Verus does not currently support this type of bound");
             }
