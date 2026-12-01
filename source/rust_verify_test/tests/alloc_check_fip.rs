@@ -1459,6 +1459,62 @@ test_verify_one_file_with_options! {
     } => Ok(())
 }
 
+// A marker impl for a type without type parameters counts in every function, as if it had the
+// marker as a bound: so the provided methods of the operator trait (`ne` here: `L`'s impl does not
+// define it, so the call has no impl to resolve to) can be called at that type
+test_verify_one_file_with_options! {
+    #[test] fip_closed_op_markers ["vstd", "-V alloc-check"] => verus_code! {
+        use vstd::prelude::*;
+        use vstd::alloc_check::*;
+
+        pub struct L { pub x: u64 }
+        impl PartialEq for L {
+            #[verifier::fip]
+            fn eq(&self, o: &L) -> bool allocates 0 { self.x == o.x }
+        }
+        impl vstd::std_specs::cmp::PartialEqSpecImpl for L {
+            open spec fn obeys_eq_spec() -> bool { true }
+            open spec fn eq_spec(&self, other: &L) -> bool { self.x == other.x }
+        }
+        unsafe impl FbipPartialEq for L {}
+        unsafe impl FipPartialEq for L {}
+
+        #[verifier::fip]
+        fn ne(a: L, b: L) -> (r: bool)
+            ensures r == (a.x != b.x)
+        {
+            a != b
+        }
+
+        fn ne_counted(a: L, b: L) -> bool
+            allocates 0
+            deallocates 0
+        {
+            a != b
+        }
+    } => Ok(())
+}
+
+test_verify_one_file_with_options! {
+    #[test] fip_closed_op_markers_missing_rejected ["vstd", "-V alloc-check"] => verus_code! {
+        use vstd::prelude::*;
+        use vstd::alloc_check::*;
+
+        pub struct L { pub x: u64 }
+        impl PartialEq for L {
+            #[verifier::fip]
+            fn eq(&self, o: &L) -> bool allocates 0 { self.x == o.x }
+        }
+        // (only `FbipPartialEq`: the methods allocate nothing, but may deallocate)
+        unsafe impl FbipPartialEq for L {}
+
+        #[verifier::fip]
+        fn ne(a: L, b: L) -> bool {
+            a != b
+        }
+    } => Err(err) => assert_vir_error_msg(err, "is a trait method whose implementation is not known here")
+}
+
 test_verify_one_file_with_options! {
     #[test] fip_op_markers_missing_rejected ["vstd", "-V alloc-check"] => verus_code! {
         use vstd::prelude::*;

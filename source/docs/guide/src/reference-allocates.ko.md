@@ -831,6 +831,27 @@ impl이 정의하지 않은 메서드는 `core`가 제공하는 본문을 실행
 다른 표시 trait처럼, `verus!` 밖의 impl이나
 `-V alloc-check`로 검증하지 않은 crate의 impl은 거부합니다.
 
+타입 매개변수가 없는 타입의 표시 trait impl(`unsafe impl FipPartialEq for L {}`, vstd의 `u32`용 impl 등)은
+모든 함수에서 그 함수가 그것을 bound로 가진 것처럼(`where L: FipPartialEq`) 셉니다. 이것은 trait이 제공하고
+impl은 정의하지 않은 메서드(`PartialEq::ne`, `PartialOrd::lt`, `le`, `gt`, `ge` 등)에서 중요합니다. 구체
+타입에서 그런 메서드를 부르면 풀어 갈 impl이 없어서, 표시 trait이 없으면 fip 함수는 그 호출을 할 수 없고
+`allocates`나 `deallocates` 상한이 있는 함수는 그 호출을 제한할 수 없습니다.
+
+```rust
+// `L`의 `PartialEq` impl은 `eq`만 정의하고, `unsafe impl FipPartialEq for L {}`가 있음
+#[verifier::fip]
+fn ne(a: L, b: L) -> bool {
+    a != b
+}
+```
+
+이것이 신뢰하는 것은 bound가 신뢰하는 것과 똑같습니다. impl은 import를 포함한 crate 전체에서 가져오고, 거기서
+위 규칙이 vstd 밖의 impl을 모두 받아들인 뒤입니다. 그래서 `verus!` 밖의 impl이나 `-V alloc-check`로 검증하지
+않은 crate의 impl이 있으면 어느 쪽이든 crate가 거부되고, 믿고 받는 impl은 vstd의 것뿐입니다. (vstd의
+`Option<T>`용, 참조용 impl처럼 타입 매개변수가 있는 impl은 세지 않습니다. 그런 타입에는 여전히 bound가
+필요합니다.)
+
+
 `Ord`가 제공하는 `max`, `min`, `clamp`는 `Self`의 값을 drop합니다. 그래서 `FbipOrd`에는 `AllocFreeDrop`이,
 `FipOrd`에는 `NoDeallocDrop`이 필요합니다. 그리고 엄격한 함수는 이 셋을 표시 trait을 통해 부를 수
 없습니다(거기서는 타입 매개변수의 소멸자를 알 수 없기 때문입니다). `Clone`이 제공하는 `clone_from`

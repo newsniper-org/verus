@@ -395,6 +395,8 @@ pub struct Verifier {
     created_log_dir: Arc<std::sync::Mutex<Option<std::path::PathBuf>>>,
     created_solver_log_dir: Arc<std::sync::Mutex<Option<std::path::PathBuf>>>,
     pub(crate) vir_crate: Option<Krate>,
+    /// -V alloc-check: the operator markers of closed types (`GlobalCtx::closed_op_markers`)
+    closed_op_markers: vir::alloc_check::ClosedOpMarkers,
     crate_id: Option<CrateId>,
     air_no_span: Option<vir::messages::Span>,
     span_resolver: Option<vir::vir_observer::SpanResolver>,
@@ -618,6 +620,7 @@ impl Verifier {
             created_log_dir: Arc::new(std::sync::Mutex::new(None)),
             created_solver_log_dir: Arc::new(std::sync::Mutex::new(None)),
             vir_crate: None,
+            closed_op_markers: Arc::new(Vec::new()),
             crate_id: None,
             air_no_span: None,
             span_resolver: None,
@@ -680,6 +683,7 @@ impl Verifier {
             created_log_dir: self.created_log_dir.clone(),
             created_solver_log_dir: self.created_solver_log_dir.clone(),
             vir_crate: self.vir_crate.clone(),
+            closed_op_markers: self.closed_op_markers.clone(),
             crate_id: self.crate_id.clone(),
             air_no_span: self.air_no_span.clone(),
             span_resolver: self.span_resolver.clone(),
@@ -2655,6 +2659,7 @@ impl Verifier {
             self.args.no_bv_simplify,
             self.args.report_long_running,
         )?;
+        global_ctx.closed_op_markers = self.closed_op_markers.clone();
         // (the erase compile checks the MIR, unless it is skipped: see driver.rs)
         global_ctx.alloc_dyn_drops_on_mir = self.args.alloc_check
             && !self.args.check_api_safety
@@ -3419,6 +3424,7 @@ impl Verifier {
         .map_err(map_err_diagnostics)?;
 
         let merged_crate = query.get_merged_crate().map_err(map_query_err)?;
+        self.closed_op_markers = query.get_closed_op_markers().map_err(map_query_err)?;
         {
             // The functions of this crate that count their deallocations (their own `deallocates`
             // bound, or their trait method declaration's), with the implicit drops that the

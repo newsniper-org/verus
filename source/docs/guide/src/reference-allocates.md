@@ -888,6 +888,28 @@ checks with `allocates 0` and the attributes of a level, so the markers up to th
 As for the other markers, an impl outside
 `verus!`, or in a crate that was not verified with `-V alloc-check`, is rejected.
 
+A marker impl for a type without type parameters (`unsafe impl FipPartialEq for L {}`, or vstd's
+for `u32`) counts in every function as if the function had it as a bound (`where L:
+FipPartialEq`). This matters for the methods that a trait provides and an impl does not define,
+such as `PartialEq::ne` and `PartialOrd::lt`, `le`, `gt` and `ge`: a call of one at a concrete
+type has no impl to resolve to, so without the marker a fip function could not make it, and a
+function with an `allocates` or `deallocates` bound could not bound it.
+
+```rust
+// `L`'s `PartialEq` impl defines only `eq`, and `unsafe impl FipPartialEq for L {}`
+#[verifier::fip]
+fn ne(a: L, b: L) -> bool {
+    a != b
+}
+```
+
+This trusts exactly what the bound trusts. The impls are taken from the whole crate with its
+imports, where the rule above has accepted every one outside vstd: so an impl outside `verus!`, or
+in a crate that was not verified with `-V alloc-check`, makes the crate be rejected either way,
+and the only impls taken on trust are vstd's. (An impl with type parameters, such as vstd's for
+`Option<T>` and for references, is not counted: for those types the bound is still needed.)
+
+
 `Ord`'s provided `max`, `min` and `clamp` drop a value of `Self`. So `FbipOrd` needs
 `AllocFreeDrop` and `FipOrd` needs `NoDeallocDrop`, and a strict function cannot call them
 through a marker (the destructor of a type parameter is not known there). The same holds for

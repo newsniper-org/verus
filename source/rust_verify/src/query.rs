@@ -74,7 +74,8 @@ pub(crate) struct State<'tcx> {
     /// Crate that can be exported
     cache_exportable_crate: Option<Res<Krate>>,
     /// Crate with trait demotion, resolution inference, merged with imported crates and pruned
-    cache_merged_crate: Option<Res<(Krate, Arc<WarningCtx>, Arc<DropSites>)>>,
+    cache_merged_crate:
+        Option<Res<(Krate, Arc<WarningCtx>, Arc<DropSites>, vir::alloc_check::ClosedOpMarkers)>>,
 
     /// Errors found along the way
     pub encountered_blocking_vir_error: bool,
@@ -644,7 +645,15 @@ impl<'tcx> Query<'tcx> {
         Ok(cache_or_compute!(self, cache_merged_crate, _compute_merged_crate())?.2)
     }
 
-    pub fn _compute_merged_crate(&self) -> Res<(Krate, Arc<WarningCtx>, Arc<DropSites>)> {
+    /// -V alloc-check: the operator markers of closed types, from the merged crate before pruning
+    /// (see `vir::alloc_check::closed_op_marker_impls`)
+    pub fn get_closed_op_markers(&self) -> Res<vir::alloc_check::ClosedOpMarkers> {
+        Ok(cache_or_compute!(self, cache_merged_crate, _compute_merged_crate())?.3)
+    }
+
+    pub fn _compute_merged_crate(
+        &self,
+    ) -> Res<(Krate, Arc<WarningCtx>, Arc<DropSites>, vir::alloc_check::ClosedOpMarkers)> {
         let pre_crate = self.get_pre_crate()?;
         let _flush = pre_crate.ctxt.flush_diagnostics_on_drop(&*self.reporter);
         let krate = self.get_exportable_crate()?;
@@ -668,6 +677,7 @@ impl<'tcx> Query<'tcx> {
             false,
             false,
         );
+        let mut closed_op_markers: vir::alloc_check::ClosedOpMarkers = Arc::new(Vec::new());
         if self.args.alloc_check {
             // (checked on the whole merged crate: an imported impl can matter here without being
             // in the pruned crate. Restricting it to the traits the pruned crate mentions is not
@@ -677,6 +687,9 @@ impl<'tcx> Query<'tcx> {
                 .map_err(|e| self.emit_error(e))?;
             check_impls_outside_vir(&pre_crate.ctxt, &unpruned_crate)
                 .map_err(|e| self.emit_error(e))?;
+            // (from the same crate, whose marker impls were just checked: the pruned crate keeps
+            // a marker impl only if something names its trait)
+            closed_op_markers = vir::alloc_check::closed_op_marker_impls(&unpruned_crate);
         }
         if self.args.fip_lint {
             for msg in vir::fip_lint::lint_krate(&unpruned_crate) {
@@ -729,7 +742,7 @@ impl<'tcx> Query<'tcx> {
 
         vir::well_formed::check_crate_merged(&krate).map_err(|e| self.emit_error(e))?;
 
-        Ok((krate, Arc::new(new_warning_ctx), Arc::new(drop_sites)))
+        Ok((krate, Arc::new(new_warning_ctx), Arc::new(drop_sites), closed_op_markers))
     }
 
     //// Erasure modes

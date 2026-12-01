@@ -100,6 +100,10 @@ pub struct GlobalCtx {
     /// -V alloc-check: the closures whose types rustc found `Copy`, by the paths of the
     /// datatypes that stand for them (set by ast_simplify)
     pub(crate) alloc_copy_closures: Arc<std::collections::HashSet<crate::ast::Path>>,
+    /// -V alloc-check: the operator markers of closed types (`alloc_check::closed_op_marker_impls`,
+    /// computed on the merged crate before pruning, and set by rust_verify), which every
+    /// function counts as if it had them as bounds
+    pub closed_op_markers: crate::alloc_check::ClosedOpMarkers,
     pub axiom_usage_info: bool,
     pub no_bv_simplify: bool,
     pub report_long_running: bool,
@@ -830,6 +834,7 @@ impl GlobalCtx {
             alloc_datatypes: Arc::new(alloc_datatypes),
             alloc_exec_typs: Arc::new(HashMap::new()),
             alloc_copy_closures: Arc::new(std::collections::HashSet::new()),
+            closed_op_markers: Arc::new(Vec::new()),
             axiom_usage_info,
             no_bv_simplify,
             report_long_running,
@@ -872,6 +877,7 @@ impl GlobalCtx {
             alloc_datatypes: self.alloc_datatypes.clone(),
             alloc_exec_typs: self.alloc_exec_typs.clone(),
             alloc_copy_closures: self.alloc_copy_closures.clone(),
+            closed_op_markers: self.closed_op_markers.clone(),
             axiom_usage_info: self.axiom_usage_info,
             no_bv_simplify: self.no_bv_simplify,
             report_long_running: self.report_long_running,

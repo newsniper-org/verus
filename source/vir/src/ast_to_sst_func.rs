@@ -1093,6 +1093,8 @@ pub fn func_def_to_sst(
         state.alloc_counter = Some(counter.clone());
         state.fip = function.x.attrs.fip;
         state.op_markers = crate::alloc_check::op_marker_bounds(&function.x.typ_bounds);
+        // (and the markers of closed types, as if they were bounds: `closed_op_marker_impls`)
+        state.op_markers.extend(ctx.global.closed_op_markers.iter().cloned());
         let le = |a: Exp, b: Exp| {
             SpannedTyped::new(
                 &b.span.clone(),

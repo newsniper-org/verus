@@ -294,6 +294,43 @@ pub(crate) fn op_marker_covers_call(
     op_marker_covers_call(markers, trait_path, &Arc::new(stripped), level)
 }
 
+/// The operator markers that hold for closed types: those of the marker impls without type
+/// parameters (`unsafe impl FipPartialEq for L {}`, vstd's for the primitive types), with the
+/// markers they imply, as `op_marker_bounds` gives them for a bound. Every function counts them
+/// as if it had the bound (`where L: FipPartialEq`), so that a call of an operator trait's method
+/// at such a type is covered also when it has no impl to resolve to: the provided methods (`ne`,
+/// `lt`, `le`, `gt`, `ge`) that the type's impl does not define.
+///
+/// This trusts nothing that the bound does not: it is computed on the whole merged crate, where
+/// `check_op_marker_impls` accepts every marker impl outside vstd only if it is checked, and
+/// vstd's impls are trusted either way. (A type of another crate that has a marker impl only
+/// outside VIR is rejected by `check_impls_outside_vir` in rust_verify.)
+pub fn closed_op_marker_impls(krate: &Krate) -> ClosedOpMarkers {
+    let mut bounds: Vec<crate::ast::GenericBound> = Vec::new();
+    for imp in krate.trait_impls.iter() {
+        if op_marker(&imp.x.trait_path).is_none() || !imp.x.typ_params.is_empty() {
+            continue;
+        }
+        let closed = imp.x.trait_typ_args.iter().all(|t| {
+            crate::ast_visitor::typ_visitor_check(t, &mut |t: &Typ| match &**t {
+                TypX::TypParam(_) => Err(()),
+                _ => Ok(()),
+            })
+            .is_ok()
+        });
+        if closed {
+            bounds.push(Arc::new(GenericBoundX::Trait(
+                TraitId::Path(imp.x.trait_path.clone()),
+                imp.x.trait_typ_args.clone(),
+            )));
+        }
+    }
+    Arc::new(op_marker_bounds(&Arc::new(bounds)))
+}
+
+/// The result of `closed_op_marker_impls`
+pub type ClosedOpMarkers = Arc<Vec<(Typs, &'static str, OpLevel)>>;
+
 /// Marker rule: `unsafe impl FbipOp for X` (`FipOp`, `FipStrictOp`) is accepted only if `X`'s
 /// `Op` impl (for the same type, written the same way) is one that Verus checks, and each method
 /// it defines is bounded by `allocates 0` (and is `#[verifier::fip]`, `#[verifier::fip(strict)]`).

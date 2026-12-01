@@ -2709,6 +2709,7 @@ pub fn simplify_krate(ctx: &mut GlobalCtx, krate: &Krate) -> Result<Krate, VirEr
         conflict_only_assoc_type_impls: conflict_only_assoc_type_impls.clone(),
     });
     let alloc_dyn_drops_on_mir = ctx.alloc_dyn_drops_on_mir;
+    let closed_op_markers = ctx.closed_op_markers.clone();
     *ctx = crate::context::GlobalCtx::new(
         &krate,
         ctx.crate_name.clone(),
@@ -2729,6 +2730,8 @@ pub fn simplify_krate(ctx: &mut GlobalCtx, krate: &Krate) -> Result<Krate, VirEr
     ctx.alloc_exec_typs = Arc::new(alloc_exec_typs);
     ctx.alloc_copy_closures = Arc::new(copy_closures);
     ctx.alloc_dyn_drops_on_mir = alloc_dyn_drops_on_mir;
+    // (set by rust_verify before simplification; `GlobalCtx::new` starts it empty)
+    ctx.closed_op_markers = closed_op_markers;
     Ok(krate)
 }
 
