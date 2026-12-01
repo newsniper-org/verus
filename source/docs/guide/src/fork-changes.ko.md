@@ -195,6 +195,9 @@ tactic 관련 기능을 예제를 따라 한 단계씩 익히려면 [따라 하�
   - 자원 계산이 다릅니다. 같은 질의에 5.x는 rlimit을 중앙값으로 약 1.2배 씁니다. rlimit에 가까운 증명은 더 큰
     rlimit이 필요할 수 있습니다.
   - 4.16.0이 찾던 증명 중 일부는 5.x에서 힌트가 더 필요했습니다. vstd, 시험, 예제의 것에는 넣었습니다.
+  - 5.4.2는 아직 정식으로 나오지 않았습니다. 나올 때까지 `tools/get-z3.sh`는 Z3의 5.4.2 nightly 빌드를 받습니다.
+    이 빌드는 매일 바뀌므로, Verus를 시험한 빌드(Z3 커밋 433f6dc, 2026-12-01)와 다른 빌드를 받으면 script가
+    경고합니다. nightly의 Linux x64 빌드는 glibc 2.43이 필요합니다(Ubuntu 24.04에서는 실행되지 않습니다).
 * **float와 target.** float 명세는 연산마다 따로 반올림하는 IEEE 754 산술을 가정합니다. 검증하는 crate에 float
   타입(`f16`, `f32`, `f64`)이 있으면(Verus 코드 어디든, 명세에만 있어도) Verus가 rustc의 target, 켜진 target
   feature, cfg 집합을 읽고 crate마다 한 번 알립니다.
