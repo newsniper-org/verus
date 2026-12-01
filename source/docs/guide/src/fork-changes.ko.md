@@ -213,6 +213,8 @@ tactic 관련 기능을 예제를 따라 한 단계씩 익히려면 [따라 하�
   - SSE2가 없고 soft-float도 아닌 x86, x86-64(i586 target들, 또는 `-C target-feature=-sse2`)는 오류입니다. 여기서는
     x87 FPU가 float을 계산합니다. Rust의 platform support 문서는 이 floating point가 IEEE 754를 따르지 않는다고
     적습니다("in particular when it comes to rounding and NaN payload bits").
+  - rustc가 `cfg(target_has_reliable_f16)`와 `cfg(target_has_reliable_f16_math)`를 둘 다 켜지 않은 target의 `f16`은
+    오류입니다(브랜치 `fip+float`).
   - PowerPC SPE, m68k, 단정밀도 FPU가 있는 Xtensa, FPU가 있는 C-SKY, Hexagon, AMD GPU(모두 tier 3)는 경고입니다.
     이들의 floating point는 확인하지 않았습니다.
 
