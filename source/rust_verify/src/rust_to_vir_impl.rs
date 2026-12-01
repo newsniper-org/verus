@@ -416,33 +416,82 @@ pub(crate) fn translate_impl<'tcx>(
                 ]);
             }
             // StructuralPartialEq is a safe marker that can be implemented by hand.
-            // Check the actual PartialEq impl's expansion, not an automatically_derived
+            // Check the actual PartialEq impls' expansion, not an automatically_derived
             // attribute, which can also be written by hand.
+            //
+            // Exec `==` is SMT equality only for a comparison of a `Structural` type with itself,
+            // so every `PartialEq` impl that can be used for such a comparison must be the
+            // built-in derive (and there must be a derived one). Checking only the impl that
+            // applies at `S<!>` let `unsafe impl Structural for S<NotEq>` through next to a
+            // hand-written `impl PartialEq for S<NotEq>` (the derive's `T: PartialEq` does not
+            // hold for `NotEq`): exec `==` became SMT equality, and `ensures false` verified.
+            // A hand-written impl is accepted when its `Self` and `Rhs` cannot be the same type
+            // (`impl PartialEq<S<u16>> for S<u8>`), or when no instance it covers can be
+            // `Structural` (`impl PartialEq for S<NoEq>` with `NoEq` not `Structural`). A
+            // `PartialEq` impl for an instance of `S` can only be in `S`'s crate or in core
+            // (orphan rules), so this crate sees them all.
             let partial_eq = ctxt.tcx.lang_items().eq_trait().expect("PartialEq trait");
-            let trait_ref = rustc_middle::ty::TraitRef::new(
-                ctxt.tcx,
-                partial_eq,
-                [ty_applied_never, ty_applied_never],
-            );
-            let typing_env = TypingEnv::post_analysis(ctxt.tcx, impl_def_id);
-            let derived_partial_eq = match ctxt
-                .tcx
-                .codegen_select_candidate(PseudoCanonicalInput { typing_env, value: trait_ref })
-            {
-                Ok(rustc_middle::traits::ImplSource::UserDefined(u)) => {
-                    let expansion = ctxt.tcx.def_span(u.impl_def_id).ctxt().outer_expn_data();
-                    match (expansion.kind, expansion.macro_def_id) {
-                        (ExpnKind::Macro(MacroKind::Derive, _), Some(macro_id)) => {
-                            rustc_hir::find_attr!(ctxt.tcx, macro_id,
-                                RustcBuiltinMacro { builtin_name, .. } =>
-                                    builtin_name.unwrap_or_else(|| ctxt.tcx.item_name(macro_id))
-                            ) == Some(sym::PartialEq)
-                        }
-                        _ => false,
+            let is_derived_partial_eq = |impl_id: rustc_span::def_id::DefId| -> bool {
+                let expansion = ctxt.tcx.def_span(impl_id).ctxt().outer_expn_data();
+                match (expansion.kind, expansion.macro_def_id) {
+                    (ExpnKind::Macro(MacroKind::Derive, _), Some(macro_id)) => {
+                        rustc_hir::find_attr!(ctxt.tcx, macro_id,
+                            RustcBuiltinMacro { builtin_name, .. } =>
+                                builtin_name.unwrap_or_else(|| ctxt.tcx.item_name(macro_id))
+                        ) == Some(sym::PartialEq)
                     }
+                    _ => false,
                 }
-                _ => false,
             };
+            let structural_trait = *ctxt
+                .verus_items
+                .name_to_id
+                .get(&VerusItem::Marker(MarkerItem::Structural))
+                .expect("Structural");
+            // (can this hand-written impl compare a type with itself, for a type that may be
+            // `Structural`? Its type parameters are inference variables, and its where-clauses
+            // are ignored, which only makes this answer yes more often)
+            let may_compare_structural_self = |impl_id: rustc_span::def_id::DefId| -> bool {
+                use crate::rustc_infer::infer::TyCtxtInferExt;
+                use crate::rustc_trait_selection::infer::InferCtxtExt as _;
+                use crate::rustc_trait_selection::traits::query::evaluate_obligation::InferCtxtExt as _;
+                let tcx = ctxt.tcx;
+                let infcx =
+                    tcx.infer_ctxt().build(rustc_middle::ty::TypingMode::non_body_analysis());
+                let args = infcx.fresh_args_for_item(tcx.def_span(impl_id), impl_id);
+                let trait_ref =
+                    tcx.impl_trait_ref(impl_id).instantiate(tcx, args).skip_normalization();
+                let (self_ty, rhs_ty) = (trait_ref.args.type_at(0), trait_ref.args.type_at(1));
+                let param_env = rustc_middle::ty::ParamEnv::empty();
+                if !infcx.can_eq(param_env, self_ty, rhs_ty) {
+                    return false;
+                }
+                let structural = rustc_middle::ty::TraitRef::new(tcx, structural_trait, [self_ty]);
+                let obligation = rustc_infer::traits::Obligation::new(
+                    tcx,
+                    rustc_infer::traits::ObligationCause::dummy(),
+                    param_env,
+                    structural,
+                );
+                infcx.predicate_may_hold(&obligation)
+            };
+            let mut derived_partial_eq = false;
+            for impl_id in ctxt.tcx.non_blanket_impls_for_ty(partial_eq, ty) {
+                if is_derived_partial_eq(impl_id) {
+                    derived_partial_eq = true;
+                } else if may_compare_structural_self(impl_id) {
+                    return Err(vec![
+                        vir_err_span_str(
+                            item.span,
+                            "`Structural` requires the `PartialEq` impls that can compare an instance of the type with itself to be the built-in derived one",
+                        )
+                        .secondary_label(
+                            &ctxt.spans.to_air_span(ctxt.tcx.def_span(impl_id)),
+                            "this `PartialEq` impl is not derived, and can compare a `Structural` instance with itself",
+                        ),
+                    ]);
+                }
+            }
             if !derived_partial_eq {
                 return err_span_vec(
                     item.span,

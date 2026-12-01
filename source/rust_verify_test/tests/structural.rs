@@ -97,7 +97,7 @@ test_verify_one_file_with_options! {
         impl PartialEq for T {
             fn eq(&self, other: &T) -> bool { false }
         }
-    } => Err(err) => assert_vir_error_msg(err, "`Structural` requires a built-in derived `PartialEq` implementation")
+    } => Err(err) => assert_vir_error_msg(err, "`Structural` requires the `PartialEq` impls that can compare an instance of the type with itself to be the built-in derived one")
 }
 
 test_verify_one_file! {

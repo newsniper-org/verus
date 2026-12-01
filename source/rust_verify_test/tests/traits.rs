@@ -6205,7 +6205,96 @@ test_verify_one_file! {
         impl PartialEq for S<NotEq> { fn eq(&self, other: &S<NotEq>) -> bool { false } }
         unsafe impl Structural for S<NotEq> {}
         pub fn claims_equal() -> (r: bool) ensures r { S(NotEq) == S(NotEq) }
-    } => Err(err) => assert_vir_error_msg(err, "`Structural` requires each field to be `Structural`")
+    } => Err(err) => assert_vir_error_msg(err, "`Structural` requires the `PartialEq` impls that can compare an instance of the type with itself to be the built-in derived one")
+}
+
+test_verify_one_file! {
+    // the same with a `PhantomData` field, which the field check passes: with the derive checked
+    // only at `S<!>`, `ensures false` verified (also with --no-cheating)
+    #[test] structural_handwritten_instance_phantom verus_code! {
+        use vstd::prelude::*;
+        use core::marker::PhantomData;
+        pub struct NotEq;
+        #[derive(PartialEq, Eq)]
+        pub struct S<T>(pub PhantomData<T>);
+        impl vstd::std_specs::cmp::PartialEqSpecImpl for S<NotEq> {
+            open spec fn obeys_eq_spec() -> bool { false }
+            open spec fn eq_spec(&self, other: &S<NotEq>) -> bool { false }
+        }
+        unsafe impl Structural for S<NotEq> {}
+        impl PartialEq for S<NotEq> { fn eq(&self, o: &S<NotEq>) -> bool { false } }
+        pub fn claims_equal() -> (r: bool) ensures r { S(PhantomData::<NotEq>) == S(PhantomData::<NotEq>) }
+        #[verifier::exec_allows_no_decreases_clause]
+        pub fn bad() ensures false { if claims_equal() { loop {} } }
+    } => Err(err) => assert_vir_error_msg(err, "`Structural` requires the `PartialEq` impls that can compare an instance of the type with itself to be the built-in derived one")
+}
+
+test_verify_one_file! {
+    // a generic `Structural` impl covers the instance with the hand-written `PartialEq` too
+    #[test] structural_generic_with_handwritten_instance verus_code! {
+        use vstd::prelude::*;
+        use core::marker::PhantomData;
+        pub struct NotEq;
+        #[derive(PartialEq, Eq)]
+        pub struct S<T>(pub PhantomData<T>);
+        unsafe impl<T> Structural for S<T> {}
+        impl PartialEq for S<NotEq> { fn eq(&self, o: &S<NotEq>) -> bool { false } }
+    } => Err(err) => assert_vir_error_msg(err, "`Structural` requires the `PartialEq` impls that can compare an instance of the type with itself to be the built-in derived one")
+}
+
+test_verify_one_file! {
+    // `Structural` is dyn incompatible: `trait Tr: Structural {}` made `dyn Tr: Structural` with no
+    // impl that Verus checks, and a hand-written `impl PartialEq for dyn Tr` let `ensures false`
+    // verify (also through a `&dyn Tr` field of a derived `Structural` struct)
+    #[test] structural_dyn_supertrait code! {
+        use vstd::prelude::*;
+        verus! {
+        pub trait Tr: Structural {}
+        impl Tr for u8 {}
+        pub fn claims_equal<T: ?Sized + Structural + PartialEq>(a: &T) -> (r: bool) ensures r { *a == *a }
+        #[verifier::exec_allows_no_decreases_clause]
+        pub fn bad() ensures false {
+            let x: u8 = 0;
+            let d: &dyn Tr = &x;
+            if claims_equal::<dyn Tr>(d) { loop {} }
+        }
+        }
+        impl<'b> PartialEq for (dyn Tr + 'b) { fn eq(&self, o: &(dyn Tr + 'b)) -> bool { false } }
+    } => Err(err) => assert_rust_error_msg_all(err, "is not dyn compatible")
+}
+
+test_verify_one_file! {
+    // hand-written `PartialEq` impls that cannot compare a `Structural` instance with itself are
+    // fine: between different instances, and for an instance that is not `Structural`
+    #[test] structural_handwritten_impls_that_do_not_matter code! {
+        use vstd::prelude::*;
+        verus! {
+        #[derive(PartialEq, Eq, Structural)]
+        pub struct W<T>(pub T);
+        pub struct NoEq(pub u8);
+        pub fn refl(x: u8) -> (r: bool) ensures r { W(x) == W(x) }
+        }
+        impl PartialEq<W<u16>> for W<u8> { fn eq(&self, o: &W<u16>) -> bool { self.0 as u16 == o.0 } }
+        impl PartialEq for W<NoEq> { fn eq(&self, o: &W<NoEq>) -> bool { false } }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // a `PartialEq` impl against another type is not `S == S`; a `PhantomData` field is fine
+    #[test] structural_other_rhs_and_phantom_ok code! {
+        use vstd::prelude::*;
+        use core::marker::PhantomData;
+        verus! {
+        #[derive(PartialEq, Eq)]
+        pub struct S<T>(pub u8, pub PhantomData<T>);
+        unsafe impl<T> Structural for S<T> {}
+        #[derive(PartialEq, Eq, Structural)]
+        pub struct P { pub a: u32 }
+        pub fn same(x: u8) -> (r: bool) ensures r { S::<u16>(x, PhantomData) == S::<u16>(x, PhantomData) }
+        pub fn same_p(a: u32) -> (r: bool) ensures r { P { a } == P { a } }
+        }
+        impl PartialEq<u8> for P { fn eq(&self, o: &u8) -> bool { self.a == *o as u32 } }
+    } => Ok(())
 }
 
 test_verify_one_file! {

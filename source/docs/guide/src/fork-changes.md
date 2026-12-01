@@ -113,6 +113,16 @@ The new checks run only when their option is given (`-V alloc-check`, `-V alloc-
   `true` and `eq_spec` `spec_eq(self, other)` for a type that is `Structural`, as
   `#[derive(StructuralEq)]` makes, is fine), and an impl of `Structural` outside `verus!` (put it
   inside `verus!`, which checks it).
+* An impl of `Structural` requires every hand-written `PartialEq` impl that can compare an instance
+  of the type with itself (its `Self` and `Rhs` can be the same type, and that type can be
+  `Structural`) to be the built-in derive. The derive used to be checked only at `S<!>`: with a
+  `PhantomData<NotEq>` field, `unsafe impl Structural for S<NotEq>` next to a hand-written
+  `impl PartialEq for S<NotEq>` verified `ensures false`, also with `--no-cheating`, and hid the
+  allocations of that `eq` from `-V alloc-check`. Hand-written impls between different instances
+  (`impl PartialEq<S<u16>> for S<u8>`) or for an instance that is not `Structural` are fine.
+* `Structural` is dyn incompatible (it has an associated const): `trait Tr: Structural {}` made
+  `dyn Tr: Structural` with no impl to check, and a hand-written `impl PartialEq for dyn Tr` let
+  `ensures false` verify, also through a `&dyn Tr` field and across crates.
 * An impl of `Structural` requires each field to be `Structural`, at the impl's own type
   (`Box<T>`, `Rc<T>` and `Arc<T>` by their `T`; `PhantomData` is fine) (a
   hand-written `unsafe impl Structural` inside `verus!` with a field whose `PartialEq` returns

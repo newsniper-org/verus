@@ -1029,6 +1029,12 @@ impl real {
 pub unsafe trait Structural {
     #[doc(hidden)]
     fn assert_receiver_is_structural(&self) -> () {}
+    // (fork) An associated const makes `Structural` dyn incompatible. Otherwise
+    // `trait Tr: Structural {}` made `dyn Tr: Structural` with no impl that Verus checks, and a
+    // hand-written `impl PartialEq for dyn Tr` (returning `false`) let exec `==` on `dyn Tr` be
+    // SMT equality: `ensures false` verified.
+    #[doc(hidden)]
+    const STRUCTURAL_IS_NOT_DYN_COMPATIBLE: () = ();
 }
 
 unsafe impl<S: Structural + ?Sized> Structural for &S {
