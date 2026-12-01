@@ -119,7 +119,7 @@ spec operations:
 | `recip` | `r.same_value(1.0.ieee_div(x))` (core computes `1.0 / x`) |
 | `fract` (std) | `r.same_value(x.ieee_sub(x.ieee_trunc()))`: exact; `+0.0` for an integer, a NaN for an infinity |
 | `next_up`, `next_down` | exactly, by the bits (`f32_exec::next_up_bits`); `lemma_next_up`/`lemma_next_down` prove that this is IEEE's nextUp/nextDown: a NaN (and +inf, resp. -inf) unchanged, otherwise the least value above `x` (greatest below) |
-| `to_le_bytes`, `to_be_bytes`, `to_ne_bytes`, `from_le_bytes`, .. | exactly: the bits are the base-256 number of the bytes, least significant first (`le`), most significant first (`be`), or in the target's order (`ne`) |
+| `to_le_bytes`, `to_be_bytes`, `to_ne_bytes`, `from_le_bytes`, .. | exactly: the bits are the base-256 number of the bytes, least significant first (`le`), most significant first (`be`), or in the target's order (`ne`); `float_exec::lemma_base256_unique` gives the round trip from bytes |
 | `f64::from(n)`, `n.into()` (the lossless `From` of `i8`, `u8`, `i16`, `u16` to f32 and f64, `i32`, `u32` to f64, `f32` to f64) | as `n as f64`: core implements them with `as` |
 | `f32::from(b)` (a `bool`) | `1.0` or `0.0` (positive) |
 | `a % b` (and `%=`) | `rem_ensures(a, b, r)` only: accepted, no axiom yet |
