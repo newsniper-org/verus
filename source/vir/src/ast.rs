@@ -720,6 +720,8 @@ pub enum UninterpretedFloatBinaryOp {
     Sub,
     Mul,
     Div,
+    /// `%`: the truncated remainder (not IEEE 754's remainder)
+    Rem,
     Lt,
     Gt,
     Le,

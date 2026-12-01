@@ -1356,6 +1356,9 @@ pub fn fn_fp_postcondition_name(op: UninterpretedFloatBinaryOp) -> Fun {
         UninterpretedFloatBinaryOp::Div => {
             crate::fun!(CrateId::Vstd => "std_specs", "ops"; "div_ensures")
         }
+        UninterpretedFloatBinaryOp::Rem => {
+            crate::fun!(CrateId::Vstd => "std_specs", "ops"; "rem_ensures")
+        }
         UninterpretedFloatBinaryOp::Eq => {
             crate::fun!(CrateId::Vstd => "std_specs", "cmp"; "eq_ensures")
         }

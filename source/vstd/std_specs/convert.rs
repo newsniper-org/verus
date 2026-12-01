@@ -184,6 +184,68 @@ impl_from_spec! {i16 => [i32 i64 isize i128]}
 impl_from_spec! {i32 => [i64 i128]}
 impl_from_spec! {i64 => [i128]}
 
+// The lossless conversions to f32 and f64 (core/src/convert/num.rs, `impl_from!`): `from` is
+// `small as Self`, so it is specified as that `as` cast, whatever the cast is specified to be
+// (`float_cast_spec`, which vstd::float_exec relates to the ieee cast). There is no
+// `FromSpecImpl`: a float-to-float cast does not determine a NaN's bits (RFC 3514).
+#[cfg(verus_keep_ghost)]
+use super::super::float::float_cast_spec;
+
+macro_rules! impl_float_from_spec {
+    ($from: ty => [$($to: ty)*]) => {
+        verus!{
+        $(
+        pub assume_specification[ <$to as core::convert::From<$from>>::from ](a: $from) -> (ret: $to)
+            ensures
+                float_cast_spec::<$from, $to>(a, ret),
+            allocates
+                0int,
+            deallocates
+                0,
+        ;
+        )*
+        }
+    };
+}
+
+impl_float_from_spec! {i8 => [f32 f64]}
+impl_float_from_spec! {i16 => [f32 f64]}
+impl_float_from_spec! {i32 => [f64]}
+impl_float_from_spec! {u8 => [f32 f64]}
+impl_float_from_spec! {u16 => [f32 f64]}
+impl_float_from_spec! {u32 => [f64]}
+impl_float_from_spec! {f32 => [f64]}
+
+verus! {
+
+// "The resulting value is positive `0.0` for `false` and `1.0` for `true` values."
+pub assume_specification[ <f32 as From<bool>>::from ](b: bool) -> (ret: f32)
+    ensures
+        ret == if b {
+            1.0f32
+        } else {
+            0.0f32
+        },
+    allocates
+        0int,
+    deallocates
+        0,
+;
+
+pub assume_specification[ <f64 as From<bool>>::from ](b: bool) -> (ret: f64)
+    ensures
+        ret == if b {
+            1.0f64
+        } else {
+            0.0f64
+        },
+    allocates
+        0int,
+    deallocates
+        0,
+;
+
+} // verus!
 macro_rules! impl_int_try_from_spec {
     ($from:ty => [$($to:ty)*]) => {
         verus!{

@@ -751,6 +751,9 @@ pub uninterp spec fn mul_ensures<A>(x: A, y: A, o: A) -> bool;
 
 pub uninterp spec fn div_ensures<A>(x: A, y: A, o: A) -> bool;
 
+// `%` on floats is the truncated remainder (C's `fmod`), not IEEE 754's remainder.
+pub uninterp spec fn rem_ensures<A>(x: A, y: A, o: A) -> bool;
+
 pub assume_specification[ <f32 as core::ops::Neg>::neg ](x: f32) -> (o: f32)
     ensures
         neg_ensures::<f32>(x, o),
@@ -796,6 +799,15 @@ pub assume_specification[ <f32 as core::ops::Div>::div ](x: f32, y: f32) -> (o: 
         0,
 ;
 
+pub assume_specification[ <f32 as core::ops::Rem>::rem ](x: f32, y: f32) -> (o: f32)
+    ensures
+        rem_ensures::<f32>(x, y, o),
+    allocates
+        0,
+    deallocates
+        0,
+;
+
 pub assume_specification[ <f64 as core::ops::Neg>::neg ](x: f64) -> (o: f64)
     ensures
         neg_ensures::<f64>(x, o),
@@ -835,6 +847,15 @@ pub assume_specification[ <f64 as core::ops::Mul>::mul ](x: f64, y: f64) -> (o: 
 pub assume_specification[ <f64 as core::ops::Div>::div ](x: f64, y: f64) -> (o: f64)
     ensures
         div_ensures::<f64>(x, y, o),
+    allocates
+        0,
+    deallocates
+        0,
+;
+
+pub assume_specification[ <f64 as core::ops::Rem>::rem ](x: f64, y: f64) -> (o: f64)
+    ensures
+        rem_ensures::<f64>(x, y, o),
     allocates
         0,
     deallocates

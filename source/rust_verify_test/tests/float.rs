@@ -875,3 +875,29 @@ test_verify_one_file! {
         }
     } => Err(err) => assert_vir_error_msg(err, "IEEE floating point operations require f32 or f64 operands (got `T`)")
 }
+
+// (fork) `%` on floats is accepted with an uninterpreted result (`rem_ensures`), and the lossless
+// `From` conversions to floats are specified as the `as` cast
+test_verify_one_file! {
+    #[test] float_rem_and_from verus_code! {
+        use vstd::float::float_cast_spec;
+        fn rem(x: f32, y: f64) {
+            let r = x % 2.0f32;
+            let s = y % 3.0f64;
+        }
+        fn rem_unknown(x: f32) {
+            let r = x % 2.0f32;
+            assert(r == x); // FAILS
+        }
+        fn from(x: f32, n: u8, b: bool) {
+            let a = f64::from(x);
+            assert(float_cast_spec(x, a));
+            let c = f32::from(n);
+            assert(float_cast_spec(n, c));
+            let t = f32::from(true);
+            assert(t == 1.0f32);
+            let z: f64 = false.into();
+            assert(z == 0.0f64);
+        }
+    } => Err(err) => assert_one_fails(err)
+}

@@ -4321,6 +4321,9 @@ fn binopkind_to_binaryop_inner<'tcx>(
             BinOpKind::Div => {
                 return Ok(Some(BinaryOp::UninterpretedFloat(UninterpretedFloatBinaryOp::Div)));
             }
+            BinOpKind::Rem => {
+                return Ok(Some(BinaryOp::UninterpretedFloat(UninterpretedFloatBinaryOp::Rem)));
+            }
             BinOpKind::Eq => {
                 return Ok(Some(BinaryOp::UninterpretedFloat(UninterpretedFloatBinaryOp::Eq)));
             }
