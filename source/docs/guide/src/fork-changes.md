@@ -208,6 +208,10 @@ The new checks run only when their option is given (`-V alloc-check`, `-V alloc-
     a proof near its rlimit may need a larger one.
   - Some proofs that 4.16.0 found needed more hints with 5.x; the ones in vstd, the tests and
     the examples have them.
+  - 5.4.2 is not released yet. Until it is, `tools/get-z3.sh` takes Z3's nightly build of 5.4.2.
+    That build is replaced every day, so the script warns when it gets a build other than the
+    one Verus was tested with (Z3 commit 433f6dc, 2026-12-01). The nightly's Linux x64 build
+    needs glibc 2.43 (it does not run on Ubuntu 24.04).
 * **Floats and the target.** The float specifications assume IEEE 754 arithmetic, each operation
   rounded on its own. When the crate being verified has a float type (`f16`, `f32` or `f64`,
   anywhere in its Verus code, also only in specifications), Verus reads rustc's target, the target
