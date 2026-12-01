@@ -172,6 +172,19 @@ tactic 관련 기능을 예제를 따라 한 단계씩 익히려면 [따라 하�
   실수에 대해 `r as f32 == 0.75f32 ==> r == 0.75real`이 증명되어서, literal이 아닌 `real`을 float으로 바꾸는 것도
   거부합니다(literal은 Z3의 rewriter가 미리 계산하며, 그 값은 맞습니다). (다른 float 연산과 변환은 정확한 기준값과
   대조해 틀린 값이 없었습니다.)
+* **float와 target.** float 명세는 연산마다 따로 반올림하는 IEEE 754 산술을 가정합니다. 검증하는 crate에 float
+  타입(`f16`, `f32`, `f64`)이 있으면(Verus 코드 어디든, 명세에만 있어도) Verus가 rustc의 target, 켜진 target
+  feature, cfg 집합을 읽고 crate마다 한 번 알립니다.
+  - SSE2가 없고 soft-float도 아닌 x86, x86-64(i586 target들, 또는 `-C target-feature=-sse2`)는 오류입니다. 여기서는
+    x87 FPU가 float을 계산합니다. Rust의 platform support 문서는 이 floating point가 IEEE 754를 따르지 않는다고
+    적습니다("in particular when it comes to rounding and NaN payload bits").
+  - PowerPC SPE, m68k, 단정밀도 FPU가 있는 Xtensa, FPU가 있는 C-SKY, Hexagon, AMD GPU(모두 tier 3)는 경고입니다.
+    이들의 floating point는 확인하지 않았습니다.
+
+  두 가지 차이는 문서로만 적습니다. r6 이전 MIPS의 legacy NaN 인코딩(명세는 연산이 만드는 NaN의 bit를 약속하지
+  않습니다)과, float을 x87 register로 반환해서 NaN의 payload가 바뀔 수 있는 i686의 C ABI(`extern "C"` 함수.
+  Rust ABI 함수는 해당하지 않습니다)입니다. vstd 자신(그리고 `--is-core`)은 검사하지 않아서 어느 target으로도
+  빌드할 수 있습니다. `-V float-target-test=<facts>`는 Verus 시험용으로, 지어낸 target에 대해서도 검사합니다.
 * **vstd.** 위의 모듈 말고도, std 명세에 `allocates` 상한이 붙었습니다. `vstd::std_specs::ptr`는
   `ptr::NonNull`을 명세합니다. 기준 커밋 시점에 병합되지 않았던 업스트림 pull request #3258에서 가져왔습니다.
 * **ghost 코드의 접미사 없는 소수 literal.** `1.5`처럼 타입(`real`, `f32`, `f64`)을 타입 추론으로 정하는

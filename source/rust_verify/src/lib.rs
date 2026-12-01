@@ -51,6 +51,7 @@ pub mod externs;
 pub mod file_loader;
 mod fip_mir;
 pub mod fip_trmc;
+mod float_target;
 mod fn_call_to_vir;
 mod hints;
 mod hir_hide_reveal_rewrite;

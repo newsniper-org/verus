@@ -195,6 +195,23 @@ The new checks run only when their option is given (`-V alloc-check`, `-V alloc-
   `r as f32 == 0.75f32 ==> r == 0.75real` verified, so a cast of a `real` that is not a literal to
   a float is rejected too (a literal is folded by Z3's rewriter, which is right). (The other float
   operations and casts were checked against an exact reference and gave no wrong value.)
+* **Floats and the target.** The float specifications assume IEEE 754 arithmetic, each operation
+  rounded on its own. When the crate being verified has a float type (`f16`, `f32` or `f64`,
+  anywhere in its Verus code, also only in specifications), Verus reads rustc's target, the target
+  features that are enabled and the cfg set, and reports once per crate:
+  - an error for x86 or x86-64 without SSE2 and not soft-float (the i586 targets, or
+    `-C target-feature=-sse2`), where floats are computed with the x87 FPU. Rust's platform
+    support says that floating point there is not IEEE 754 compliant, "in particular when it
+    comes to rounding and NaN payload bits".
+  - a warning for PowerPC SPE, m68k, Xtensa with its single-precision FPU, C-SKY with an FPU,
+    Hexagon and AMD GPUs (all tier 3): their floating point has not been checked.
+
+  Two differences are only documented: the legacy NaN encoding of MIPS before r6 (the
+  specifications say nothing about the bits of a NaN that an operation makes), and the C ABI of
+  i686, which returns floats in an x87 register, where a NaN's payload can change (`extern "C"`
+  functions; Rust ABI functions are not affected). vstd itself (and `--is-core`) is not checked,
+  so that it can be built for any target. `-V float-target-test=<facts>` checks a crate against
+  a made-up target too, for testing Verus.
 * **vstd.** Besides the modules above, the std specifications carry `allocates` bounds, and
   `vstd::std_specs::ptr` specifies `ptr::NonNull` (taken from upstream pull request #3258, which
   was not merged at the base commit).

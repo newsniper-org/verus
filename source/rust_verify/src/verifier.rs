@@ -3356,6 +3356,11 @@ impl Verifier {
         // Export crate if requested.
         let local_crate = query.get_exportable_crate().map_err(map_query_err)?;
 
+        // The float specifications assume IEEE 754 arithmetic: if this crate has a float type,
+        // check that the target computes it (an error, or a warning, once per crate)
+        crate::float_target::check_crate(tcx.sess, &self.args, &local_crate, diagnostics)
+            .map_err(|errs| (errs, vec![], None))?;
+
         let time2 = Instant::now();
 
         let crate_metadata = crate::import_export::CrateMetadata {

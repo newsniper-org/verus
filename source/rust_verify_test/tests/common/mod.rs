@@ -463,9 +463,14 @@ pub fn run_verus(
         } else if option.starts_with("observer=")
             || option.starts_with("hints=")
             || *option == "hints-locked"
+            || option.starts_with("float-target-test=")
         {
             verus_args.push("-V".to_string());
             verus_args.push(option.to_string());
+        } else if let Some(features) = option.strip_prefix("-C target-feature=") {
+            // (passed on to rustc)
+            verus_args.push("-C".to_string());
+            verus_args.push(format!("target-feature={}", features));
         } else if *option == "--edition 2021" {
             verus_args.push("--edition".to_string());
             verus_args.push("2021".to_string());

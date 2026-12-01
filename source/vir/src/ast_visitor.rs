@@ -1531,6 +1531,80 @@ where
     }
 }
 
+/// Calls `ft` on every type in the functions, datatypes, traits, trait impls and associated type
+/// impls of `krate` (and on the types inside each type), with the span of the innermost
+/// expression, statement, pattern or place around the type, else of the item. Stops at the
+/// first error.
+pub fn krate_typ_visitor_check<E, FT>(krate: &Krate, ft: &mut FT) -> Result<(), E>
+where
+    FT: FnMut(&Typ, &Span) -> Result<(), E>,
+{
+    for function in krate.functions.iter() {
+        let mut v = KrateTypVisitor { ft: &mut *ft, span: function.span.clone() };
+        AstVisitor::<Walk, E, NoScoper>::visit_function(&mut v, function)?;
+    }
+    for datatype in krate.datatypes.iter() {
+        let mut v = KrateTypVisitor { ft: &mut *ft, span: datatype.span.clone() };
+        AstVisitor::<Walk, E, NoScoper>::visit_datatype(&mut v, datatype)?;
+    }
+    for tr in krate.traits.iter() {
+        let mut v = KrateTypVisitor { ft: &mut *ft, span: tr.span.clone() };
+        AstVisitor::<Walk, E, NoScoper>::visit_trait(&mut v, tr)?;
+    }
+    for imp in krate.trait_impls.iter() {
+        let mut v = KrateTypVisitor { ft: &mut *ft, span: imp.span.clone() };
+        AstVisitor::<Walk, E, NoScoper>::visit_trait_impl(&mut v, imp)?;
+    }
+    for imp in krate.assoc_type_impls.iter() {
+        let mut v = KrateTypVisitor { ft: &mut *ft, span: imp.span.clone() };
+        AstVisitor::<Walk, E, NoScoper>::visit_assoc_type_impl(&mut v, imp)?;
+    }
+    Ok(())
+}
+
+struct KrateTypVisitor<'a, FT> {
+    ft: &'a mut FT,
+    span: Span,
+}
+
+impl<'a, E, FT> AstVisitor<Walk, E, NoScoper> for KrateTypVisitor<'a, FT>
+where
+    FT: FnMut(&Typ, &Span) -> Result<(), E>,
+{
+    fn visit_typ(&mut self, typ: &Typ) -> Result<(), E> {
+        (self.ft)(typ, &self.span)?;
+        self.visit_typ_rec(typ)
+    }
+
+    fn visit_expr(&mut self, expr: &Expr) -> Result<(), E> {
+        let outer = std::mem::replace(&mut self.span, expr.span.clone());
+        let r = self.visit_expr_rec(expr);
+        self.span = outer;
+        r
+    }
+
+    fn visit_stmt(&mut self, stmt: &Stmt) -> Result<(), E> {
+        let outer = std::mem::replace(&mut self.span, stmt.span.clone());
+        let r = self.visit_stmt_rec(stmt);
+        self.span = outer;
+        r
+    }
+
+    fn visit_place(&mut self, place: &Place) -> Result<(), E> {
+        let outer = std::mem::replace(&mut self.span, place.span.clone());
+        let r = self.visit_place_rec(place);
+        self.span = outer;
+        r
+    }
+
+    fn visit_pattern(&mut self, pattern: &Pattern) -> Result<(), E> {
+        let outer = std::mem::replace(&mut self.span, pattern.span.clone());
+        let r = self.visit_pattern_rec(pattern);
+        self.span = outer;
+        r
+    }
+}
+
 struct TypVisitorDfs<'a, FT>(&'a mut FT);
 
 impl<'a, T, FT> AstVisitor<Walk, T, NoScoper> for TypVisitorDfs<'a, FT>

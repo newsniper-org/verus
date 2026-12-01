@@ -130,6 +130,9 @@ pub struct ArgsX {
     pub hints: Option<String>,
     /// a hint that does not apply to the code is an error (`-V hints-locked`)
     pub hints_locked: bool,
+    /// the facts of a made-up target to check the crate's floats against too, for testing
+    /// (`-V float-target-test=<facts>`, see `float_target.rs`)
+    pub float_target_test: Option<String>,
 }
 
 impl ArgsX {
@@ -187,6 +190,7 @@ impl ArgsX {
             observer: None,
             hints: None,
             hints_locked: false,
+            float_target_test: None,
         }
     }
 }
@@ -437,6 +441,7 @@ pub fn parse_args_with_imports(
     const EXTENDED_OBSERVER: &str = "observer";
     const EXTENDED_HINTS: &str = "hints";
     const EXTENDED_HINTS_LOCKED: &str = "hints-locked";
+    const EXTENDED_FLOAT_TARGET_TEST: &str = "float-target-test";
     const EXTENDED_KEYS: &[(&str, &str)] = &[
         (EXTENDED_IGNORE_UNEXPECTED_SMT, "Ignore unexpected SMT output"),
         (
@@ -488,6 +493,10 @@ pub fn parse_args_with_imports(
         (
             EXTENDED_HINTS_LOCKED,
             "A hint that does not apply to the code (stale hash, no such function or clause) is an error, not a warning",
+        ),
+        (
+            EXTENDED_FLOAT_TARGET_TEST,
+            "=<facts>: for testing Verus: check the crate's use of floats against a made-up target too, given by comma-separated facts `arch:<target_arch>`, `abi:<target_abi>`, `rustc-abi:<abi>`, `cpu:<cpu>`, `feature:<target feature>` (any number), `name:<name>`. The real target is still checked",
         ),
     ];
 
@@ -927,6 +936,17 @@ pub fn parse_args_with_imports(
             )),
         },
         hints_locked: extended.contains_key(EXTENDED_HINTS_LOCKED),
+        float_target_test: match extended.get(EXTENDED_FLOAT_TARGET_TEST) {
+            None => None,
+            Some(Some(facts)) => match crate::float_target::FloatTargetFacts::parse_test(facts) {
+                Ok(_) => Some(facts.clone()),
+                Err(e) => error(format!("-V {}: {}", EXTENDED_FLOAT_TARGET_TEST, e)),
+            },
+            Some(None) => error(format!(
+                "-V {} needs the facts of a target, e.g. -V {}=arch:x86,feature:x87",
+                EXTENDED_FLOAT_TARGET_TEST, EXTENDED_FLOAT_TARGET_TEST
+            )),
+        },
     };
 
     if args.no_cheating {
