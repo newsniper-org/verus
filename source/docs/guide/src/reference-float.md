@@ -120,8 +120,8 @@ spec operations:
 | `fract` (std) | `r.same_value(x.ieee_sub(x.ieee_trunc()))`: exact; `+0.0` for an integer, a NaN for an infinity |
 | `next_up`, `next_down` | exactly, by the bits (`f32_exec::next_up_bits`); `lemma_next_up`/`lemma_next_down` prove that this is IEEE's nextUp/nextDown: a NaN (and +inf, resp. -inf) unchanged, otherwise the least value above `x` (greatest below) |
 | `to_le_bytes`, `to_be_bytes`, `to_ne_bytes`, `from_le_bytes`, .. | exactly: the bits are the base-256 number of the bytes, least significant first (`le`), most significant first (`be`), or in the target's order (`ne`); `float_exec::lemma_base256_unique` gives the round trip from bytes |
-| `f64::from(n)`, `n.into()` (the lossless `From` of `i8`, `u8`, `i16`, `u16` to f32 and f64, `i32`, `u32` to f64, `f32` to f64) | as `n as f64`: core implements them with `as` |
-| `f32::from(b)` (a `bool`) | `1.0` or `0.0` (positive) |
+| `f64::from(n)`, `n.into()` (the lossless `From` of `i8`, `u8`, `i16`, `u16` to f32 and f64, `i32`, `u32` to f64, `f32` to f64; `i8`, `u8` to f16, `f16` to f64) | as `n as f64`: core implements them with `as` |
+| `f32::from(b)` (a `bool`; also to f64 and f16) | `1.0` or `0.0` (positive) |
 | `a % b` (and `%=`) | `rem_ensures(a, b, r)` only: accepted, no axiom yet |
 | `mul_add` (std) | `mul_add_ensures(x, a, b, r)`; `f32_axioms::axiom_mul_add` and `f64_axioms::axiom_mul_add` (called explicitly, see below) say it is the model's `mul_add` |
 | `exp`, `sin`, `powf`, `to_degrees`, ... (unspecified precision, below) | nothing about the result |
@@ -168,8 +168,8 @@ Not specified yet:
   through the generic model (see below).
 - f16's `mul_add` axiom: where LLVM has no f16 fma it computes in f32 and rounds back, and for fma
   that double rounding can change the result.
-- f16's `From` impls (`From<i8>`, `From<u8>`, `From<bool>`, `f64: From<f16>`): they carry
-  `#[unstable_feature_bound(f16)]`, a bound `assume_specification` cannot match yet.
+- `f32: From<f16>`: it takes the unstable feature `f32_from_f16` of its own (the other f16
+  conversions are specified above).
 - `f32::NAN` and the other associated consts.
 - References in spec and proof code: there, a reference as the right operand of a comparison
   (`a < b` with `b: &f32`) does not type-check, as for the integer types. Dereference: `*a < *b`.
