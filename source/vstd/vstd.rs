@@ -14,6 +14,10 @@
 #![cfg_attr(verus_keep_ghost, feature(f16))]
 // fork (fip+float): core::num::f16b, bfloat16 (std_specs::bfloat, ghost-only)
 #![cfg_attr(verus_keep_ghost, feature(f16b))]
+// fork (fip+float): f32/f64 `gamma`, `ln_gamma` (float_gamma), `erf`, `erfc` (float_erf), specified
+// in float_exec (ghost-only: assume_specification is erased otherwise)
+#![cfg_attr(verus_keep_ghost, feature(float_gamma))]
+#![cfg_attr(verus_keep_ghost, feature(float_erf))]
 #![cfg_attr(verus_keep_ghost, feature(generic_atomic))]
 #![cfg_attr(verus_keep_ghost, feature(core_intrinsics))]
 #![cfg_attr(any(verus_keep_ghost, feature = "allocator"), feature(allocator_ext))]
