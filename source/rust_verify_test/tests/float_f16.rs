@@ -121,6 +121,26 @@ test_verify_one_file_with_options! {
     } => Ok(())
 }
 
+// fork: a negated unsuffixed ghost literal is folded into the literal (`-1.5` is
+// `spec_literal_decimal("-1.5")`), which is rounded once to binary16 like `-1.5f16`
+// (rustc_apfloat rounds the magnitude and negates the result)
+test_verify_one_file_with_options! {
+    #[test] f16_negative_unsuffixed_literals ["no-auto-import-verus_builtin"] => code! {
+        #![cfg_attr(verus_keep_ghost, feature(f16))]
+        use vstd::prelude::*;
+        verus! {
+        proof fn negative(x: f16) {
+            let a: f16 = -0.0;
+            assert(f16_to_bits(a) == 0x8000u16);
+            assert(f16_to_bits(-1.5) == 0xbe00u16);
+            assert(f16_to_bits(-1.00048828125000000000001) == 0xbc01u16);
+            assert(-1.00048828125000000000001 == -1.00048828125000000000001f16);
+            assert(x == -1.5 ==> x == -1.5f16);
+        }
+        }
+    } => Ok(())
+}
+
 test_verify_one_file_with_options! {
     #[test] f16_exec ["no-auto-import-verus_builtin"] => code! {
         #![cfg_attr(verus_keep_ghost, feature(f16))]

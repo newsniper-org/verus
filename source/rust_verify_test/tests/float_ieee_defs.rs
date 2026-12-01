@@ -330,12 +330,53 @@ test_verify_one_file_with_options! {
             assert(a.ieee_neg().ieee_neg() == a);
             assert(b.ieee_neg().ieee_neg() == b);
         }
-        // `spec_literal_decimal("0.0")` negated (the meaning of an unsuffixed ghost `-0.0`, which
-        // does not type-check today: E0282) has the bits of the literal `-0.0f32`
+        // an unsuffixed ghost `-0.0` is the literal `spec_literal_decimal("-0.0")`: it has the bits
+        // of the literal `-0.0f32`, which are those of `spec_literal_decimal("0.0")` negated
         proof fn ghost_negative_zero() {
             assert(f32_to_bits(spec_literal_decimal::<f32>("0.0").ieee_neg()) == f32_to_bits(-0.0f32));
+            assert(f32_to_bits(-0.0) == f32_to_bits(-0.0f32));
+            assert(f64_to_bits(-0.0) == f64_to_bits(-0.0f64));
         }
     } => Ok(())
+}
+
+// fork (fip+float): with the IEEE definitions, a negated unsuffixed ghost literal (`-0.1`, which the
+// syntax macro folds into `spec_literal_decimal("-0.1")`) is the positive literal negated, also
+// when it is rounded; a literal on the left of an ordering or in a chain compares as an IEEE value;
+// and a negative literal pattern is still a native Rust pattern.
+test_verify_one_file_with_options! {
+    #[test] negative_decimal_literals_ieee ["vstd"] => verus_code! {
+        use verus_builtin::*;
+        proof fn same_as_negation() {
+            let p: f32 = 0.0;
+            let q: f32 = 0.1;
+            let r: f64 = 0.1;
+            assert(-p == -0.0);
+            assert(-q == -0.1);
+            assert(-r == -0.1);
+            assert(f32_to_bits(-0.1) == f32_to_bits(0.1) + 0x8000_0000u32);
+        }
+        proof fn orderings(x: f32, r: f64) {
+            assert(1.0 >= x ==> !(x > 1.0f32));
+            assert(0.5 <= x <= 1.5 ==> x < 2.0f32);
+            assert(-1.0 < r < 1.0 ==> r > -2.0f64);
+        }
+        spec fn classify(x: f32) -> int {
+            match x {
+                -1.5 => 1,
+                1.5 => 2,
+                _ => 0,
+            }
+        }
+        proof fn patterns() {
+            assert(classify(-1.5) == 1);
+            assert(classify(1.5) == 2);
+            assert(classify(-0.5) == 0);
+        }
+        proof fn not_rounded_away() {
+            assert(-0.1 == -0.1000001f32); // FAILS
+        }
+    } => Err(err) => assert_one_fails(err)
 }
 
 test_verify_one_bv_file_with_options! {
