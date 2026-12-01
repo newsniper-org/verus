@@ -113,6 +113,14 @@ spec operations:
 | `clamp` | requires bounds that are not NaNs and `min <= max` (it panics otherwise); a NaN gives a NaN; otherwise the clamped value up to `ieee_eq` (a zero may have either sign) |
 | `signum` | `1.0` or `-1.0` by the sign bit; a NaN for a NaN |
 | `floor`, `ceil`, `round`, `round_ties_even`, `trunc` (std) | `r.same_value(x.ieee_floor())`, ... |
+| `recip` | `r.same_value(1.0.ieee_div(x))` (core computes `1.0 / x`) |
+| `fract` (std) | `r.same_value(x.ieee_sub(x.ieee_trunc()))`: exact; `+0.0` for an integer, a NaN for an infinity |
+| `next_up`, `next_down` | exactly, by the bits (`f32_exec::next_up_bits`); `lemma_next_up`/`lemma_next_down` prove that this is IEEE's nextUp/nextDown: a NaN (and +inf, resp. -inf) unchanged, otherwise the least value above `x` (greatest below) |
+| `to_le_bytes`, `to_be_bytes`, `to_ne_bytes`, `from_le_bytes`, .. | exactly: the bits are the base-256 number of the bytes, least significant first (`le`), most significant first (`be`), or in the target's order (`ne`) |
+| `f64::from(n)`, `n.into()` (the lossless `From` of `i8`, `u8`, `i16`, `u16` to f32 and f64, `i32`, `u32` to f64, `f32` to f64) | as `n as f64`: core implements them with `as` |
+| `f32::from(b)` (a `bool`) | `1.0` or `0.0` (positive) |
+| `a % b` (and `%=`) | `rem_ensures(a, b, r)` only: accepted, no axiom yet |
+| `mul_add` (std) | `mul_add_ensures(x, a, b, r)`; `f32_axioms::axiom_mul_add` and `f64_axioms::axiom_mul_add` (called explicitly, see below) say it is the model's `mul_add` |
 
 `same_value` is as far as Rust specifies a result: a NaN result has a sign and payload that Rust
 leaves non-deterministic (RFC 3514), and two runs of the same operation can give different NaN
@@ -140,10 +148,14 @@ fn add_small(x: f32, y: f32) -> (z: f32)
 So `if x == 0.0 { .. }` in exec code now proves as much as `match x { 0.0 => .. }`.
 
 Not specified yet:
-- `%`: Rust's is the truncated remainder, not IEEE's (SMT-LIB's `fp.rem`), so it has no spec
-  operation to be related to. It is rejected.
-- `mul_add`: no spec operation is related to the executable one yet (the generic model has
-  `mul_add`). `sqrt` is specified through the generic model (see below).
+- What `%` computes: Rust's is the truncated remainder, not IEEE's (SMT-LIB's `fp.rem`), and its
+  documented formula `x - (x / y).trunc() * y` rounds where core does not. The model's `rem` is the
+  exact remainder; an axiom waits for a proof that it is exact. `sqrt` and `mul_add` are specified
+  through the generic model (see below).
+- f16's `mul_add` axiom: where LLVM has no f16 fma it computes in f32 and rounds back, and for fma
+  that double rounding can change the result.
+- f16's `From` impls (`From<i8>`, `From<u8>`, `From<bool>`, `f64: From<f16>`): they carry
+  `#[unstable_feature_bound(f16)]`, a bound `assume_specification` cannot match yet.
 - The methods whose precision Rust does not specify (`powf`, `exp`, `sin`, `to_degrees`, ...).
 - `f32::NAN` and the other associated consts.
 - Operators whose operands are references of different types: `&f32 + f32`, `f32 * &f32`,
@@ -288,6 +300,14 @@ never computed at compile time. In Rust 1.100:
 `f16_axioms::axiom_sqrt(x, r)` (and the f32 and f64 ones) says that `r` is the model's `sqrt` of `x`
 up to `same_value`.
 
+`mul_add` is specified the same way: `mul_add_ensures(x, a, b, r)` for f16, f32 and f64, and
+`f32_axioms::axiom_mul_add(x, a, b, r)` and `f64_axioms::axiom_mul_add` say that `r` is the model's
+`mul_add` (one rounding, to nearest, ties to even) up to `same_value`. std documents `f32::mul_add`
+and `f64::mul_add`: "The result of this operation is guaranteed to be the rounded
+infinite-precision result. It is specified by IEEE 754 as `fusedMultiplyAdd` and guaranteed not
+to change." The axiom relates the executable result to the model, not to `by(bit_vector)`'s
+`fp.fma` (which Verus does not use).
+
 The model's `sqrt`, transcribed to integer Rust, was also compared with core's `sqrt` bit for bit:
 all 65536 f16 patterns (and the f16 and bfloat16 roots computed in f32 and rounded back), all
 2^32 f32 patterns, and for f64 every input with an exact root, every input whose root is within
@@ -295,7 +315,7 @@ all 65536 f16 patterns (and the f16 and bfloat16 roots computed in f32 and round
 and random mantissas, and 3 * 10^9 random patterns. There was no difference.
 
 **Trusted, and only where called:** `f16_axioms::axiom_add` (and `axiom_sub`, `axiom_mul`,
-`axiom_div`, `axiom_sqrt`, `axiom_round_to_integral`, `axiom_from_real`, `axiom_to_real`,
+`axiom_div`, `axiom_sqrt`, `axiom_mul_add` (f32 and f64 only), `axiom_round_to_integral`, `axiom_from_real`, `axiom_to_real`,
 `axiom_from_i32` and the other integer types), the same for `f32_axioms` and `f64_axioms`, and
 `axiom_convert_f16_f32`/`_f16_f64`/`_f32_f64`. They say that the builtin ieee operations and the
 executable `sqrt`, which round to nearest, ties to even, give the model's result (up to
@@ -342,6 +362,6 @@ IEEE-compliant (i586's x87, MIPS's NaN encoding) are not covered.
 
 The generic model (`vstd/float_model.rs`) is proved, except for two trusted parts. The per-width
 axioms hold only where a proof calls them (see above). The specifications of the executable
-`f16::sqrt`, `f32::sqrt` and `f64::sqrt` apply to every call: they give the uninterpreted
-`sqrt_ensures(x, r)`, and assume that `sqrt` opens no invariants, does not unwind, and neither
-allocates nor deallocates.
+`f16::sqrt`, `f32::sqrt` and `f64::sqrt` (and of `mul_add`) apply to every call: they give the
+uninterpreted `sqrt_ensures(x, r)` (`mul_add_ensures(x, a, b, r)`), and assume that the method opens
+no invariants, does not unwind, and neither allocates nor deallocates.

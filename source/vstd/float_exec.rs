@@ -18,10 +18,18 @@
 //! * Methods: those that only look at or change the bits exactly (`to_bits`, `from_bits`,
 //!   `is_nan`, `is_sign_negative`, `abs`, `copysign`, `total_cmp`, ..); `max`, `min`, `clamp` and
 //!   `signum` as Rust documents them (which leaves the sign of some zeros and NaNs open); and
-//!   the rounding methods of std (`floor`, `ceil`, `round`, `round_ties_even`, `trunc`) up to
-//!   `same_value`. `sqrt` is specified in `float_model` (`sqrt_ensures`, `axiom_sqrt`).
-//!   `mul_add` has no spec operation to be related to yet, and `%` (truncated remainder, not
-//!   IEEE's `fp.rem`) is not supported.
+//!   the rounding methods of std (`floor`, `ceil`, `round`, `round_ties_even`, `trunc`), `recip`
+//!   and `fract` up to `same_value`; `next_up`, `next_down` and the byte conversions
+//!   (`to_le_bytes`, `from_be_bytes`, ..) exactly, by the bits. `sqrt` and `mul_add` are
+//!   specified in `float_model` (`sqrt_ensures` and `axiom_sqrt`, `mul_add_ensures` and
+//!   `axiom_mul_add`).
+//! * `%` (the truncated remainder, not IEEE's `fp.rem`): accepted, with the uninterpreted
+//!   `std_specs::ops::rem_ensures` and no axiom yet. (Rust documents it as
+//!   `x - (x / y).trunc() * y`, which is not what core computes when the quotient is rounded; the
+//!   exact remainder is the model's `rem`.)
+//! * `From`: the lossless conversions to f32 and f64 are `as` casts (`std_specs::convert`), so the
+//!   cast axioms below say what they give. (f16's `From` impls carry `#[unstable_feature_bound]`,
+//!   which `assume_specification` cannot match yet.)
 //!
 //! Each axiom also carries the operator trait's own contract (`obeys_add_spec() ==> o ==
 //! x.add_spec(y)`, ..), which holds for `x.add(y)` already, so that a module assuming
@@ -39,13 +47,26 @@ use super::std_specs::cmp::{
 };
 #[cfg(verus_keep_ghost)]
 use super::std_specs::ops::{
-    AddSpec, DivSpec, MulSpec, NegSpec, SubSpec, add_ensures, div_ensures, mul_ensures,
-    neg_ensures, sub_ensures,
+    AddSpec, DivSpec, MulSpec, NegSpec, RemSpec, SubSpec, add_ensures, div_ensures, mul_ensures,
+    neg_ensures, rem_ensures, sub_ensures,
 };
 use core::cmp::Ordering;
 
+// `$inf` is the bits of +inf. A value has `$n` bytes; for each byte index `$i`, `$le` and `$be` are
+// the byte's place value (a power of 256) in little-endian and in big-endian order.
 macro_rules! float_exec_specs {
-    ($fN:ty, $uN:ty, $mod:ident, $sign:literal, $max_bits:literal, $one:literal, $round_cfg:meta) => {
+    (
+        $fN:ty,
+        $uN:ty,
+        $mod:ident,
+        $sign:literal,
+        $max_bits:literal,
+        $inf:literal,
+        $one:literal,
+        $round_cfg:meta,
+        $n:literal,
+        [$(($i:literal, $le:literal, $be:literal)),*]
+    ) => {
         verus! {
 
         pub mod $mod {
@@ -113,6 +134,13 @@ macro_rules! float_exec_specs {
                     #[trigger] x.neg_req(),
             ;
 
+            // `x.rem(y)` (`%`) does not panic on floats either: a zero divisor gives a NaN. What it
+            // computes, `rem_ensures`, has no axiom yet.
+            pub broadcast axiom fn axiom_rem_req(x: $fN, y: $fN)
+                ensures
+                    #[trigger] x.rem_req(y),
+            ;
+
             // comparisons: exactly the IEEE comparisons
 
             pub broadcast axiom fn axiom_eq_ensures(x: $fN, y: $fN, o: bool)
@@ -169,6 +197,7 @@ macro_rules! float_exec_specs {
                 axiom_mul_req,
                 axiom_div_req,
                 axiom_neg_req,
+                axiom_rem_req,
                 axiom_eq_ensures,
                 axiom_ne_ensures,
                 axiom_lt_ensures,
@@ -505,25 +534,277 @@ macro_rules! float_exec_specs {
                     0,
             ;
 
+            // `fract` is `x - x.trunc()` (core's `fract` and std's `core::fN::math::fract`), which
+            // "always returns the precise result": the difference is exact. An integer gives +0.0
+            // (also a negative one), an infinity a NaN.
+            #[cfg($round_cfg)]
+            pub assume_specification[ <$fN>::fract ](x: $fN) -> (r: $fN)
+                ensures
+                    r.same_value(x.ieee_sub(x.ieee_trunc())),
+                opens_invariants none
+                no_unwind
+                allocates
+                    0int,
+                deallocates
+                    0,
+            ;
+
+            // `recip` is `1.0 / x` (core).
+            #[cfg(not(verus_verify_core))]
+            pub assume_specification[ <$fN>::recip ](x: $fN) -> (r: $fN)
+                ensures
+                    r.same_value($one.ieee_div(x)),
+                opens_invariants none
+                no_unwind
+                allocates
+                    0int,
+                deallocates
+                    0,
+            ;
+
+            // `next_up`, `next_down`: core computes them on the bits (also on targets that flush
+            // subnormals): a NaN, and +inf for `next_up` (-inf for `next_down`), are returned
+            // unchanged; a zero of either sign goes to the smallest subnormal of the direction;
+            // otherwise the bits step by one, up for `next_up` of a positive value.
+            // `lemma_next_up` and `lemma_next_down` prove that this is IEEE's nextUp and nextDown.
+
+            /// The bits of `x.next_up()`.
+            pub open spec fn next_up_bits(x: $fN) -> int {
+                let b = x.to_bits_spec() as int;
+                if x.is_nan_spec() || b == $inf as int {
+                    b
+                } else if x.to_bits_abs_spec() as int == 0 {
+                    1
+                } else if b < $sign as int {
+                    b + 1
+                } else {
+                    b - 1
+                }
+            }
+
+            /// The bits of `x.next_down()`.
+            pub open spec fn next_down_bits(x: $fN) -> int {
+                let b = x.to_bits_spec() as int;
+                if x.is_nan_spec() || b == $sign as int + $inf as int {
+                    b
+                } else if x.to_bits_abs_spec() as int == 0 {
+                    $sign as int + 1
+                } else if b < $sign as int {
+                    b - 1
+                } else {
+                    b + 1
+                }
+            }
+
+            #[cfg(not(verus_verify_core))]
+            pub assume_specification[ <$fN>::next_up ](x: $fN) -> (r: $fN)
+                ensures
+                    r.to_bits_spec() as int == next_up_bits(x),
+                opens_invariants none
+                no_unwind
+                allocates
+                    0int,
+                deallocates
+                    0,
+            ;
+
+            #[cfg(not(verus_verify_core))]
+            pub assume_specification[ <$fN>::next_down ](x: $fN) -> (r: $fN)
+                ensures
+                    r.to_bits_spec() as int == next_down_bits(x),
+                opens_invariants none
+                no_unwind
+                allocates
+                    0int,
+                deallocates
+                    0,
+            ;
+
+            /// `next_up_bits` is IEEE 754's nextUp: a NaN and +inf are returned unchanged, and
+            /// for any other `x` the result is the least value greater than `x` (by `ieee_lt`).
+            pub proof fn lemma_next_up(x: $fN, r: $fN)
+                requires
+                    r.to_bits_spec() as int == next_up_bits(x),
+                ensures
+                    x.is_nan_spec() ==> r == x,
+                    x.is_infinite_spec() && !x.is_sign_negative_spec() ==> r == x,
+                    !x.is_nan_spec() && !(x.is_infinite_spec() && !x.is_sign_negative_spec()) ==> {
+                        &&& x.ieee_lt(r)
+                        &&& forall|y: $fN| #[trigger] x.ieee_lt(y) ==> r.ieee_le(y)
+                    },
+            {
+            }
+
+            /// `next_down_bits` is IEEE 754's nextDown: a NaN and -inf are returned unchanged,
+            /// and for any other `x` the result is the greatest value less than `x`.
+            pub proof fn lemma_next_down(x: $fN, r: $fN)
+                requires
+                    r.to_bits_spec() as int == next_down_bits(x),
+                ensures
+                    x.is_nan_spec() ==> r == x,
+                    x.is_infinite_spec() && x.is_sign_negative_spec() ==> r == x,
+                    !x.is_nan_spec() && !(x.is_infinite_spec() && x.is_sign_negative_spec()) ==> {
+                        &&& r.ieee_lt(x)
+                        &&& forall|y: $fN| #[trigger] y.ieee_lt(x) ==> y.ieee_le(r)
+                    },
+            {
+            }
+
+            // The byte conversions are `to_bits`/`from_bits` and the integer's bytes: the bits
+            // are the number whose base-256 digits are the bytes, least significant first (`le`)
+            // or most significant first (`be`); `ne` is the target's order. (Stated as one sum, a
+            // byte of a symbolic value follows by `/` and `%`, and `from_le_bytes(x.to_le_bytes())`
+            // is `x` by linear arithmetic.)
+
+            #[cfg(not(verus_verify_core))]
+            pub assume_specification[ <$fN>::to_le_bytes ](x: $fN) -> (r: [u8; $n])
+                ensures
+                    x.to_bits_spec() as int == $( r@[$i] as int * $le + )* 0,
+                opens_invariants none
+                no_unwind
+                allocates
+                    0int,
+                deallocates
+                    0,
+            ;
+
+            #[cfg(not(verus_verify_core))]
+            pub assume_specification[ <$fN>::to_be_bytes ](x: $fN) -> (r: [u8; $n])
+                ensures
+                    x.to_bits_spec() as int == $( r@[$i] as int * $be + )* 0,
+                opens_invariants none
+                no_unwind
+                allocates
+                    0int,
+                deallocates
+                    0,
+            ;
+
+            #[cfg(all(not(verus_verify_core), target_endian = "little"))]
+            pub assume_specification[ <$fN>::to_ne_bytes ](x: $fN) -> (r: [u8; $n])
+                ensures
+                    x.to_bits_spec() as int == $( r@[$i] as int * $le + )* 0,
+                opens_invariants none
+                no_unwind
+                allocates
+                    0int,
+                deallocates
+                    0,
+            ;
+
+            #[cfg(all(not(verus_verify_core), target_endian = "big"))]
+            pub assume_specification[ <$fN>::to_ne_bytes ](x: $fN) -> (r: [u8; $n])
+                ensures
+                    x.to_bits_spec() as int == $( r@[$i] as int * $be + )* 0,
+                opens_invariants none
+                no_unwind
+                allocates
+                    0int,
+                deallocates
+                    0,
+            ;
+
+            #[cfg(not(verus_verify_core))]
+            pub assume_specification[ <$fN>::from_le_bytes ](bytes: [u8; $n]) -> (r: $fN)
+                ensures
+                    r.to_bits_spec() as int == $( bytes@[$i] as int * $le + )* 0,
+                opens_invariants none
+                no_unwind
+                allocates
+                    0int,
+                deallocates
+                    0,
+            ;
+
+            #[cfg(not(verus_verify_core))]
+            pub assume_specification[ <$fN>::from_be_bytes ](bytes: [u8; $n]) -> (r: $fN)
+                ensures
+                    r.to_bits_spec() as int == $( bytes@[$i] as int * $be + )* 0,
+                opens_invariants none
+                no_unwind
+                allocates
+                    0int,
+                deallocates
+                    0,
+            ;
+
+            #[cfg(all(not(verus_verify_core), target_endian = "little"))]
+            pub assume_specification[ <$fN>::from_ne_bytes ](bytes: [u8; $n]) -> (r: $fN)
+                ensures
+                    r.to_bits_spec() as int == $( bytes@[$i] as int * $le + )* 0,
+                opens_invariants none
+                no_unwind
+                allocates
+                    0int,
+                deallocates
+                    0,
+            ;
+
+            #[cfg(all(not(verus_verify_core), target_endian = "big"))]
+            pub assume_specification[ <$fN>::from_ne_bytes ](bytes: [u8; $n]) -> (r: $fN)
+                ensures
+                    r.to_bits_spec() as int == $( bytes@[$i] as int * $be + )* 0,
+                opens_invariants none
+                no_unwind
+                allocates
+                    0int,
+                deallocates
+                    0,
+            ;
+
         }
 
         } // verus!
     };
 }
 
-float_exec_specs!(f32, u32, f32_exec, 0x8000_0000u32, 0xffff_ffffu32, 1.0f32, feature = "std");
+float_exec_specs!(
+    f32,
+    u32,
+    f32_exec,
+    0x8000_0000u32,
+    0xffff_ffffu32,
+    0x7f80_0000u32,
+    1.0f32,
+    feature = "std",
+    4,
+    [(0, 0x1, 0x100_0000), (1, 0x100, 0x1_0000), (2, 0x1_0000, 0x100), (3, 0x100_0000, 0x1)]
+);
 float_exec_specs!(
     f64,
     u64,
     f64_exec,
     0x8000_0000_0000_0000u64,
     0xffff_ffff_ffff_ffffu64,
+    0x7ff0_0000_0000_0000u64,
     1.0f64,
-    feature = "std"
+    feature = "std",
+    8,
+    [
+        (0, 0x1, 0x100_0000_0000_0000),
+        (1, 0x100, 0x1_0000_0000_0000),
+        (2, 0x1_0000, 0x100_0000_0000),
+        (3, 0x100_0000, 0x1_0000_0000),
+        (4, 0x1_0000_0000, 0x100_0000),
+        (5, 0x100_0000_0000, 0x1_0000),
+        (6, 0x1_0000_0000_0000, 0x100),
+        (7, 0x100_0000_0000_0000, 0x1)
+    ]
 );
-// f16 (its rounding methods are in core)
+// f16 (its rounding methods, `fract` included, are in core)
 #[cfg(verus_keep_ghost)]
-float_exec_specs!(f16, u16, f16_exec, 0x8000u16, 0xffffu16, 1.0f16, verus_keep_ghost);
+float_exec_specs!(
+    f16,
+    u16,
+    f16_exec,
+    0x8000u16,
+    0xffffu16,
+    0x7c00u16,
+    1.0f16,
+    verus_keep_ghost,
+    2,
+    [(0, 0x1, 0x100), (1, 0x100, 0x1)]
+);
 
 // The operator methods of f16 (`x.add(y)`, `x.lt(&y)`, ..): as upstream's for f32/f64 in
 // std_specs::ops and std_specs::cmp, with the same uninterpreted predicates, which the axioms above
@@ -573,6 +854,15 @@ pub assume_specification[ <f16 as core::ops::Mul>::mul ](x: f16, y: f16) -> (o: 
 pub assume_specification[ <f16 as core::ops::Div>::div ](x: f16, y: f16) -> (o: f16)
     ensures
         div_ensures::<f16>(x, y, o),
+    allocates
+        0,
+    deallocates
+        0,
+;
+
+pub assume_specification[ <f16 as core::ops::Rem>::rem ](x: f16, y: f16) -> (o: f16)
+    ensures
+        rem_ensures::<f16>(x, y, o),
     allocates
         0,
     deallocates
