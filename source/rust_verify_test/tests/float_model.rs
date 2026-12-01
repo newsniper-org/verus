@@ -838,7 +838,6 @@ test_verify_one_file_with_options! {
     } => Err(err) => assert_fails(err, 9)
 }
 
-
 test_verify_one_file_with_options! {
     // the executable f32/f64 `mul_add` is the model's `mul_add` (RNE) where a proof calls
     // `axiom_mul_add`; f16's has no axiom yet
