@@ -113,6 +113,9 @@ spec operations:
 | `clamp` | requires bounds that are not NaNs and `min <= max` (it panics otherwise); a NaN gives a NaN; otherwise the clamped value up to `ieee_eq` (a zero may have either sign) |
 | `signum` | `1.0` or `-1.0` by the sign bit; a NaN for a NaN |
 | `floor`, `ceil`, `round`, `round_ties_even`, `trunc` (std) | `r.same_value(x.ieee_floor())`, ... |
+| `x.classify()` | `Nan`, `Infinite`, `Zero`, `Subnormal` or `Normal` by `ieee_is_nan`, `ieee_is_infinite`, `ieee_is_zero`, `ieee_is_subnormal` (`float_exec::f32_exec::classify_spec`, also usable in spec code); `core::num::FpCategory`'s `==`, `!=`, `clone` and `match` work |
+| `&a + b`, `a + &b`, `-&a`, `a += &b`, ... (core's impls for references) | as for the values: `r.same_value((*a).ieee_add(b))`, ... |
+| `a < b`, `a == b`, ... with `a, b: &f32` | `r == (*a).ieee_lt(*b)`, ... (exactly) |
 | `recip` | `r.same_value(1.0.ieee_div(x))` (core computes `1.0 / x`) |
 | `fract` (std) | `r.same_value(x.ieee_sub(x.ieee_trunc()))`: exact; `+0.0` for an integer, a NaN for an infinity |
 | `next_up`, `next_down` | exactly, by the bits (`f32_exec::next_up_bits`); `lemma_next_up`/`lemma_next_down` prove that this is IEEE's nextUp/nextDown: a NaN (and +inf, resp. -inf) unchanged, otherwise the least value above `x` (greatest below) |
@@ -147,6 +150,16 @@ fn add_small(x: f32, y: f32) -> (z: f32)
 
 So `if x == 0.0 { .. }` in exec code now proves as much as `match x { 0.0 => .. }`.
 
+The floats implement `PartialEqSpecImpl` and `PartialOrdSpecImpl` (`obeys_eq_spec()` and
+`obeys_partial_cmp_spec()` are true; `eq_spec` is `ieee_eq`, `partial_cmp_spec` gives
+`Less`/`Greater`/`Equal`/`None` as `partial_cmp` does). So the generic specifications of std see
+the IEEE comparisons too: comparisons of references, `Option<f32>`'s `==`, `<[f64]>::contains`,
+`Range::contains`. `eq_spec` is not spec `==`: a NaN equals nothing, not even itself, and `0.0`
+equals `-0.0`. So floats do not satisfy `vstd::laws_eq::obeys_concrete_eq`, and are not in
+`laws_eq`. With `-V alloc-check`, vstd's `FbipPartialEq`/`FipPartialEq`/`FipStrictPartialEq` and the
+`PartialOrd` markers hold for `f16`, `f32` and `f64` (their comparisons are instructions), so these
+comparisons can be made in `#[verifier::fip]` functions.
+
 Not specified yet:
 - What `%` computes: Rust's is the truncated remainder, not IEEE's (SMT-LIB's `fp.rem`), and its
   documented formula `x - (x / y).trunc() * y` rounds where core does not. The model's `rem` is the
@@ -158,9 +171,8 @@ Not specified yet:
   `#[unstable_feature_bound(f16)]`, a bound `assume_specification` cannot match yet.
 - The methods whose precision Rust does not specify (`powf`, `exp`, `sin`, `to_degrees`, ...).
 - `f32::NAN` and the other associated consts.
-- Operators whose operands are references of different types: `&f32 + f32`, `f32 * &f32`,
-  `x += &y` (rejected with a precondition that cannot be proved) and comparisons of `&&f32`. Dereference
-  first: `*a + b`, `*a < *b`.
+- References in spec and proof code: there, a reference as the right operand of a comparison
+  (`a < b` with `b: &f32`) does not type-check, as for the integer types. Dereference: `*a < *b`.
 - `f128`.
 
 ### Assuming exact IEEE results (opt-in)
@@ -215,9 +227,11 @@ arithmetic. vstd (`std_specs::bfloat`) specifies all of it:
 `FloatBitsProperties` (`to_bits_spec`, `is_nan_spec`, `bits_eq`, `same_value`, ...) is implemented
 for `f16b`, with lemmas relating it to the widened f32 (`lemma_f16b_widen_classification`,
 `lemma_f16b_widen_eq`). `f16b` is not a Verus float type: there are no `ieee_*` operations on it
-and it cannot be used in `by(bit_vector)` (convert to f32 first). In `#[verifier::fip]` code, `!=`,
-`<`, `<=`, `>` and `>=` on `f16b` are rejected, because they are trait-provided methods; use `==`
-and `partial_cmp`.
+and it cannot be used in `by(bit_vector)` (convert to f32 first). `!=`, `<`, `<=`, `>` and `>=` on
+`f16b` are methods that core's traits provide (`f16b`'s impls define only `eq` and `partial_cmp`),
+so a call of them has no impl to resolve to. With `-V alloc-check`, vstd's marker impls for `f16b`
+(`FipPartialEq`, `FipPartialOrd`) cover them, in `#[verifier::fip]` functions too (see
+[Allocation bounds](./reference-allocates.md), "Operator traits").
 
 ## The generic model (`vstd::float_model`)
 

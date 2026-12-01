@@ -121,10 +121,14 @@ test_verify_one_file_with_options! {
     } => Err(err) => assert_fails(err, 3)
 }
 
+// `!=`, `<`, `<=`, `>` and `>=` are provided methods of the traits, with no implementation to
+// resolve to: vstd's (closed) marker impls `FipPartialEq`/`FipPartialOrd` for `f16b` cover them,
+// as a bound `where f16b: FipPartialOrd` would
 test_verify_one_file_with_options! {
     #[test] f16b_fip ["no-auto-import-verus_builtin", "-V alloc-check"] => code! {
         #![cfg_attr(verus_keep_ghost, feature(f16b))]
         use vstd::prelude::*;
+        use vstd::std_specs::bfloat::*;
         use core::num::f16b;
         verus! {
         // `==` and `partial_cmp` have specifications
@@ -132,11 +136,28 @@ test_verify_one_file_with_options! {
         fn eq(a: f16b, b: f16b) -> bool {
             a == b
         }
-        // `<` is a provided method of `PartialOrd`, with no implementation known here
         #[verifier::fip]
-        fn lt(a: f16b, b: f16b) -> bool {
+        fn lt(a: f16b, b: f16b) -> (r: bool)
+            ensures r == f16b_to_f32(a).ieee_lt(f16b_to_f32(b))
+        {
             a < b
         }
+        #[verifier::fip]
+        fn others(a: f16b, b: f16b) -> (r: bool)
+            ensures r == (!f16b_to_f32(a).ieee_eq(f16b_to_f32(b)) && f16b_to_f32(a).ieee_le(f16b_to_f32(b)))
+        {
+            let n = a != b;
+            let le = a <= b;
+            let _g = a > b;
+            let _ge = a >= b;
+            n && le
         }
-    } => Err(err) => assert_vir_error_msg(err, "is a trait method whose implementation is not known here")
+        fn counted(a: f16b, b: f16b) -> bool
+            allocates 0
+            deallocates 0
+        {
+            a < b || a != b
+        }
+        }
+    } => Ok(())
 }

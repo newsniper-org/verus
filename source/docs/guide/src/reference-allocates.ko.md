@@ -811,9 +811,10 @@ fn eq_gen<T: FipStrictPartialEq>(a: &T, b: &T) -> bool {
 참조끼리의 비교(`a: &T`일 때 `a == b`)는 참조에 대한 std의 impl을 거쳐 `T`의 메서드를 부릅니다. 그래서
 `T`의 표시 trait이 이 비교도 다룹니다.
 
-vstd는 기본 정수 타입, `bool`, `char`에 대해 (그 타입이 구현하는 trait의) 표시 trait을 구현하고, `Clone`의
-표시 trait은 `f32`, `f64`에도, `From`의 표시 trait은 인자를 그대로 돌려주는 `From<T> for T`에도 구현합니다. 이
-impl은 신뢰합니다. 그 밖의 `unsafe impl FbipOp for X`(또는 `FipOp`, `FipStrictOp`)는 다음일 때만 받습니다. 같은
+vstd는 기본 정수 타입, `bool`, `char`에 대해 (그 타입이 구현하는 trait의) 표시 trait을 구현하고, `Clone`,
+`PartialEq`, `PartialOrd`의 표시 trait은 `f32`, `f64`에도(fork의 `fip+float`에서는 `f16`, `core::num::f16b`,
+그리고 `PartialOrd`가 없는 `core::num::FpCategory`에도), `From`의 표시 trait은 인자를 그대로 돌려주는
+`From<T> for T`에도 구현합니다. 이 impl은 신뢰합니다. 그 밖의 `unsafe impl FbipOp for X`(또는 `FipOp`, `FipStrictOp`)는 다음일 때만 받습니다. 같은
 타입을 같은 꼴로 적은 `X`의 `Op` impl을 Verus가 검사하고, 그 impl이 정의하는 메서드마다 `allocates 0`
 (리터럴 `0`)로 제한되어 있고, 위 단계에서는 `#[verifier::fip]`이나 `#[verifier::fip(strict)]`이어야 합니다.
 impl이 정의하지 않은 메서드는 `core`가 제공하는 본문을 실행하고, 그 본문은 trait 자신의 메서드만
