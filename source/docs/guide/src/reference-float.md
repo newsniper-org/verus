@@ -222,8 +222,9 @@ and `partial_cmp`.
 `GenericFloat<EXPONENT, MANTISSA>` is a value of the IEEE 754 binary format with `EXPONENT`
 exponent bits and `MANTISSA` stored mantissa bits, as its bit pattern (spec only). `MANTISSA` does
 not count the hidden bit: f16 is `GenericFloat<5, 10>`, bfloat16 `<8, 7>`, f32 `<8, 23>`, f64
-`<11, 52>`. `wf()` says that the format is one the model covers (2 <= E, 1 <= M, 1 + E + M <= 128)
-and that the bits fit.
+`<11, 52>`. `wf()` says that the format is one the model covers (2 <= E, 1 <= M, 1 + E + M <= 128,
+and M <= emax, as in every IEEE format; `lemma_wf_format_ieee` proves it for f16, bfloat16, f32 and
+f64) and that the bits fit.
 
 - **Format:** `bias()`, `emin()`, `emax()` (IEEE's; Rust's `MIN_EXP`/`MAX_EXP` are one more),
   `precision()` (M + 1, Rust's `MANTISSA_DIGITS`), `overflow_threshold()`.
@@ -231,13 +232,13 @@ and that the bits fit.
   and `value()`, the real value of a finite float: `significand() * 2^quantum()`.
 - **Classification, equalities, comparisons:** `is_nan`, `is_infinite`, `is_finite`, `is_zero`,
   `is_subnormal`, `is_normal`, `is_negative`, `is_positive`; `bits_eq`, `same_value`, `ieee_eq`;
-  `ieee_lt`, `ieee_le`.
+  `ieee_lt`, `ieee_le`, `ieee_gt`, `ieee_ge`.
 - **Rounding:** `RoundingMode` (`NearestTiesToEven`, `NearestTiesToAway`, `TowardPositive`,
-  `TowardNegative`, `TowardZero`), and `round_real(r, rm)`, a real rounded to the format.
+  `TowardNegative`, `TowardZero`), `round_real(r, rm)`, a real rounded to the format, and
+  `round_int(v, rm)`, a real rounded to an integer.
 - **Operations, each with a rounding mode:** `add`, `sub`, `mul`, `div`, `mul_add` (fused),
   `sqrt`, `rem` (truncated, Rust's `%`: exact), `round_to_integral`, `from_int`, and
-  `convert::<E2, M2>` to another format (`round_to_integral` assumes emax >= M, as in every IEEE
-  format). The operations, not `round_real`, decide the sign of an
+  `convert::<E2, M2>` to another format. The operations, not `round_real`, decide the sign of an
   exact zero and the special cases (`0 * inf`, `inf - inf`, `x / 0`, ..). NaN results are one
   quiet NaN; relate them only up to `same_value`. `sqrt` needs no real square root: it rounds
   through an integer square root and compares squares (`round_sqrt`).
@@ -247,9 +248,14 @@ and that the bits fit.
 
 **Proved** (vstd, no trust):
 - `lemma_f16_model`, `lemma_f32_model`, `lemma_f64_model`: the model's classification,
-  equalities, comparisons and negation are the builtin `ieee_*`. `lemma_f16b_model`: for
-  bfloat16, NaN, infinity, finiteness, zero and the sign bit by its bits, and the equalities and
-  comparisons as those of the widened f32.
+  equalities, comparisons (`<`, `<=`, `>`, `>=`) and negation are the builtin `ieee_*`.
+  `lemma_f16b_model`: for bfloat16, NaN, infinity, finiteness and the sign bit by its bits, and
+  the classification, equalities and comparisons as those of the widened f32.
+- `lemma_compare_ieee`: the comparisons on every pair of bit patterns, in three classes that cover
+  them all. With a NaN, `ieee_eq`, `ieee_lt`, `ieee_le`, `ieee_gt` and `ieee_ge` are false;
+  between finite values they are `==`, `<`, `<=`, `>` and `>=` of `value()` (so -0 and +0 are
+  equal and neither is below the other); otherwise -inf is below and +inf above every other
+  value, and an infinity equals only itself.
 - `lemma_round_real_rne`, `lemma_round_real_nearest`: `round_real` with `NearestTiesToEven` is
   IEEE's rounding to nearest. For a real a > 0 below `overflow_threshold()` (the largest finite
   value plus half its ulp), no finite float is nearer to a than the result, and a finite float
@@ -262,6 +268,16 @@ and that the bits fit.
 - `lemma_round_sqrt`: for any s >= 0 with s * s == v, `round_sqrt(v, rm)` is `round_real(s, rm)`,
   the root rounded once, in every mode.
 - `lemma_sqrt_ieee`: `sqrt` on every bit pattern, below.
+- `lemma_round_int` (and `lemma_round_nonneg_to_int` for a magnitude): the integer
+  `round_int(v, rm)` of each mode: `TowardNegative` floor(v), `TowardPositive` ceil(v),
+  `TowardZero` the one of them toward zero, and the nearest modes an integer no farther from v
+  than any other, a tie going away from zero (`NearestTiesToAway`) or to the even one
+  (`NearestTiesToEven`).
+- `lemma_round_to_integral_ieee`: `round_to_integral` on every bit pattern, in five classes that
+  cover them all: a NaN gives a NaN; a zero and an infinity give themselves; a finite nonzero
+  value with `quantum() >= 0` (an integer) gives itself; any other finite value (magnitude below
+  2^M) gives the finite value `round_int(x.value(), rm)`, which is representable because M <=
+  emax. The result of a finite x keeps its sign bit, also when it is zero (`ceil(-0.5)` is -0).
 
 ### The square root on every bit pattern
 
