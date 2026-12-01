@@ -1238,3 +1238,243 @@ test_verify_one_file_with_options! {
         }
     } => Ok(())
 }
+
+// fork (fip+float): the methods whose precision Rust does not specify ("# Unspecified precision":
+// `exp`, `sin`, `powf`, `to_degrees`, ..) are callable, with nothing said about their results.
+
+test_verify_one_file_with_options! {
+    #[test] unspecified_precision_callable ["no-auto-import-verus_builtin", "-V alloc-check"] => code! {
+        #![feature(f16)]
+        #![feature(float_gamma)]
+        #![feature(float_erf)]
+        use vstd::prelude::*;
+        use vstd::float::*;
+        verus! {
+        // each one is callable (and in a function that allocates nothing)
+        #[allow(deprecated)]
+        fn call_f64(x: f64, y: f64, n: i32) -> (r: f64)
+            allocates 0
+        {
+            let _a = x.powi(n);
+            let _a = x.powf(y);
+            let _a = x.exp();
+            let _a = x.exp2();
+            let _a = x.ln();
+            let _a = x.log(y);
+            let _a = x.log2();
+            let _a = x.log10();
+            let _a = x.abs_sub(y);
+            let _a = x.cbrt();
+            let _a = x.hypot(y);
+            let _a = x.sin();
+            let _a = x.cos();
+            let _a = x.tan();
+            let _a = x.asin();
+            let _a = x.acos();
+            let _a = x.atan();
+            let _a = x.atan2(y);
+            let (_s, _c) = x.sin_cos();
+            let _a = x.exp_m1();
+            let _a = x.ln_1p();
+            let _a = x.sinh();
+            let _a = x.cosh();
+            let _a = x.tanh();
+            let _a = x.asinh();
+            let _a = x.acosh();
+            let _a = x.atanh();
+            let _a = x.gamma();
+            let (_g, _sg) = x.ln_gamma();
+            let _a = x.erf();
+            let _a = x.erfc();
+            let _a = x.to_degrees();
+            let _a = x.to_radians();
+            f64::exp(x)
+        }
+        #[allow(deprecated)]
+        fn call_f32(x: f32, y: f32, n: i32) -> (r: f32)
+            allocates 0
+        {
+            let _a = x.powi(n);
+            let _a = x.powf(y);
+            let _a = x.exp();
+            let _a = x.exp2();
+            let _a = x.ln();
+            let _a = x.log(y);
+            let _a = x.log2();
+            let _a = x.log10();
+            let _a = x.abs_sub(y);
+            let _a = x.cbrt();
+            let _a = x.hypot(y);
+            let _a = x.sin();
+            let _a = x.cos();
+            let _a = x.tan();
+            let _a = x.asin();
+            let _a = x.acos();
+            let _a = x.atan();
+            let _a = x.atan2(y);
+            let (_s, _c) = x.sin_cos();
+            let _a = x.exp_m1();
+            let _a = x.ln_1p();
+            let _a = x.sinh();
+            let _a = x.cosh();
+            let _a = x.tanh();
+            let _a = x.asinh();
+            let _a = x.acosh();
+            let _a = x.atanh();
+            let _a = x.gamma();
+            let (_g, _sg) = x.ln_gamma();
+            let _a = x.erf();
+            let _a = x.erfc();
+            let _a = x.to_degrees();
+            x.to_radians()
+        }
+        fn call_f16(x: f16, y: f16, n: i32) -> (r: f16)
+            allocates 0
+        {
+            let _a = x.powi(n);
+            let _a = x.powf(y);
+            let _a = x.exp();
+            let _a = x.exp2();
+            let _a = x.ln();
+            let _a = x.log(y);
+            let _a = x.log2();
+            let _a = x.log10();
+            let _a = x.cbrt();
+            let _a = x.hypot(y);
+            let _a = x.sin();
+            let _a = x.cos();
+            let _a = x.tan();
+            let _a = x.asin();
+            let _a = x.acos();
+            let _a = x.atan();
+            let _a = x.atan2(y);
+            let (_s, _c) = x.sin_cos();
+            let _a = x.exp_m1();
+            let _a = x.ln_1p();
+            let _a = x.sinh();
+            let _a = x.cosh();
+            let _a = x.tanh();
+            let _a = x.asinh();
+            let _a = x.acosh();
+            let _a = x.atanh();
+            let _a = x.gamma();
+            let (_g, _sg) = x.ln_gamma();
+            let _a = x.erf();
+            let _a = x.erfc();
+            let _a = x.to_degrees();
+            x.to_radians()
+        }
+        // fully in-place: no deallocation either
+        #[verifier::fip]
+        fn in_place(x: f64) -> (r: f64) {
+            let a = x.powf(2.5);
+            let b = x.to_radians();
+            a + b
+        }
+        // the run-time check: the branch knows what it tested
+        fn checked_sin(x: f64) -> (r: Option<f64>)
+            ensures
+                r matches Some(v) ==> v.ieee_ge(-1.0f64) && v.ieee_le(1.0f64),
+        {
+            let s = x.sin();
+            if s >= -1.0 && s <= 1.0 {
+                Some(s)
+            } else {
+                None
+            }
+        }
+        // one call gives one value, which can be used twice
+        fn one_call_one_value(x: f64) {
+            let a = x.exp();
+            let b = a;
+            assert(a == b);
+        }
+        } // verus!
+    } => Ok(())
+}
+
+test_verify_one_file_with_options! {
+    #[test] unspecified_precision_no_value ["no-auto-import-verus_builtin"] => code! {
+        #![feature(f16)]
+        #![feature(float_gamma)]
+        #![feature(float_erf)]
+        use vstd::prelude::*;
+        use vstd::float::*;
+        verus! {
+        // two calls with the same argument need not agree
+        fn exp_twice_f64(x: f64) {
+            let a = x.exp();
+            let b = x.exp();
+            assert(a == b); // FAILS
+        }
+        fn exp_twice_f32(x: f32) {
+            let a = x.exp();
+            let b = x.exp();
+            assert(a.ieee_eq(b)); // FAILS
+        }
+        fn exp_twice_f16(x: f16) {
+            let a = x.exp();
+            let b = x.exp();
+            assert(a.same_value(b)); // FAILS
+        }
+        fn to_degrees_twice(x: f64) {
+            let a = x.to_degrees();
+            let b = x.to_degrees();
+            assert(a == b); // FAILS
+        }
+        fn sin_cos_twice(x: f64) {
+            let (s1, _c1) = x.sin_cos();
+            let (s2, _c2) = x.sin_cos();
+            assert(s1 == s2); // FAILS
+        }
+        // no range, special value or NaN facts
+        fn sin_at_most_one(x: f64) {
+            let s = x.sin();
+            assert(s <= 1.0f64); // FAILS
+        }
+        fn cos_at_least_minus_one(x: f32) {
+            let c = x.cos();
+            assert(c.ieee_ge(-1.0f32)); // FAILS
+        }
+        fn tanh_at_most_one(x: f16) {
+            let t = x.tanh();
+            assert(t.ieee_le(1.0f16)); // FAILS
+        }
+        fn exp_of_zero() {
+            let a = 0.0f64.exp();
+            assert(a == 1.0f64); // FAILS
+        }
+        fn powi_zero(x: f64) {
+            let p = x.powi(0);
+            assert(p == 1.0f64); // FAILS
+        }
+        fn ln_gamma_sign(x: f64) {
+            let (_g, s) = x.ln_gamma();
+            assert(s == 1 || s == -1); // FAILS
+        }
+        fn sin_not_nan(x: f64)
+            requires
+                x.is_finite_spec(),
+        {
+            let s = x.sin();
+            assert(!s.ieee_is_nan()); // FAILS
+        }
+        } // verus!
+    } => Err(err) => assert_fails(err, 12)
+}
+
+test_verify_one_file_with_options! {
+    #[test] unspecified_precision_exec_only ["no-auto-import-verus_builtin"] => code! {
+        #![feature(f16)]
+        #![feature(float_gamma)]
+        #![feature(float_erf)]
+        use vstd::prelude::*;
+        use vstd::float::*;
+        verus! {
+        // exec only: a spec function cannot call one
+        spec fn exp_spec(x: f64) -> f64 {
+            x.exp()
+        }
+        } // verus!
+    } => Err(err) => assert_vir_error_msg(err, "cannot call function `std::f64::impl&%0::exp` with mode exec")
+}
