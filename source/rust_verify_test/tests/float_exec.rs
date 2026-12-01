@@ -804,10 +804,36 @@ test_verify_one_file_with_options! {
             let z = f64::from_be_bytes(b);
             assert(z == x);
         }
+        // bytes -> float -> bytes: the digits are unique (`lemma_base256_unique`)
         fn round_trip_bytes32(a: [u8; 4]) {
             let x = f32::from_be_bytes(a);
             let b = x.to_be_bytes();
-            assert(b@ == a@);
+            proof {
+                let (sa, sb) = (a@.map_values(|v: u8| v as int), b@.map_values(|v: u8| v as int));
+                reveal_with_fuel(vstd::float_exec::base256, 5);
+                assert(vstd::float_exec::base256(sa) == vstd::float_exec::base256(sb));
+                vstd::float_exec::lemma_base256_unique(sa, sb);
+                assert forall|i: int| 0 <= i < 4 implies b@[i] == a@[i] by { assert(sa[i] == sb[i]); }
+            }
+            assert(b@ =~= a@);
+        }
+        fn round_trip_bytes64_le(a: [u8; 8]) {
+            let x = f64::from_le_bytes(a);
+            let b = x.to_le_bytes();
+            proof {
+                // little-endian: the most significant digit is the last byte
+                let (sa, sb) = (
+                    a@.reverse().map_values(|v: u8| v as int),
+                    b@.reverse().map_values(|v: u8| v as int),
+                );
+                reveal_with_fuel(vstd::float_exec::base256, 9);
+                assert(vstd::float_exec::base256(sa) == vstd::float_exec::base256(sb));
+                vstd::float_exec::lemma_base256_unique(sa, sb);
+                assert forall|i: int| 0 <= i < 8 implies b@[i] == a@[i] by {
+                    assert(sa[7 - i] == sb[7 - i]);
+                }
+            }
+            assert(b@ =~= a@);
         }
         fn digit(x: f64) {
             let l = x.to_le_bytes();
