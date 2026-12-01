@@ -1987,3 +1987,29 @@ test_verify_one_file! {
         }
     } => Err(err) => assert_vir_error_msg(err, "cannot match on ghost value in exec context")
 }
+
+test_verify_one_file! {
+    // (fork) the anonymous constants in a type alias are mode-checked: `verus!` erases their ghost
+    // code in the compilation, and this alias was `u8` when verified and `W` when compiled
+    #[test] type_alias_anon_const_proof_block code! {
+        use vstd::prelude::*;
+        pub struct W;
+        pub trait Pick { type T; }
+        impl Pick for [(); 1] { type T = W; }
+        impl Pick for [(); 2] { type T = u8; }
+        verus! {
+        pub type F = <[(); { let mut n: usize = 1; proof { n = 2; } n }] as Pick>::T;
+        }
+    } => Err(err) => assert_vir_error_msg(err, "cannot mutate exec-mode place in proof-code")
+}
+
+test_verify_one_file! {
+    #[test] type_alias_anon_const_ok verus_code! {
+        use vstd::prelude::*;
+        pub const N: usize = 3;
+        pub type Arr = [u8; N];
+        pub type ArrE = [u8; { 1 + 2 }];
+        pub type Pair<T> = (T, u8);
+        fn f(a: Arr, e: ArrE, p: Pair<u16>) -> (r: u8) ensures r == a[0] { a[0] }
+    } => Ok(())
+}

@@ -118,6 +118,9 @@ tactic 관련 기능을 예제를 따라 한 단계씩 익히려면 [따라 하�
 * `--no-cheating`에서 derive 모양의 `PartialEqSpecImpl`(`obeys_eq_spec`이 `true`, `eq_spec`이 `spec_eq(self, other)`)은
   `Rhs`가 `Self`일 때만 검증되지 않은 `PartialEq`에 대해 받아들입니다. `impl PartialEqSpecImpl<&S> for S`와 손으로 쓴
   `impl PartialEq<&S> for S`로 `ensures false`가 검증되었습니다.
+* `verus!` 안의 type alias는 Verus의 항목이므로, 그 안의 익명 상수(배열 길이 등)도 다른 항목처럼 mode 검사를 받습니다.
+  `verus!`는 컴파일할 때 그 안의 ghost 코드를 지우므로, `type F = <[(); { let mut n = 1; proof { n = 2; } n }] as Pick>::T;`가
+  검증할 때와 컴파일할 때 다른 타입이 되어 `ensures false`가 검증되었습니다(`--no-cheating`, `-V alloc-check`에서도).
 * `Structural`은 dyn-incompatible입니다(연관 상수가 있음). 예전에는 `trait Tr: Structural {}`이면 검사할 impl 없이
   `dyn Tr: Structural`이 되어, 손으로 쓴 `impl PartialEq for dyn Tr`로 `ensures false`가 검증되었습니다(`&dyn Tr`
   필드나 다른 crate를 거쳐서도).

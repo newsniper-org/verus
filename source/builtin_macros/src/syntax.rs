@@ -28,7 +28,8 @@ use verus_syn::visit_mut::{
     VisitMut, visit_block_mut, visit_expr_loop_mut, visit_expr_mut, visit_expr_while_mut,
     visit_field_mut, visit_impl_item_const_mut, visit_impl_item_fn_mut, visit_item_const_mut,
     visit_item_enum_mut, visit_item_fn_mut, visit_item_static_mut, visit_item_struct_mut,
-    visit_item_union_mut, visit_local_mut, visit_specification_mut, visit_trait_item_fn_mut,
+    visit_item_type_mut, visit_item_union_mut, visit_local_mut, visit_specification_mut,
+    visit_trait_item_fn_mut,
 };
 use verus_syn::{
     AssumeSpecification, AtomicSpec, AtomicallyBlock, Attribute, BareFnArg, BinOp, Block, DataMode,
@@ -36,13 +37,14 @@ use verus_syn::{
     ExprTuple, ExprUnary, ExprWhile, Field, FnArg, FnArgKind, FnMode, GenericParam, Global, Ident,
     ImplItem, ImplItemFn, Invariant, InvariantEnsures, InvariantExceptBreak, InvariantNameSet,
     InvariantNameSetList, InvariantNameSetListCompl, InvariantNameSetSet, Item, ItemBroadcastGroup,
-    ItemConst, ItemEnum, ItemFn, ItemImpl, ItemMod, ItemStatic, ItemStruct, ItemTrait, ItemUnion,
-    Lit, Local, MatchesOpExpr, MatchesOpToken, Meta, MetaList, ModeSpec, ModeSpecChecked, Pat,
-    PatIdent, PatType, Path, PathArguments, Publish, Receiver, Recommends, Requires, ReturnType,
-    Returns, Signature, SignatureAllocates, SignatureDeallocates, SignatureDecreases,
-    SignatureEncapsulates, SignatureInvariants, SignatureSpec, SignatureSpecAttr, SignatureUnwind,
-    Stmt, Token, TraitItem, TraitItemFn, Type, TypeFnProof, TypeFnSpec, TypePath, TypeReference,
-    UnOp, Visibility, braced, bracketed, parenthesized, parse_macro_input,
+    ItemConst, ItemEnum, ItemFn, ItemImpl, ItemMod, ItemStatic, ItemStruct, ItemTrait, ItemType,
+    ItemUnion, Lit, Local, MatchesOpExpr, MatchesOpToken, Meta, MetaList, ModeSpec,
+    ModeSpecChecked, Pat, PatIdent, PatType, Path, PathArguments, Publish, Receiver, Recommends,
+    Requires, ReturnType, Returns, Signature, SignatureAllocates, SignatureDeallocates,
+    SignatureDecreases, SignatureEncapsulates, SignatureInvariants, SignatureSpec,
+    SignatureSpecAttr, SignatureUnwind, Stmt, Token, TraitItem, TraitItemFn, Type, TypeFnProof,
+    TypeFnSpec, TypePath, TypeReference, UnOp, Visibility, braced, bracketed, parenthesized,
+    parse_macro_input,
 };
 
 pub(crate) const VERUS_SPEC: &str = "VERUS_SPEC__";
@@ -5454,6 +5456,18 @@ impl VisitMut for Visitor {
         visit_item_enum_mut(self, item);
         item.attrs.extend(data_mode_attrs(&item.mode));
         item.mode = DataMode::Default;
+        self.filter_attrs(&mut item.attrs);
+    }
+
+    fn visit_item_type_mut(&mut self, item: &mut ItemType) {
+        // (fork) A type alias inside `verus!` is a Verus item, so that the anonymous constants in
+        // it (an array length, ..) are mode-checked like those of the other items: `verus!` erases
+        // their ghost code in the compilation, and an unchecked
+        // `type F = <[(); { let mut n = 1; proof { n = 2; } n }] as Pick>::T;` was one type when
+        // verified and another when compiled.
+        item.attrs.push(mk_verus_attr(item.span(), quote! { verus_macro }));
+        visit_item_type_mut(self, item);
+        // (a build without Verus has no `verus::` tool attributes)
         self.filter_attrs(&mut item.attrs);
     }
 

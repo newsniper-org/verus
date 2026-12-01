@@ -132,6 +132,11 @@ The new checks run only when their option is given (`-V alloc-check`, `-V alloc-
   `spec_eq(self, other)`) is accepted for an unverified `PartialEq` only when its `Rhs` is `Self`:
   `impl PartialEqSpecImpl<&S> for S` next to a hand-written `impl PartialEq<&S> for S` verified
   `ensures false`.
+* A type alias inside `verus!` is a Verus item, so the anonymous constants in it (an array length,
+  ..) are mode-checked like those of other items. `verus!` erases their ghost code in the
+  compilation, so `type F = <[(); { let mut n = 1; proof { n = 2; } n }] as Pick>::T;` was one type
+  when verified and another when compiled, which let `ensures false` verify (also with
+  `--no-cheating` and `-V alloc-check`).
 * `Structural` is dyn incompatible (it has an associated const): `trait Tr: Structural {}` made
   `dyn Tr: Structural` with no impl to check, and a hand-written `impl PartialEq for dyn Tr` let
   `ensures false` verify, also through a `&dyn Tr` field and across crates.
