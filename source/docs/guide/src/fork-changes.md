@@ -113,18 +113,31 @@ The new checks run only when their option is given (`-V alloc-check`, `-V alloc-
   `true` and `eq_spec` `spec_eq(self, other)` for a type that is `Structural`, as
   `#[derive(StructuralEq)]` makes, is fine), and an impl of `Structural` outside `verus!` (put it
   inside `verus!`, which checks it).
-* An impl of `Structural` requires every hand-written `PartialEq` impl that can compare an instance
-  of the type with itself (its `Self` and `Rhs` can be the same type, and that type can be
-  `Structural`) to be the built-in derive. The derive used to be checked only at `S<!>`: with a
-  `PhantomData<NotEq>` field, `unsafe impl Structural for S<NotEq>` next to a hand-written
-  `impl PartialEq for S<NotEq>` verified `ensures false`, also with `--no-cheating`, and hid the
-  allocations of that `eq` from `-V alloc-check`. Hand-written impls between different instances
-  (`impl PartialEq<S<u16>> for S<u8>`) or for an instance that is not `Structural` are fine.
+* An impl of `Structural` requires `Self: PartialEq<Self>` to hold at the impl's own type and to be
+  the built-in derive there (a where-clause `T: Structural` provides `T: PartialEq`; a generic impl
+  without such a bound, `unsafe impl<T> Structural for S<T>`, is rejected). Coherence then rules
+  out every other `PartialEq` impl that could serve `==` on an instance the impl covers. Earlier
+  the derive was checked only at `S<!>`, and later hand-written impls were listed by their
+  unnormalized headers: with a `PhantomData<NotEq>` field, `unsafe impl Structural for S<NotEq>`
+  next to a hand-written `PartialEq` on `S<NotEq>`, `&S<NotEq>`, `Box<S<NotEq>>` (through a
+  `Structural` struct with a `Box<S<NotEq>>` field) or a projection `<u8 as Tr>::A` verified
+  `ensures false`, also with `--no-cheating`, and hid the allocations of that `eq` from
+  `-V alloc-check`. Hand-written impls between different instances
+  (`impl PartialEq<S<u16>> for S<u8>`) or for an instance the `Structural` impl does not cover are
+  fine.
+* `Structural` cannot be implemented in a crate that enables `specialization` or
+  `min_specialization`: a hand-written `default impl<T> PartialEq for S<T>` could be the parent of
+  the derived impl and give it another `ne`, and `!=` verified `ensures false`.
+* With `--no-cheating`, a derive-shaped `PartialEqSpecImpl` (`obeys_eq_spec` `true`, `eq_spec`
+  `spec_eq(self, other)`) is accepted for an unverified `PartialEq` only when its `Rhs` is `Self`:
+  `impl PartialEqSpecImpl<&S> for S` next to a hand-written `impl PartialEq<&S> for S` verified
+  `ensures false`.
 * `Structural` is dyn incompatible (it has an associated const): `trait Tr: Structural {}` made
   `dyn Tr: Structural` with no impl to check, and a hand-written `impl PartialEq for dyn Tr` let
   `ensures false` verify, also through a `&dyn Tr` field and across crates.
 * An impl of `Structural` requires each field to be `Structural`, at the impl's own type
-  (`Box<T>`, `Rc<T>` and `Arc<T>` by their `T`; `PhantomData` is fine) (a
+  (`Box<T>`, `Rc<T>` and `Arc<T>` by their `T`, also inside the field's type, as in
+  `Option<Box<Node>>`; `PhantomData` is fine) (a
   hand-written `unsafe impl Structural` inside `verus!` with a field whose `PartialEq` returns
   `false`, or for `S<NotEq>` next to a hand-written `impl PartialEq for S<NotEq>`, made exec `==`
   SMT equality, and `ensures false` verified, on upstream too). Such an

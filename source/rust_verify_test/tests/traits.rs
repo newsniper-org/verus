@@ -6205,7 +6205,7 @@ test_verify_one_file! {
         impl PartialEq for S<NotEq> { fn eq(&self, other: &S<NotEq>) -> bool { false } }
         unsafe impl Structural for S<NotEq> {}
         pub fn claims_equal() -> (r: bool) ensures r { S(NotEq) == S(NotEq) }
-    } => Err(err) => assert_vir_error_msg(err, "`Structural` requires the `PartialEq` impls that can compare an instance of the type with itself to be the built-in derived one")
+    } => Err(err) => assert_vir_error_msg(err, "`Structural` requires a built-in derived `PartialEq` implementation")
 }
 
 test_verify_one_file! {
@@ -6226,7 +6226,7 @@ test_verify_one_file! {
         pub fn claims_equal() -> (r: bool) ensures r { S(PhantomData::<NotEq>) == S(PhantomData::<NotEq>) }
         #[verifier::exec_allows_no_decreases_clause]
         pub fn bad() ensures false { if claims_equal() { loop {} } }
-    } => Err(err) => assert_vir_error_msg(err, "`Structural` requires the `PartialEq` impls that can compare an instance of the type with itself to be the built-in derived one")
+    } => Err(err) => assert_vir_error_msg(err, "`Structural` requires a built-in derived `PartialEq` implementation")
 }
 
 test_verify_one_file! {
@@ -6239,7 +6239,7 @@ test_verify_one_file! {
         pub struct S<T>(pub PhantomData<T>);
         unsafe impl<T> Structural for S<T> {}
         impl PartialEq for S<NotEq> { fn eq(&self, o: &S<NotEq>) -> bool { false } }
-    } => Err(err) => assert_vir_error_msg(err, "`Structural` requires the `PartialEq` impls that can compare an instance of the type with itself to be the built-in derived one")
+    } => Err(err) => assert_vir_error_msg(err, "`Structural` requires a built-in derived `PartialEq` implementation")
 }
 
 test_verify_one_file! {
@@ -6264,6 +6264,126 @@ test_verify_one_file! {
 }
 
 test_verify_one_file! {
+    // a hand-written `PartialEq` for `&S<NotEq>`: `&S<NotEq>` is `Structural` through builtin's
+    // `impl Structural for &S`, so `a == b` on two `&S<NotEq>` was SMT equality and `ensures false`
+    // verified (also with --no-cheating)
+    #[test] structural_handwritten_ref_impl code! {
+        use vstd::prelude::*;
+        use core::marker::PhantomData;
+        verus! {
+        pub struct NotEq;
+        #[derive(PartialEq, Eq)]
+        pub struct S<T>(pub PhantomData<T>);
+        unsafe impl Structural for S<NotEq> {}
+        pub fn claims(a: &S<NotEq>, b: &S<NotEq>) -> (r: bool) ensures r { a == b }
+        #[verifier::exec_allows_no_decreases_clause]
+        pub fn bad() ensures false {
+            let x = S(PhantomData::<NotEq>);
+            if claims(&x, &x) { loop {} }
+        }
+        }
+        impl<'a, 'b> PartialEq<&'b S<NotEq>> for &'a S<NotEq> { fn eq(&self, o: &&'b S<NotEq>) -> bool { false } }
+    } => Err(err) => assert_vir_error_msg(err, "`Structural` requires a built-in derived `PartialEq` implementation")
+}
+
+test_verify_one_file! {
+    // the same through two references
+    #[test] structural_handwritten_ref_ref_impl code! {
+        use vstd::prelude::*;
+        use core::marker::PhantomData;
+        verus! {
+        pub struct NotEq;
+        #[derive(PartialEq, Eq)]
+        pub struct S<T>(pub PhantomData<T>);
+        unsafe impl Structural for S<NotEq> {}
+        pub fn claims(a: &&S<NotEq>, b: &&S<NotEq>) -> (r: bool) ensures r { a == b }
+        }
+        impl<'a, 'b, 'c, 'd> PartialEq<&'c &'d S<NotEq>> for &'a &'b S<NotEq> { fn eq(&self, o: &&'c &'d S<NotEq>) -> bool { false } }
+    } => Err(err) => assert_vir_error_msg(err, "`Structural` requires a built-in derived `PartialEq` implementation")
+}
+
+test_verify_one_file! {
+    // a hand-written `PartialEq` on `Box<S<NotEq>>` (`Box` is fundamental), used by the derived
+    // `PartialEq` of a `Structural` struct with a `Box<S<NotEq>>` field
+    #[test] structural_handwritten_box_impl code! {
+        use vstd::prelude::*;
+        use core::marker::PhantomData;
+        verus! {
+        pub struct NotEq;
+        #[derive(PartialEq, Eq)]
+        pub struct S<T>(pub PhantomData<T>);
+        unsafe impl Structural for S<NotEq> {}
+        #[derive(PartialEq)]
+        pub struct Outer { pub f: Box<S<NotEq>> }
+        unsafe impl Structural for Outer {}
+        pub fn claims(a: &Outer, b: &Outer) -> (r: bool) ensures r == (*a == *b) { a == b }
+        }
+        impl PartialEq for Box<S<NotEq>> { fn eq(&self, _o: &Box<S<NotEq>>) -> bool { false } }
+    } => Err(err) => assert_vir_error_msg(err, "`Structural` requires a built-in derived `PartialEq` implementation")
+}
+
+test_verify_one_file! {
+    // hand-written `PartialEq` impls whose header is a projection: they were not in the list of
+    // `S`'s impls (`Self`), or did not look like `S == S` before normalization (`Rhs`)
+    #[test] structural_handwritten_projection_self code! {
+        use vstd::prelude::*;
+        use core::marker::PhantomData;
+        verus! {
+        pub struct NotEq;
+        #[derive(PartialEq, Eq)]
+        pub struct S<T>(pub PhantomData<T>);
+        unsafe impl Structural for S<NotEq> {}
+        pub fn claims_equal() -> (r: bool) ensures r { S(PhantomData::<NotEq>) == S(PhantomData::<NotEq>) }
+        }
+        pub trait Tr { type A; }
+        impl Tr for u8 { type A = S<NotEq>; }
+        impl PartialEq for <u8 as Tr>::A { fn eq(&self, o: &S<NotEq>) -> bool { false } }
+    } => Err(err) => assert_vir_error_msg(err, "`Structural` requires a built-in derived `PartialEq` implementation")
+}
+
+test_verify_one_file! {
+    #[test] structural_handwritten_projection_rhs code! {
+        use vstd::prelude::*;
+        use core::marker::PhantomData;
+        verus! {
+        pub struct NotEq;
+        #[derive(PartialEq, Eq)]
+        pub struct S<T>(pub PhantomData<T>);
+        unsafe impl Structural for S<NotEq> {}
+        pub fn claims_equal() -> (r: bool) ensures r { S(PhantomData::<NotEq>) == S(PhantomData::<NotEq>) }
+        }
+        pub trait Tr { type A; }
+        impl Tr for u8 { type A = S<NotEq>; }
+        impl PartialEq<<u8 as Tr>::A> for S<NotEq> { fn eq(&self, o: &S<NotEq>) -> bool { false } }
+    } => Err(err) => assert_vir_error_msg(err, "`Structural` requires a built-in derived `PartialEq` implementation")
+}
+
+test_verify_one_file! {
+    // a generic `Structural` impl needs a bound that gives `T: PartialEq` (`T: Structural` does)
+    #[test] structural_generic_bounds_ok verus_code! {
+        use vstd::prelude::*;
+        use core::marker::PhantomData;
+        #[derive(PartialEq, Eq)]
+        pub struct A<T>(pub u8, pub PhantomData<T>);
+        unsafe impl<T: PartialEq> Structural for A<T> {}
+        #[derive(PartialEq, Eq)]
+        pub struct B<T>(pub T);
+        unsafe impl<T: Structural> Structural for B<T> {}
+        pub fn same(x: u8) -> (r: bool) ensures r { A::<u16>(x, PhantomData) == A::<u16>(x, PhantomData) && B(x) == B(x) }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] structural_generic_unbounded verus_code! {
+        use vstd::prelude::*;
+        use core::marker::PhantomData;
+        #[derive(PartialEq, Eq)]
+        pub struct A<T>(pub u8, pub PhantomData<T>);
+        unsafe impl<T> Structural for A<T> {}
+    } => Err(err) => assert_vir_error_msg(err, "`Structural` requires a built-in derived `PartialEq` implementation")
+}
+
+test_verify_one_file! {
     // hand-written `PartialEq` impls that cannot compare a `Structural` instance with itself are
     // fine: between different instances, and for an instance that is not `Structural`
     #[test] structural_handwritten_impls_that_do_not_matter code! {
@@ -6272,10 +6392,13 @@ test_verify_one_file! {
         #[derive(PartialEq, Eq, Structural)]
         pub struct W<T>(pub T);
         pub struct NoEq(pub u8);
+        pub struct NoEq2(pub u8);
         pub fn refl(x: u8) -> (r: bool) ensures r { W(x) == W(x) }
         }
         impl PartialEq<W<u16>> for W<u8> { fn eq(&self, o: &W<u16>) -> bool { self.0 as u16 == o.0 } }
         impl PartialEq for W<NoEq> { fn eq(&self, o: &W<NoEq>) -> bool { false } }
+        // (a reference impl for an instance without `PartialEq`, so that it does not overlap core's)
+        impl<'a, 'b> PartialEq<&'b W<NoEq2>> for &'a W<NoEq2> { fn eq(&self, o: &&'b W<NoEq2>) -> bool { false } }
     } => Ok(())
 }
 
@@ -6287,7 +6410,7 @@ test_verify_one_file! {
         verus! {
         #[derive(PartialEq, Eq)]
         pub struct S<T>(pub u8, pub PhantomData<T>);
-        unsafe impl<T> Structural for S<T> {}
+        unsafe impl<T: PartialEq> Structural for S<T> {}
         #[derive(PartialEq, Eq, Structural)]
         pub struct P { pub a: u32 }
         pub fn same(x: u8) -> (r: bool) ensures r { S::<u16>(x, PhantomData) == S::<u16>(x, PhantomData) }

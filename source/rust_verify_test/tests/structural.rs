@@ -97,7 +97,7 @@ test_verify_one_file_with_options! {
         impl PartialEq for T {
             fn eq(&self, other: &T) -> bool { false }
         }
-    } => Err(err) => assert_vir_error_msg(err, "`Structural` requires the `PartialEq` impls that can compare an instance of the type with itself to be the built-in derived one")
+    } => Err(err) => assert_vir_error_msg(err, "`Structural` requires a built-in derived `PartialEq` implementation")
 }
 
 test_verify_one_file! {
@@ -216,7 +216,83 @@ test_verify_one_file! {
         unsafe impl Structural for List {}
         #[derive(PartialEq, Eq)]
         pub struct Id<T> { pub i: u64, pub _m: core::marker::PhantomData<T> }
-        unsafe impl<T> Structural for Id<T> {}
+        unsafe impl<T: PartialEq> Structural for Id<T> {}
         fn eq() -> (r: bool) ensures r { List::Nil == List::Nil }
     } => Ok(())
+}
+
+test_verify_one_file_with_options! {
+    // with `specialization`, a hand-written `default` impl can be the parent of the derived
+    // `PartialEq`, whose `ne` it then provides: `!=` verified `ensures false`
+    #[test] test_structural_specialization_rejected ["no-auto-import-verus_builtin"] => code_str! {
+        #![feature(specialization)]
+        #![allow(incomplete_features)]
+        use vstd::prelude::*;
+    }.to_string() + verus_code_str! {
+        #[derive(PartialEq)]
+        pub struct S<T> { pub x: T }
+        unsafe impl<T: Structural> Structural for S<T> {}
+        pub fn claims_not_ne() -> (r: bool) ensures r { !(S { x: 1u8 } != S { x: 1u8 }) }
+    } + code_str! {
+        impl<T> PartialEq for S<T> {
+            default fn eq(&self, _o: &Self) -> bool { false }
+            default fn ne(&self, _o: &Self) -> bool { true }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "`Structural` cannot be implemented in a crate that enables `specialization`")
+}
+
+test_verify_one_file_with_options! {
+    // a derive-shaped `PartialEqSpecImpl` exempts only `Rhs = Self`: for `Rhs = &S`, `spec_eq`
+    // looked through the reference while the compiled `eq` was a hand-written one
+    #[test] test_structural_spec_impl_other_rhs ["--no-cheating"] => code! {
+        use vstd::prelude::*;
+        use vstd::std_specs::cmp::PartialEqSpecImpl;
+        verus! {
+        #[derive(PartialEq, Structural)]
+        pub struct S { pub x: u8 }
+        impl PartialEqSpecImpl<&S> for S {
+            open spec fn obeys_eq_spec() -> bool { true }
+            open spec fn eq_spec(&self, other: &&S) -> bool { verus_builtin::spec_eq(self, other) }
+        }
+        }
+        impl PartialEq<&S> for S { fn eq(&self, _o: &&S) -> bool { false } }
+    } => Err(err) => assert_vir_error_msg(err, "with --no-cheating, this specification is for an impl of")
+}
+
+test_verify_one_file! {
+    // a higher-ranked `Structural` where-clause, and a redundant `Self: PartialEq` one
+    #[test] test_structural_hrtb_and_redundant_bounds_ok verus_code! {
+        use vstd::prelude::*;
+        #[derive(PartialEq)]
+        pub struct S<T> { pub x: T }
+        unsafe impl<T> Structural for S<T> where for<'a> &'a T: Structural, T: Structural {}
+        #[derive(PartialEq)]
+        pub struct R<T> { pub x: T }
+        unsafe impl<T: Structural> Structural for R<T> where R<T>: PartialEq {}
+        pub fn same() -> (r: bool) ensures r { S { x: 1u8 } == S { x: 1u8 } && R { x: 2u8 } == R { x: 2u8 } }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // a `Box`, `Rc` or `Arc` inside a field's type is checked by its contents, like one at the top
+    #[test] test_structural_nested_box_fields_ok verus_code! {
+        use vstd::prelude::*;
+        #[derive(PartialEq, Eq)]
+        pub struct Node { pub v: u8, pub next: Option<Box<Node>>, pub pair: (Box<u8>, u8) }
+        unsafe impl Structural for Node {}
+        fn same(n: &Node) -> (r: bool) ensures r { *n == *n }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] test_structural_nested_box_field_not_structural code! {
+        use vstd::prelude::*;
+        verus! {
+        #[derive(PartialEq)]
+        pub struct Node { pub v: u8, pub next: Option<Box<Wrap>> }
+        pub struct Wrap(pub u8);
+        unsafe impl Structural for Node {}
+        }
+        impl PartialEq for Wrap { fn eq(&self, _o: &Wrap) -> bool { false } }
+    } => Err(err) => assert_vir_error_msg(err, "`Structural` requires each field to be `Structural`")
 }

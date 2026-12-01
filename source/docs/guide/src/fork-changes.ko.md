@@ -103,17 +103,26 @@ tactic 관련 기능을 예제를 따라 한 단계씩 익히려면 [따라 하�
   `verus!` 밖의 `Structural` impl도 거부합니다(`verus!` 안에 두면 검사합니다). `obeys_eq_spec`이 `true`이고
   `eq_spec`이 `spec_eq(self, other)`인, `Structural` 타입에 대한 명세(`#[derive(StructuralEq)]`가 만드는 것)는
   괜찮습니다.
-* `Structural` impl이 있으면, 그 타입의 인스턴스를 자기 자신과 비교할 수 있는 손으로 쓴 `PartialEq` impl(`Self`와
-  `Rhs`가 같은 타입일 수 있고, 그 타입이 `Structural`일 수 있는 것)은 모두 built-in derive여야 합니다. 예전에는
-  derive를 `S<!>`에서만 확인해서, `PhantomData<NotEq>` 필드가 있으면 손으로 쓴 `impl PartialEq for S<NotEq>` 옆의
-  `unsafe impl Structural for S<NotEq>`로 `ensures false`가 `--no-cheating`에서도 검증되었고, 그 `eq`의 할당이
+* `Structural` impl은 impl 자신의 타입에서 `Self: PartialEq<Self>`가 성립하고, 그것이 built-in derive여야 합니다
+  (where 절의 `T: Structural`은 `T: PartialEq`를 줍니다. 그런 bound가 없는 generic impl, 즉
+  `unsafe impl<T> Structural for S<T>`는 거부합니다). 그러면 coherence가, 그 impl이 덮는 인스턴스의 `==`에 쓰일 수 있는
+  다른 `PartialEq` impl을 모두 막습니다. 예전에는 derive를 `S<!>`에서만 확인했고, 그 뒤에는 손으로 쓴 impl을 정규화하지
+  않은 머리로 찾았습니다. 그래서 `PhantomData<NotEq>` 필드가 있으면 `unsafe impl Structural for S<NotEq>` 옆에
+  `S<NotEq>`, `&S<NotEq>`, `Box<S<NotEq>>`(`Box<S<NotEq>>` 필드를 가진 `Structural` 구조체를 거쳐서), projection
+  `<u8 as Tr>::A`에 손으로 쓴 `PartialEq`를 두어 `ensures false`가 `--no-cheating`에서도 검증되었고, 그 `eq`의 할당이
   `-V alloc-check`에 보이지 않았습니다. 서로 다른 인스턴스 사이의 impl(`impl PartialEq<S<u16>> for S<u8>`)이나
-  `Structural`이 아닌 인스턴스의 impl은 괜찮습니다.
+  `Structural` impl이 덮지 않는 인스턴스의 impl은 괜찮습니다.
+* `specialization`이나 `min_specialization`을 켠 crate에서는 `Structural`을 구현할 수 없습니다. 손으로 쓴
+  `default impl<T> PartialEq for S<T>`가 derive된 impl의 부모가 되어 다른 `ne`를 줄 수 있었고, `!=`로 `ensures false`가
+  검증되었습니다.
+* `--no-cheating`에서 derive 모양의 `PartialEqSpecImpl`(`obeys_eq_spec`이 `true`, `eq_spec`이 `spec_eq(self, other)`)은
+  `Rhs`가 `Self`일 때만 검증되지 않은 `PartialEq`에 대해 받아들입니다. `impl PartialEqSpecImpl<&S> for S`와 손으로 쓴
+  `impl PartialEq<&S> for S`로 `ensures false`가 검증되었습니다.
 * `Structural`은 dyn-incompatible입니다(연관 상수가 있음). 예전에는 `trait Tr: Structural {}`이면 검사할 impl 없이
   `dyn Tr: Structural`이 되어, 손으로 쓴 `impl PartialEq for dyn Tr`로 `ensures false`가 검증되었습니다(`&dyn Tr`
   필드나 다른 crate를 거쳐서도).
 * `Structural` impl은 각 필드가 impl 자신의 타입에서 `Structural`이어야 합니다(`Box<T>`, `Rc<T>`, `Arc<T>`는
-  `T`로 보고, `PhantomData`는 괜찮습니다)(`verus!` 안에 손으로 쓴
+  `Option<Box<Node>>`처럼 필드 타입 안에 있어도 `T`로 보고, `PhantomData`는 괜찮습니다)(`verus!` 안에 손으로 쓴
   `unsafe impl Structural`이, `PartialEq`가 `false`를 돌려주는 필드를 가지거나, 손으로 쓴
   `impl PartialEq for S<NotEq>` 옆의 `S<NotEq>`에 대한 것이면, exec `==`가 SMT 등식이 되어 `ensures false`가
   검증됐습니다. upstream에서도). 이런
