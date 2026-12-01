@@ -867,8 +867,10 @@ A comparison of references (`a == b` with `a: &T`) runs std's impl for reference
 `T`'s method, so the marker of `T` covers it.
 
 vstd implements the markers for the primitive integer types, `bool` and `char` (for the traits
-they implement), the `Clone` markers also for `f32` and `f64`, and the `From` markers for the
-reflexive `From<T> for T` (which returns its argument); these impls are trusted. Any other `unsafe impl FbipOp for X` (or `FipOp`,
+they implement), the `Clone`, `PartialEq` and `PartialOrd` markers also for `f32` and `f64` (and,
+on the fork's `fip+float`, for `f16`, `core::num::f16b` and `core::num::FpCategory`, which has no
+`PartialOrd`), and the `From` markers for the reflexive `From<T> for T` (which returns its
+argument); these impls are trusted. Any other `unsafe impl FbipOp for X` (or `FipOp`,
 `FipStrictOp`) is accepted only if `X`'s `Op` impl, for the same type written the same way, is
 checked by Verus, and each method that impl defines is bounded by `allocates 0` (a literal `0`)
 and, for the higher levels, is `#[verifier::fip]` or `#[verifier::fip(strict)]`. A method that the
