@@ -208,3 +208,80 @@ test_verify_one_file_with_options! {
         }
     } => Ok(())
 }
+
+// fork (fip+float): `f16` is an error where rustc does not set both `cfg(target_has_reliable_f16)`
+// and `cfg(target_has_reliable_f16_math)` (`reliable:f16` in the facts of a made-up target)
+
+test_verify_one_file_with_options! {
+    #[test] f16_unreliable ["no-auto-import-verus_builtin", "float-target-test=arch:x86_64,feature:x87,feature:sse,feature:sse2,name:x86_64-pc-windows-gnu"] => code! {
+        #![cfg_attr(verus_keep_ghost, feature(f16))]
+        use vstd::prelude::*;
+        verus! {
+        fn id(x: f16) -> (r: f16)
+            ensures r == x,
+        {
+            x
+        }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "on the target `x86_64-pc-windows-gnu` rustc does not consider `f16` reliable")
+}
+
+test_verify_one_file_with_options! {
+    #[test] f16_reliable ["no-auto-import-verus_builtin", "float-target-test=arch:x86_64,feature:x87,feature:sse,feature:sse2,reliable:f16"] => code! {
+        #![cfg_attr(verus_keep_ghost, feature(f16))]
+        use vstd::prelude::*;
+        verus! {
+        fn id(x: f16) -> (r: f16)
+            ensures r == x,
+        {
+            x
+        }
+        }
+    } => Ok(())
+}
+
+// The real target (the host): of the hosts Verus is built for, rustc 1.100 leaves `f16` unreliable
+// only on x86-64 Windows with the GNU toolchain
+test_verify_one_file_with_options! {
+    #[cfg(not(all(target_arch = "x86_64", target_os = "windows", target_env = "gnu")))]
+    #[test] f16_host ["no-auto-import-verus_builtin"] => code! {
+        #![cfg_attr(verus_keep_ghost, feature(f16))]
+        use vstd::prelude::*;
+        verus! {
+        fn id(x: f16) -> (r: f16)
+            ensures r == x,
+        {
+            x
+        }
+        }
+    } => Ok(())
+}
+
+// Only `f16` is affected
+test_verify_one_file_with_options! {
+    #[test] f16_unreliable_f32_f64 ["float-target-test=arch:x86_64,feature:x87,feature:sse,feature:sse2"] => verus_code! {
+        fn id32(x: f32) -> f32 {
+            x
+        }
+        fn id64(x: f64) -> f64 {
+            x
+        }
+    } => Ok(())
+}
+
+// Both errors
+test_verify_one_file_with_options! {
+    #[test] f16_unreliable_and_x87 ["no-auto-import-verus_builtin", I586] => code! {
+        #![cfg_attr(verus_keep_ghost, feature(f16))]
+        use vstd::prelude::*;
+        verus! {
+        fn id(x: f16) -> f16 {
+            x
+        }
+        }
+    } => Err(err) => {
+        assert_eq!(err.errors.len(), 2);
+        assert!(err.errors.iter().any(|e| e.message.contains("floats are computed with the x87 FPU")));
+        assert!(err.errors.iter().any(|e| e.message.contains("does not consider `f16` reliable")));
+    }
+}

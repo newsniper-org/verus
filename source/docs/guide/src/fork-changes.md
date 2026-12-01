@@ -253,6 +253,8 @@ The new checks run only when their option is given (`-V alloc-check`, `-V alloc-
     `-C target-feature=-sse2`), where floats are computed with the x87 FPU. Rust's platform
     support says that floating point there is not IEEE 754 compliant, "in particular when it
     comes to rounding and NaN payload bits".
+  - an error for `f16` where rustc does not set both `cfg(target_has_reliable_f16)` and
+    `cfg(target_has_reliable_f16_math)` (branch `fip+float`).
   - a warning for PowerPC SPE, m68k, Xtensa with its single-precision FPU, C-SKY with an FPU,
     Hexagon and AMD GPUs (all tier 3): their floating point has not been checked.
 

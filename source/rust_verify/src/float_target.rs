@@ -11,6 +11,10 @@
 //!   targets is non-compliant: the x87 registers and instructions used for these targets do not
 //!   provide IEEE-754-compliant behavior, in particular when it comes to rounding and NaN payload
 //!   bits."
+//! - An error: `f16` where rustc does not set both `cfg(target_has_reliable_f16)` and
+//!   `cfg(target_has_reliable_f16_math)` (rustc leaves them unset where LLVM or the ABI has known
+//!   `f16` bugs, such as x86-64 Windows with the GNU toolchain). Verus's `f16` specifications
+//!   assume that each `f16` operation is rounded to binary16 on its own.
 //! - A warning: six families of targets (all tier 3) whose floating point has not been checked:
 //!   PowerPC SPE, m68k, Xtensa with its single-precision FPU, C-SKY with an FPU, Hexagon and
 //!   AMD GPUs.
@@ -48,6 +52,8 @@ pub(crate) struct FloatTargetFacts {
     /// the target features that are enabled, with the unstable and the internal ones (such as
     /// `soft-float`): rustc's `Session::internal_target_features`
     features: HashSet<String>,
+    /// both `cfg(target_has_reliable_f16)` and `cfg(target_has_reliable_f16_math)` are set
+    reliable_f16: bool,
 }
 
 /// What the target computes for the float types that Verus specifies
@@ -69,6 +75,7 @@ impl FloatTargetFacts {
                 .find_map(|(k, v)| if *k == key { *v } else { None })
                 .map(|v| v.to_string())
         };
+        let cfg_set = |key: rustc_span::Symbol| sess.config.contains(&(key, None));
         FloatTargetFacts {
             name: sess.opts.target_triple.tuple().to_string(),
             arch: cfg_value(sym::target_arch).unwrap_or_default(),
@@ -79,12 +86,14 @@ impl FloatTargetFacts {
                 None => sess.target.cpu.to_string(),
             },
             features: sess.internal_target_features.iter().map(|f| f.to_string()).collect(),
+            reliable_f16: cfg_set(sym::target_has_reliable_f16)
+                && cfg_set(sym::target_has_reliable_f16_math),
         }
     }
 
     /// The facts of a made-up target (`-V float-target-test`), separated by commas: `arch:..`
     /// (needed), `abi:..`, `rustc-abi:..`, `cpu:..`, `feature:..` (any number of them),
-    /// `name:..`
+    /// `reliable:f16` (both reliable-`f16` cfgs are set), `name:..`
     pub(crate) fn parse_test(s: &str) -> Result<Self, String> {
         let mut facts = FloatTargetFacts {
             name: "test target".to_string(),
@@ -93,6 +102,7 @@ impl FloatTargetFacts {
             rustc_abi: None,
             cpu: String::new(),
             features: HashSet::new(),
+            reliable_f16: false,
         };
         for item in s.split(',').map(|i| i.trim()).filter(|i| !i.is_empty()) {
             let Some((key, value)) = item.split_once(':') else {
@@ -108,6 +118,7 @@ impl FloatTargetFacts {
                 "feature" => {
                     facts.features.insert(value);
                 }
+                "reliable" if value == "f16" => facts.reliable_f16 = true,
                 _ => return Err(format!("unknown fact `{}`", item)),
             }
         }
@@ -196,7 +207,8 @@ fn first_float_use(krate: &Krate, widths: &[u32]) -> Option<(u32, Span)> {
 }
 
 /// If the crate has a float type, reports what the target does not compute as Verus's
-/// specifications say: an error for x87, a warning for the families that have not been checked.
+/// specifications say: an error for x87 and for an unreliable `f16`, a warning for the families
+/// that have not been checked.
 /// With `-V float-target-test`, does so for the made-up target too.
 pub(crate) fn check_crate(
     sess: &rustc_session::Session,
@@ -213,6 +225,7 @@ pub(crate) fn check_crate(
     let Some((width, span)) = first_float_use(krate, &[16, 32, 64]) else {
         return Ok(());
     };
+    let f16_use = first_float_use(krate, &[16]);
     let mut targets = vec![FloatTargetFacts::of_session(sess)];
     if let Some(test) = &args.float_target_test {
         match FloatTargetFacts::parse_test(test) {
@@ -248,6 +261,18 @@ pub(crate) fn check_crate(
                 let warning = vir::messages::warning(&span, msg)
                     .help(format!("the specifications of the float operations may not hold for the compiled code: check {}", what));
                 diagnostics.report_as(&warning.to_any(), MessageLevel::Warning);
+            }
+        }
+        if let Some((_, f16_span)) = &f16_use {
+            if !facts.reliable_f16 {
+                let msg = format!(
+                    "this crate uses `f16`, but on the target `{}` rustc does not consider `f16` reliable (`cfg(target_has_reliable_f16)` and `cfg(target_has_reliable_f16_math)` are not both set); Verus's `f16` specifications assume that each `f16` operation is rounded to binary16 on its own",
+                    facts.name
+                );
+                errors.push(
+                    vir::messages::error(f16_span, msg)
+                        .help("rustc leaves these cfgs unset where LLVM or the ABI has known `f16` bugs; verify `f16` code for a target where they are set"),
+                );
             }
         }
     }
