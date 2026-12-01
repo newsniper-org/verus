@@ -23,7 +23,9 @@ Change directory to `source`: `cd source`
 ### On Windows: Get Z3 and set the `VERUS_Z3_PATH` environment variable
 
 Download the [Z3 binaries](https://github.com/Z3Prover/z3/releases).
-Make sure you get Z3 4.16.0.
+Make sure you get Z3 5.4.2. (Fork: 5.4.2 is not released yet; take `z3-5.4.2-x64-win.zip` from the
+[`Nightly` release](https://github.com/Z3Prover/z3/releases/tag/Nightly), which is what
+`./tools/get-z3.ps1` downloads. Verus was tested with the nightly built from Z3 commit 433f6dc.)
 The Z3 `bin` folder contain the executable `z3.exe`.
 Set the `VERUS_Z3_PATH` environment variable to the path of the Z3 executable file.
 

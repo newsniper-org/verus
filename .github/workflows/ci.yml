@@ -162,7 +162,9 @@ jobs:
   # check if it builds and runs on linux, running the full test suite
   # (in release mode because it makes a huge difference)
   full-test:
-    runs-on: ubuntu-24.04
+    # (fork) ubuntu-latest, the runner that Z3's 5.4.2 nightly is built on: its Linux x64
+    # build needs glibc 2.43, which ubuntu-24.04 does not have
+    runs-on: ubuntu-latest
 
     env:
       CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: true
@@ -226,7 +228,8 @@ jobs:
           - build: macos-x86_64
             os: macos-15-intel
           - build: linux
-            os: ubuntu-24.04
+            # (fork) ubuntu-latest: see full-test
+            os: ubuntu-latest
           - build: windows
             os: windows-2022
 
@@ -272,7 +275,9 @@ jobs:
       matrix:
         features: [record-history, no-std, no-alloc, singular]
 
-    runs-on: ubuntu-24.04
+    # (fork) ubuntu-latest, the runner that Z3's 5.4.2 nightly is built on: its Linux x64
+    # build needs glibc 2.43, which ubuntu-24.04 does not have
+    runs-on: ubuntu-latest
 
     defaults:
       run:
@@ -349,7 +354,9 @@ jobs:
   # will complain if there are warnings
   build-docs:
     needs: [fmt, clippy]
-    runs-on: ubuntu-24.04
+    # (fork) ubuntu-latest, the runner that Z3's 5.4.2 nightly is built on: its Linux x64
+    # build needs glibc 2.43, which ubuntu-24.04 does not have
+    runs-on: ubuntu-latest
     steps:
       - name: checkout
         uses: actions/checkout@v6
