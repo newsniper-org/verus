@@ -27,7 +27,9 @@
 //!
 //! Trusted, and only when called: `f16_axioms::axiom_add` and the others say that the builtin
 //! ieee operations of f16, f32 and f64 (which round to nearest, ties to even) are the model's;
-//! `axiom_sqrt` says the same of the executable `sqrt` (Rust documents it as IEEE's squareRoot).
+//! `axiom_sqrt` says the same of the executable `sqrt` (Rust documents it as IEEE's squareRoot),
+//! and `f32_axioms::axiom_mul_add`/`f64_axioms::axiom_mul_add` of the executable `mul_add` (IEEE's
+//! fusedMultiplyAdd; f16 has none yet).
 #![allow(unused_imports)]
 use super::arithmetic::div_mod::*;
 use super::arithmetic::power2::*;
@@ -2450,6 +2452,51 @@ pub assume_specification[ <f64>::sqrt ](x: f64) -> (r: f64)
         0,
 ;
 
+// ---------------------------------------------------------------------------------------------
+// The executable fused multiply-adds
+// ---------------------------------------------------------------------------------------------
+/// What an executable `x.mul_add(a, b)` = `r` satisfies; `axiom_mul_add` of f32 and f64 says what
+/// that is. f16 has no axiom yet: where LLVM has no f16 fma it computes in f32 and rounds back,
+/// and for fma (unlike sqrt) that double rounding can change the result.
+pub uninterp spec fn mul_add_ensures<F>(x: F, a: F, b: F, r: F) -> bool;
+
+// f16::mul_add is core's (unstable `f16`); f32::mul_add and f64::mul_add are std's.
+#[cfg(not(verus_verify_core))]
+pub assume_specification[ <f16>::mul_add ](x: f16, a: f16, b: f16) -> (r: f16)
+    ensures
+        mul_add_ensures(x, a, b, r),
+    opens_invariants none
+    no_unwind
+    allocates
+        0int,
+    deallocates
+        0,
+;
+
+#[cfg(all(feature = "std", not(verus_verify_core)))]
+pub assume_specification[ <f32>::mul_add ](x: f32, a: f32, b: f32) -> (r: f32)
+    ensures
+        mul_add_ensures(x, a, b, r),
+    opens_invariants none
+    no_unwind
+    allocates
+        0int,
+    deallocates
+        0,
+;
+
+#[cfg(all(feature = "std", not(verus_verify_core)))]
+pub assume_specification[ <f64>::mul_add ](x: f64, a: f64, b: f64) -> (r: f64)
+    ensures
+        mul_add_ensures(x, a, b, r),
+    opens_invariants none
+    no_unwind
+    allocates
+        0int,
+    deallocates
+        0,
+;
+
 } // verus!
 // ---------------------------------------------------------------------------------------------
 // The builtin ieee operations of f16, f32 and f64 as the model (trusted; called explicitly)
@@ -2460,8 +2507,16 @@ pub assume_specification[ <f64>::sqrt ](x: f64) -> (r: f64)
 // pattern). They are not in a broadcast group: a proof that wants one calls it. A wrong model would
 // make these inconsistent with `by(bit_vector)` facts; the tests in float_model.rs check the
 // boundary cases in both (zero signs, the overflow tie, subnormals, the special values).
+// `$mul_add`, when given, names the axiom for the executable `mul_add` (f32 and f64 only).
 macro_rules! float_model_axioms {
-    ($fN:ty, $E:literal, $M:literal, $mod:ident, [$(($iN:ty, $from_int:ident)),*]) => {
+    (
+        $fN:ty,
+        $E:literal,
+        $M:literal,
+        $mod:ident,
+        [$(($iN:ty, $from_int:ident)),*]
+        $(, $mul_add:ident)?
+    ) => {
         verus! {
 
         pub mod $mod {
@@ -2523,6 +2578,20 @@ macro_rules! float_model_axioms {
                 ensures
                     r.model().same_value(x.model().sqrt(RoundingMode::NearestTiesToEven)),
             ;
+
+            $(
+            /// The executable `mul_add` is IEEE's fusedMultiplyAdd, `x * a + b` rounded once to
+            /// nearest, ties to even (std: "the rounded infinite-precision result", specified by
+            /// IEEE 754 as `fusedMultiplyAdd`).
+            pub axiom fn $mul_add(x: $fN, a: $fN, b: $fN, r: $fN)
+                requires
+                    mul_add_ensures(x, a, b, r),
+                ensures
+                    r.model().same_value(
+                        x.model().mul_add(a.model(), b.model(), RoundingMode::NearestTiesToEven),
+                    ),
+            ;
+            )?
 
             /// `r as fN` rounds to nearest, ties to even (never a NaN).
             pub axiom fn axiom_from_real(r: real)
@@ -2595,7 +2664,8 @@ float_model_axioms!(
         (i64, axiom_from_i64),
         (i128, axiom_from_i128),
         (isize, axiom_from_isize)
-    ]
+    ],
+    axiom_mul_add
 );
 float_model_axioms!(
     f64,
@@ -2615,7 +2685,8 @@ float_model_axioms!(
         (i64, axiom_from_i64),
         (i128, axiom_from_i128),
         (isize, axiom_from_isize)
-    ]
+    ],
+    axiom_mul_add
 );
 
 verus! {

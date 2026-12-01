@@ -686,3 +686,110 @@ test_verify_one_file_with_options! {
     } => Err(err) => assert_fails(err, 6)
 }
 
+
+test_verify_one_file_with_options! {
+    // the executable f32/f64 `mul_add` is the model's `mul_add` (RNE) where a proof calls
+    // `axiom_mul_add`; f16's has no axiom yet
+    #[test] mul_add ["no-auto-import-verus_builtin"] => code! {
+        #![cfg_attr(verus_keep_ghost, feature(f16))]
+        use vstd::prelude::*;
+        use vstd::float::*;
+        use vstd::float_model::*;
+        use vstd::arithmetic::power2::*;
+        verus! {
+        // a NaN operand gives a NaN
+        fn nan_operand(x: f32, a: f32, b: f32)
+            requires
+                b.is_nan_spec(),
+        {
+            let r = x.mul_add(a, b);
+            proof {
+                f32_axioms::axiom_mul_add(x, a, b, r);
+                lemma_f32_model(b, b);
+                lemma_f32_model(r, r);
+                lemma_f32_ieee_classification(b);
+                lemma_f32_ieee_classification(r);
+                lemma_nan_is_nan::<8, 23>();
+            }
+            assert(r.is_nan_spec());
+        }
+        // inf * 0 + b is a NaN, for every b
+        fn inf_times_zero(x: f64, a: f64, b: f64)
+            requires
+                x.is_infinite_spec(),
+                a.ieee_is_zero(),
+        {
+            let r = x.mul_add(a, b);
+            proof {
+                f64_axioms::axiom_mul_add(x, a, b, r);
+                lemma_f64_model(x, x);
+                lemma_f64_model(a, a);
+                lemma_f64_model(b, b);
+                lemma_f64_model(r, r);
+                lemma_f64_ieee_classification(x);
+                lemma_f64_ieee_classification(r);
+                lemma_nan_is_nan::<11, 52>();
+            }
+            assert(r.is_nan_spec());
+        }
+        // +0 * a + -0 (a positive, finite) is +0 when rounding to nearest, not -0
+        fn zero_sum_sign(x: f64, a: f64, b: f64)
+            requires
+                x.to_bits_spec() == 0u64,
+                a.is_finite_spec(),
+                !a.is_sign_negative_spec(),
+                b.to_bits_spec() == 0x8000_0000_0000_0000u64,
+        {
+            let r = x.mul_add(a, b);
+            proof {
+                f64_axioms::axiom_mul_add(x, a, b, r);
+                lemma_f64_model(x, x);
+                lemma_f64_model(a, a);
+                lemma_f64_model(b, b);
+                lemma_f64_model(r, r);
+                lemma_f64_ieee_classification(a);
+                lemma2_to64();
+                lemma2_to64_rest();
+                lemma_from_fields::<11, 52>(false, 0, 0);
+                assert(x.model().is_zero());
+                assert(b.model().is_zero() && b.model().sign_bit());
+            }
+            assert(r.to_bits_spec() == 0u64);
+        }
+        }
+    } => Ok(())
+}
+
+test_verify_one_file_with_options! {
+    #[test] mul_add_fails ["no-auto-import-verus_builtin"] => code! {
+        #![cfg_attr(verus_keep_ghost, feature(f16))]
+        use vstd::prelude::*;
+        use vstd::float::*;
+        use vstd::float_model::*;
+        verus! {
+        // f16 has the exec spec but no axiom: nothing follows about the value
+        fn f16_open(x: f16, a: f16, b: f16)
+            requires
+                b.is_nan_spec(),
+        {
+            let r = x.mul_add(a, b);
+            assert(r.is_nan_spec()); // FAILS
+        }
+        // and without calling the axiom, neither for f32
+        fn f32_no_axiom(x: f32, a: f32, b: f32)
+            requires
+                b.is_nan_spec(),
+        {
+            let r = x.mul_add(a, b);
+            assert(r.is_nan_spec()); // FAILS
+        }
+        fn sentinel(x: f32, a: f32, b: f32) {
+            let r = x.mul_add(a, b);
+            proof {
+                f32_axioms::axiom_mul_add(x, a, b, r);
+            }
+            assert(false); // FAILS
+        }
+        }
+    } => Err(err) => assert_fails(err, 3)
+}
