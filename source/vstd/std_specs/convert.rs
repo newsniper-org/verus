@@ -246,6 +246,42 @@ pub assume_specification[ <f64 as From<bool>>::from ](b: bool) -> (ret: f64)
 ;
 
 } // verus!
+// fork (fip+float): f16's lossless conversions, `f16: From<i8>`, `From<u8>`, `From<bool>` and
+// `f64: From<f16>` (core/src/convert/num.rs:223, 235, 255, 296-298), the same as those of f32 and
+// f64 above. Each impl carries `#[unstable_feature_bound(f16)]`, which only means that the crate
+// using it enables `feature(f16)` (rust_verify ignores the clause when it matches the bounds of an
+// `assume_specification`). Not specified: `f32: From<f16>`, which takes a feature of its own
+// (`f32_from_f16`, num.rs:248-254), and the conversions to and from f128. (Left out when verifying
+// core itself: for such a bound rustc does not count the `feature(..)` of a `staged_api` crate,
+// rustc_middle/src/ty/context.rs:121-126, so the proxies would not type-check there.)
+#[cfg(all(verus_keep_ghost, not(verus_verify_core)))]
+pub mod f16_from {
+    use super::*;
+
+    impl_float_from_spec! {i8 => [f16]}
+    impl_float_from_spec! {u8 => [f16]}
+    impl_float_from_spec! {f16 => [f64]}
+
+    verus! {
+
+// "The resulting value is positive `0.0` for `false` and `1.0` for `true` values."
+// (core/src/convert/num.rs:274; `from` is `small as u8 as Self`, num.rs:289)
+pub assume_specification[ <f16 as From<bool>>::from ](b: bool) -> (ret: f16)
+    ensures
+        ret == if b {
+            1.0f16
+        } else {
+            0.0f16
+        },
+    allocates
+        0int,
+    deallocates
+        0,
+;
+
+} // verus!
+}
+
 macro_rules! impl_int_try_from_spec {
     ($from:ty => [$($to:ty)*]) => {
         verus!{
