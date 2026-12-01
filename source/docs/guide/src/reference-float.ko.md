@@ -111,6 +111,14 @@ vstd의 `float_exec`(기본 broadcast group에 들어 있음)가 exec 코드의 
 | `clamp` | 경계가 NaN이 아니고 `min <= max`여야 함(아니면 panic). NaN이면 NaN, 그 밖에는 `ieee_eq`까지 잘라낸 값(0이면 부호는 어느 쪽이든) |
 | `signum` | 부호 bit에 따라 `1.0` 또는 `-1.0`, NaN이면 NaN |
 | `floor`, `ceil`, `round`, `round_ties_even`, `trunc`(std) | `r.same_value(x.ieee_floor())` 등 |
+| `recip` | `r.same_value(1.0.ieee_div(x))`(core는 `1.0 / x`로 계산) |
+| `fract`(std) | `r.same_value(x.ieee_sub(x.ieee_trunc()))`: 정확. 정수면 `+0.0`, 무한대면 NaN |
+| `next_up`, `next_down` | bit로 정확히(`f32_exec::next_up_bits`). `lemma_next_up`/`lemma_next_down`이 이것이 IEEE의 nextUp/nextDown임을 증명: NaN(과 +inf, 또는 -inf)은 그대로, 나머지는 `x`보다 큰 가장 작은 값(작은 가장 큰 값) |
+| `to_le_bytes`, `to_be_bytes`, `to_ne_bytes`, `from_le_bytes` 등 | 정확히: bit는 byte를 256진법 자리로 읽은 수. 낮은 자리부터(`le`), 높은 자리부터(`be`), target의 순서(`ne`) |
+| `f64::from(n)`, `n.into()`(`i8`, `u8`, `i16`, `u16`에서 f32·f64로, `i32`, `u32`에서 f64로, `f32`에서 f64로 가는 손실 없는 `From`) | `n as f64`와 같음: core가 `as`로 구현 |
+| `f32::from(b)`(`bool`) | `1.0` 또는 `0.0`(양수) |
+| `a % b`(와 `%=`) | `rem_ensures(a, b, r)`만: 받아들이되 공리는 아직 없음 |
+| `mul_add`(std) | `mul_add_ensures(x, a, b, r)`. `f32_axioms::axiom_mul_add`와 `f64_axioms::axiom_mul_add`(직접 불러야 함, 아래 참고)가 모델의 `mul_add`라고 말함 |
 
 결과를 Rust가 정해 주는 것은 `same_value`까지입니다. NaN 결과의 부호와 payload는 Rust가 정하지 않고(RFC 3514),
 같은 연산을 두 번 돌려도 NaN의 bit가 다를 수 있습니다. IEEE 결과가 NaN이 아니면 `same_value`에서 정확한 값이
@@ -137,10 +145,13 @@ fn add_small(x: f32, y: f32) -> (z: f32)
 그래서 이제 exec 코드의 `if x == 0.0 { .. }`도 `match x { 0.0 => .. }`만큼 증명합니다.
 
 아직 명세가 없는 것:
-- `%`: Rust의 `%`는 0 쪽으로 버린 몫의 나머지이고, IEEE의 나머지(SMT-LIB의 `fp.rem`)가 아닙니다. 그래서 이을
-  spec 연산이 없고, 거부됩니다.
-- `mul_add`: 실행 연산에 이을 spec 연산이 아직 없습니다(일반 모델에는 `mul_add`가 있음). `sqrt`는 일반 모델로
-  명세합니다(아래 참고).
+- `%`가 계산하는 값: Rust의 `%`는 0 쪽으로 버린 몫의 나머지이고, IEEE의 나머지(SMT-LIB의 `fp.rem`)가
+  아닙니다. 문서의 식 `x - (x / y).trunc() * y`는 core가 하지 않는 반올림을 합니다. 모델의 `rem`이 정확한
+  나머지이고, 공리는 그것이 정확하다는 증명을 기다립니다. `sqrt`와 `mul_add`는 일반 모델로 명세합니다(아래 참고).
+- f16의 `mul_add` 공리: LLVM에 f16 fma가 없으면 f32로 계산해 되돌리는데, fma에서는 이 이중 반올림이 결과를
+  바꿀 수 있습니다.
+- f16의 `From` impl(`From<i8>`, `From<u8>`, `From<bool>`, `f64: From<f16>`):
+  `#[unstable_feature_bound(f16)]`가 붙어 있어 `assume_specification`이 아직 bound를 맞추지 못합니다.
 - Rust가 정밀도를 정하지 않은 메서드(`powf`, `exp`, `sin`, `to_degrees` 등).
 - `f32::NAN` 등 연관 상수.
 - 피연산자가 타입이 다른 참조인 연산자: `&f32 + f32`, `f32 * &f32`, `x += &y`(증명할 수 없는 전제 조건으로
@@ -276,6 +287,13 @@ vstd는 실행 `f16::sqrt`, `f32::sqrt`, `f64::sqrt`를 `sqrt_ensures(x, r)`로 
 있지 않아서 함수가 아니라 관계로 둡니다. `f16_axioms::axiom_sqrt(x, r)`(와 f32, f64의 것)는 `r`이
 `same_value`까지 `x`의 모델 `sqrt`라고 말합니다.
 
+`mul_add`도 같은 방식입니다. f16, f32, f64 모두 `mul_add_ensures(x, a, b, r)`로 명세하고,
+`f32_axioms::axiom_mul_add(x, a, b, r)`와 `f64_axioms::axiom_mul_add`가 `r`이 `same_value`까지 모델의
+`mul_add`(가장 가까운 값으로 한 번 반올림, 같은 거리면 짝수 쪽)라고 말합니다. std는 `f32::mul_add`와
+`f64::mul_add`를 이렇게 문서화합니다: "The result of this operation is guaranteed to be the rounded
+infinite-precision result. It is specified by IEEE 754 as `fusedMultiplyAdd` and guaranteed not to
+change." 이 공리는 실행 결과를 모델에 잇는 것이고, `by(bit_vector)`의 `fp.fma`(Verus가 쓰지 않음)에 잇지 않습니다.
+
 모델의 `sqrt`를 정수 연산 Rust로 옮겨 core의 `sqrt`와 bit 단위로도 비교했습니다. 차이는 없었습니다.
 - f16 65536개 전부(와 f32로 계산해 되돌린 f16, bfloat16의 제곱근)
 - f32 2^32개 전부
@@ -287,7 +305,7 @@ vstd는 실행 `f16::sqrt`, `f32::sqrt`, `f64::sqrt`를 `sqrt_ensures(x, r)`로 
 
 **부를 때만 신뢰하는 것:** builtin ieee 연산과 실행 `sqrt`(가장 가까운 값, 같은 거리면 짝수 쪽)가 모델의 결과를
 낸다는 공리입니다(NaN일 수 있으면 `same_value`까지).
-- `f16_axioms::axiom_add`(와 `axiom_sub`, `axiom_mul`, `axiom_div`, `axiom_sqrt`, `axiom_round_to_integral`,
+- `f16_axioms::axiom_add`(와 `axiom_sub`, `axiom_mul`, `axiom_div`, `axiom_sqrt`, `axiom_mul_add`(f32, f64만), `axiom_round_to_integral`,
   `axiom_from_real`, `axiom_to_real`, `axiom_from_i32` 등 정수 타입별)
 - `f32_axioms`, `f64_axioms`의 같은 공리
 - `axiom_convert_f16_f32`/`_f16_f64`/`_f32_f64`
@@ -336,5 +354,6 @@ bit를 "부호 bit를 바꿀 수 있는 것 말고는" 그대로 두는 연산�
 
 일반 모델(`vstd/float_model.rs`)은 증명되어 있습니다. 신뢰하는 부분은 둘입니다.
 - 폭별 공리: 증명이 부르는 곳에서만 성립합니다(위 참고).
-- 실행 `f16::sqrt`, `f32::sqrt`, `f64::sqrt`의 명세: 모든 호출에 적용됩니다. 해석되지 않은 `sqrt_ensures(x, r)`를
-  주고, `sqrt`가 불변식을 열지 않고, unwind하지 않으며, 할당도 해제도 하지 않는다고 가정합니다.
+- 실행 `f16::sqrt`, `f32::sqrt`, `f64::sqrt`(와 `mul_add`)의 명세: 모든 호출에 적용됩니다. 해석되지 않은
+  `sqrt_ensures(x, r)`(`mul_add_ensures(x, a, b, r)`)를 주고, 메서드가 불변식을 열지 않고, unwind하지 않으며,
+  할당도 해제도 하지 않는다고 가정합니다.
