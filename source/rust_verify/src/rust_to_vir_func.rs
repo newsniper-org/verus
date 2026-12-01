@@ -777,8 +777,10 @@ fn compare_clause_kind<'tcx>(
             rustc_middle::ty::ClauseKind::HostEffect(..),
             rustc_middle::ty::ClauseKind::HostEffect(..),
         ) => true,
-        // Uncomment the following line when upgrading to Rust 1.90.
-        // (rustc_middle::ty::ClauseKind::UnstableFeature(..), rustc_middle::ty::ClauseKind::UnstableFeature(..)) => true,
+        (
+            rustc_middle::ty::ClauseKind::UnstableFeature(feature1),
+            rustc_middle::ty::ClauseKind::UnstableFeature(feature2),
+        ) => feature1 == feature2,
         _ => false,
     }
 }
@@ -3310,6 +3312,14 @@ pub(crate) fn remove_ignored_trait_bounds_from_predicates<'tcx>(
                 false
             }
         }
+        // fork: `#[unstable_feature_bound(f)]` (e.g. on core's `impl From<u8> for f16`,
+        // core/src/convert/num.rs:235) adds the clause `UnstableFeature(f)` to the item
+        // (rustc_hir_analysis/src/collect/clauses_of.rs:276-284), which a proxy function cannot
+        // state. The clause holds where the using crate enables `feature(f)`, and always in codegen
+        // (rustc_type_ir/src/infer_ctxt.rs:592-633, `may_use_unstable_feature`): it restricts which
+        // crates may use the item, not which types it applies to, and rustc has checked it at the
+        // proxy's call of the item.
+        rustc_middle::ty::ClauseKind::<'tcx>::UnstableFeature(_) => false,
         _ => true,
     });
 }

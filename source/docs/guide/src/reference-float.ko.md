@@ -118,8 +118,8 @@ vstd의 `float_exec`(기본 broadcast group에 들어 있음)가 exec 코드의 
 | `fract`(std) | `r.same_value(x.ieee_sub(x.ieee_trunc()))`: 정확. 정수면 `+0.0`, 무한대면 NaN |
 | `next_up`, `next_down` | bit로 정확히(`f32_exec::next_up_bits`). `lemma_next_up`/`lemma_next_down`이 이것이 IEEE의 nextUp/nextDown임을 증명: NaN(과 +inf, 또는 -inf)은 그대로, 나머지는 `x`보다 큰 가장 작은 값(작은 가장 큰 값) |
 | `to_le_bytes`, `to_be_bytes`, `to_ne_bytes`, `from_le_bytes` 등 | 정확히: bit는 byte를 256진법 자리로 읽은 수. 낮은 자리부터(`le`), 높은 자리부터(`be`), target의 순서(`ne`). byte에서 시작하는 왕복은 `float_exec::lemma_base256_unique`로 보임 |
-| `f64::from(n)`, `n.into()`(`i8`, `u8`, `i16`, `u16`에서 f32·f64로, `i32`, `u32`에서 f64로, `f32`에서 f64로 가는 손실 없는 `From`) | `n as f64`와 같음: core가 `as`로 구현 |
-| `f32::from(b)`(`bool`) | `1.0` 또는 `0.0`(양수) |
+| `f64::from(n)`, `n.into()`(`i8`, `u8`, `i16`, `u16`에서 f32·f64로, `i32`, `u32`에서 f64로, `f32`에서 f64로, `i8`, `u8`에서 f16으로, `f16`에서 f64로 가는 손실 없는 `From`) | `n as f64`와 같음: core가 `as`로 구현 |
+| `f32::from(b)`(`bool`. f64, f16으로도) | `1.0` 또는 `0.0`(양수) |
 | `a % b`(와 `%=`) | `rem_ensures(a, b, r)`만: 받아들이되 공리는 아직 없음 |
 | `mul_add`(std) | `mul_add_ensures(x, a, b, r)`. `f32_axioms::axiom_mul_add`와 `f64_axioms::axiom_mul_add`(직접 불러야 함, 아래 참고)가 모델의 `mul_add`라고 말함 |
 | `exp`, `sin`, `powf`, `to_degrees` 등(정밀도가 정해지지 않음, 아래 참고) | 결과에 대해서는 아무것도 없음 |
@@ -163,8 +163,8 @@ float 타입은 `PartialEqSpecImpl`과 `PartialOrdSpecImpl`을 구현합니다(`
   나머지이고, 공리는 그것이 정확하다는 증명을 기다립니다. `sqrt`와 `mul_add`는 일반 모델로 명세합니다(아래 참고).
 - f16의 `mul_add` 공리: LLVM에 f16 fma가 없으면 f32로 계산해 되돌리는데, fma에서는 이 이중 반올림이 결과를
   바꿀 수 있습니다.
-- f16의 `From` impl(`From<i8>`, `From<u8>`, `From<bool>`, `f64: From<f16>`):
-  `#[unstable_feature_bound(f16)]`가 붙어 있어 `assume_specification`이 아직 bound를 맞추지 못합니다.
+- `f32: From<f16>`: 이것만 따로 불안정 기능 `f32_from_f16`을 요구합니다(나머지 f16 변환은 위에서
+  명세합니다).
 - `f32::NAN` 등 연관 상수.
 - spec과 proof 코드의 참조: 거기서는 비교의 오른쪽 피연산자가 참조이면(`b: &f32`의 `a < b`) 타입 검사를
   통과하지 않습니다. 정수 타입도 마찬가지입니다. 역참조하세요: `*a < *b`.
