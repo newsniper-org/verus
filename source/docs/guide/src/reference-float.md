@@ -70,9 +70,9 @@ them there), so a property of a float can be stated on its bits in both modes:
 assert(f32_to_bits(-0.0f32) == 0x8000_0000u32) by(bit_vector);
 ```
 
-`x as real` of a float is rejected inside `by(bit_vector)`. The pinned Z3 4.16.0 translates it to
-`fp.to_real` and proves wrong values: `x == 0.5f32 ==> x as real == 2real` verified for a symbolic
-`x` (see [Changes from upstream](./fork-changes.md)).
+`x as real` of a float (and a `real` cast to a float) can be used inside `by(bit_vector)`. This
+needs the Z3 that the fork pins, 5.4.2: Z3 4.16.0 proved wrong values for both (see
+[Changes from upstream](./fork-changes.md)).
 
 ## Constant patterns
 
