@@ -601,3 +601,330 @@ test_verify_one_file_with_options! {
         }
     } => Ok(())
 }
+
+test_verify_one_file_with_options! {
+    // the lossless `From` conversions to f32 and f64 are `as` casts (std_specs::convert), so the
+    // cast axioms apply; `Into` forwards to `From`
+    #[test] from_into ["vstd"] => verus_code! {
+        use vstd::prelude::*;
+        use vstd::float::*;
+        fn int_to_float(x: i8, y: u16, z: i32, w: u32) {
+            let a = f32::from(x);
+            assert(a == x as f32);
+            let b: f64 = y.into();
+            assert(b == y as f64);
+            let c = f64::from(z);
+            assert(c == z as f64);
+            let d: f64 = w.into();
+            assert(d == w as f64);
+            let e = x as f32;
+            assert(a == e);
+        }
+        fn int_to_float_exact(x: u16) {
+            let a = f32::from(x);
+            let n = a as u16;
+            assert(!(x as f32).ieee_is_nan() && -1.0f32 < (x as f32) && (x as f32) < 65536.0f32
+                && (x as f32 as u16) == x) by(bit_vector);
+            assert(n == x);
+        }
+        fn bool_to_float(b: bool) {
+            let a = f32::from(b);
+            let c: f64 = b.into();
+            assert(b ==> a == 1.0f32);
+            assert(!b ==> a == 0.0f32 && !a.is_sign_negative_spec());
+            assert(c == if b { 1.0f64 } else { 0.0f64 });
+        }
+        fn float_to_float(x: f32) {
+            let a = f64::from(x);
+            assert(a.same_value(x as f64));
+            let b: f64 = x.into();
+            assert(x.is_nan_spec() ==> a.is_nan_spec());
+            assert(!x.is_nan_spec() ==> a == b);
+        }
+    } => Ok(())
+}
+
+test_verify_one_file_with_options! {
+    #[test] from_into_fails ["vstd"] => verus_code! {
+        use vstd::prelude::*;
+        use vstd::float::*;
+        // a NaN's bits after the conversion are not determined
+        fn float_to_float_nan_open(x: f32)
+            requires
+                x.is_nan_spec(),
+        {
+            let a = f64::from(x);
+            let b = f64::from(x);
+            assert(a == b); // FAILS
+        }
+        fn sentinel(x: i8, b: bool, f: f32) {
+            let a = f32::from(x);
+            let c = f64::from(b);
+            let d = f64::from(f);
+            assert(false); // FAILS
+        }
+    } => Err(err) => assert_fails(err, 2)
+}
+
+test_verify_one_file_with_options! {
+    // recip and fract up to `same_value`; next_up/next_down by the bits, which is IEEE's nextUp
+    // and nextDown (lemma_next_up, lemma_next_down)
+    #[test] recip_fract_next ["vstd"] => verus_code! {
+        use vstd::prelude::*;
+        use vstd::float::*;
+        use vstd::float_exec::*;
+        fn recip(x: f32, d: f64) {
+            let r = x.recip();
+            assert(r.same_value(1.0f32.ieee_div(x)));
+            let q = d.recip();
+            assert(q.same_value(1.0f64.ieee_div(d)));
+            let h = 2.0f32.recip();
+            assert(1.0f32.ieee_div(2.0f32) == 0.5f32) by(bit_vector);
+            assert(h == 0.5f32);
+        }
+        fn fract(x: f64) {
+            let r = x.fract();
+            assert(r.same_value(x.ieee_sub(x.ieee_trunc())));
+            let a = (-2.5f64).fract();
+            assert((-2.5f64).ieee_sub((-2.5f64).ieee_trunc()) == -0.5f64) by(bit_vector);
+            assert(a == -0.5f64);
+            // the fractional part of an integer is +0.0, also of a negative one
+            let z = (-3.0f64).fract();
+            assert((-3.0f64).ieee_sub((-3.0f64).ieee_trunc()) == 0.0f64) by(bit_vector);
+            assert(z == 0.0f64 && !z.is_sign_negative_spec());
+        }
+        fn fract_inf(x: f32)
+            requires
+                x.is_infinite_spec(),
+        {
+            let r = x.fract();
+            assert(x.ieee_sub(x.ieee_trunc()).ieee_is_nan()) by(bit_vector)
+                requires
+                    x.ieee_is_infinite(),
+            ;
+            assert(r.is_nan_spec());
+        }
+        fn next_up_down(x: f32) {
+            let u = x.next_up();
+            let d = x.next_down();
+            proof {
+                f32_exec::lemma_next_up(x, u);
+                f32_exec::lemma_next_down(x, d);
+            }
+            assert(x.is_nan_spec() ==> u == x && d == x);
+            assert(x.is_finite_spec() ==> x.ieee_lt(u) && d.ieee_lt(x));
+        }
+        fn next_up_least(x: f64, y: f64)
+            requires
+                x.is_finite_spec(),
+                x.ieee_lt(y),
+        {
+            let u = x.next_up();
+            proof {
+                f64_exec::lemma_next_up(x, u);
+            }
+            assert(u.ieee_le(y));
+        }
+        fn next_up_examples() {
+            let a = 1.0f32.next_up();
+            assert(a.to_bits_spec() == 0x3f80_0001u32);
+            let b = (-0.0f64).next_up();
+            assert(b.to_bits_spec() == 1u64);
+            let c = 0.0f64.next_down();
+            assert(c.to_bits_spec() == 0x8000_0000_0000_0001u64);
+            let m = f32::from_bits(0x7f7f_ffffu32);
+            let i = m.next_up();
+            assert(i.is_infinite_spec() && !i.is_sign_negative_spec());
+        }
+    } => Ok(())
+}
+
+test_verify_one_file_with_options! {
+    #[test] recip_fract_next_fails ["vstd"] => verus_code! {
+        use vstd::prelude::*;
+        use vstd::float::*;
+        use vstd::float_exec::*;
+        // TINY.next_down() is +0.0, not -0.0
+        fn next_down_tiny() {
+            let t = f64::from_bits(1u64);
+            let z = t.next_down();
+            assert(z.is_sign_negative_spec()); // FAILS
+        }
+        // +inf is its own next_up
+        proof fn next_up_not_always_greater(x: f32, r: f32)
+            requires
+                r.to_bits_spec() as int == f32_exec::next_up_bits(x),
+            ensures
+                !x.is_nan_spec() ==> x.ieee_lt(r), // FAILS
+        {
+        }
+        fn sentinel(x: f32, y: f64) {
+            let a = x.recip();
+            let b = y.fract();
+            let c = x.next_up();
+            let d = y.next_down();
+            assert(false); // FAILS
+        }
+    } => Err(err) => assert_fails(err, 3)
+}
+
+test_verify_one_file_with_options! {
+    // to/from_{le,be,ne}_bytes: the bits are the base-256 number of the bytes
+    #[test] bytes ["vstd"] => verus_code! {
+        use vstd::prelude::*;
+        use vstd::float::*;
+        // the doc examples of core/src/num/f32.rs (12.5 is 0x4148_0000)
+        fn doc_examples() {
+            let x = f32::from_bits(0x4148_0000u32);
+            let b = x.to_be_bytes();
+            assert(b@ == seq![0x41u8, 0x48u8, 0x00u8, 0x00u8]);
+            let l = x.to_le_bytes();
+            assert(l@ == seq![0x00u8, 0x00u8, 0x48u8, 0x41u8]);
+            let v = f32::from_be_bytes([0x41, 0x48, 0x00, 0x00]);
+            assert(v == x);
+            let w = f32::from_le_bytes([0x00, 0x00, 0x48, 0x41]);
+            assert(w == x);
+        }
+        fn round_trip32(x: f32) {
+            let l = x.to_le_bytes();
+            let y = f32::from_le_bytes(l);
+            assert(y == x);
+            let b = x.to_be_bytes();
+            let z = f32::from_be_bytes(b);
+            assert(z == x);
+            let n = x.to_ne_bytes();
+            let w = f32::from_ne_bytes(n);
+            assert(w == x);
+        }
+        fn round_trip64(x: f64) {
+            let l = x.to_le_bytes();
+            let y = f64::from_le_bytes(l);
+            assert(y == x);
+            let b = x.to_be_bytes();
+            let z = f64::from_be_bytes(b);
+            assert(z == x);
+        }
+        fn round_trip_bytes32(a: [u8; 4]) {
+            let x = f32::from_be_bytes(a);
+            let b = x.to_be_bytes();
+            assert(b@ == a@);
+        }
+        fn digit(x: f64) {
+            let l = x.to_le_bytes();
+            assert(l@[7] as int == x.to_bits_spec() as int / 0x100_0000_0000_0000);
+            assert(l@[0] as int == x.to_bits_spec() as int % 256);
+        }
+        // a NaN's bits go through unchanged
+        fn nan_bits(x: f32)
+            requires
+                x.to_bits_spec() == 0x7fa0_0001u32,
+        {
+            let b = x.to_le_bytes();
+            assert(b@[0] == 1u8 && b@[3] == 0x7fu8);
+        }
+    } => Ok(())
+}
+
+test_verify_one_file_with_options! {
+    #[test] bytes_fails ["vstd"] => verus_code! {
+        use vstd::prelude::*;
+        use vstd::float::*;
+        fn sentinel(x: f32, y: f64) {
+            let a = x.to_le_bytes();
+            let b = y.to_be_bytes();
+            let c = f32::from_ne_bytes(a);
+            assert(c != x); // FAILS
+        }
+    } => Err(err) => assert_fails(err, 1)
+}
+
+test_verify_one_file_with_options! {
+    // `%` is accepted with the uninterpreted `rem_ensures` (no axiom yet), as `+` has `add_ensures`
+    #[test] rem_accepted ["vstd"] => verus_code! {
+        use vstd::prelude::*;
+        use vstd::float::*;
+        use vstd::std_specs::ops::rem_ensures;
+        fn rem_op(x: f32, y: f32) -> (r: f32)
+            ensures
+                rem_ensures::<f32>(x, y, r),
+        {
+            x % y
+        }
+        fn rem_assign(x: f64, y: f64) {
+            let mut z = x;
+            z %= y;
+            assert(rem_ensures::<f64>(x, y, z));
+        }
+        fn rem_method(x: f32, y: f32) {
+            use core::ops::Rem;
+            let r = x.rem(y);
+            assert(rem_ensures::<f32>(x, y, r));
+        }
+        fn rem_zero_divisor(x: f64) {
+            let r = x % 0.0f64; // no precondition: a NaN
+        }
+    } => Ok(())
+}
+
+test_verify_one_file_with_options! {
+    #[test] rem_value_open ["vstd"] => verus_code! {
+        use vstd::prelude::*;
+        use vstd::float::*;
+        // nothing about the value follows yet
+        fn rem_value(x: f32, y: f32) {
+            let r = x % y;
+            assert(r.same_value(x)); // FAILS
+        }
+        fn rem_deterministic(x: f64, y: f64) {
+            let a = x % y;
+            let b = x % y;
+            assert(a == b); // FAILS
+        }
+    } => Err(err) => assert_fails(err, 2)
+}
+
+test_verify_one_file_with_options! {
+    // the f16 instances of the new specs (core methods; f16 `%` as a method)
+    #[test] f16_recip_fract_next_bytes_rem ["no-auto-import-verus_builtin"] => code! {
+        #![cfg_attr(verus_keep_ghost, feature(f16))]
+        use vstd::prelude::*;
+        use vstd::float::*;
+        use vstd::float_exec::*;
+        use vstd::std_specs::ops::rem_ensures;
+        verus! {
+        fn methods(x: f16) {
+            let r = x.recip();
+            assert(r.same_value(1.0f16.ieee_div(x)));
+            let f = x.fract();
+            assert(f.same_value(x.ieee_sub(x.ieee_trunc())));
+            let u = x.next_up();
+            let d = x.next_down();
+            proof {
+                f16_exec::lemma_next_up(x, u);
+                f16_exec::lemma_next_down(x, d);
+            }
+            assert(x.is_finite_spec() ==> x.ieee_lt(u) && d.ieee_lt(x));
+            // core's doc example: 4356 goes up to 4360 (bits 0x6c41 to 0x6c42)
+            let g = f16::from_bits(0x6c41u16);
+            let h = g.next_up();
+            assert(h.to_bits_spec() == 0x6c42u16);
+        }
+        fn bytes(x: f16) {
+            let l = x.to_le_bytes();
+            let b = x.to_be_bytes();
+            assert(l@[0] == b@[1] && l@[1] == b@[0]);
+            let y = f16::from_le_bytes(l);
+            assert(y == x);
+            let z = f16::from_be_bytes([0x3cu8, 0x00u8]);
+            assert(z.to_bits_spec() == 0x3c00u16);
+        }
+        fn rem(x: f16, y: f16) {
+            use core::ops::Rem;
+            let r = x.rem(y);
+            assert(rem_ensures::<f16>(x, y, r));
+            let s = x % y;
+            assert(rem_ensures::<f16>(x, y, s));
+        }
+        }
+    } => Ok(())
+}
