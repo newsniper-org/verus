@@ -311,6 +311,26 @@ test_verify_one_file_with_options! {
     } => Err(err) => assert_vir_error_msg(err, "Verus does not currently support `as` cast from `f128` to `f64`")
 }
 
+// (fork) f128 has no ieee definitions: its arithmetic (`+`, `-`, `*`, `/`, `%`) and comparisons are
+// accepted with uninterpreted results (`add_ensures`, `rem_ensures`, ..), which say nothing; negation,
+// casts, `bit_vector` and the methods are rejected. Phase 4's `-F f128` gate will refuse f128 as a
+// whole without the feature (plan 0003): this test then needs the feature.
+test_verify_one_file_with_options! {
+    #[test] f128_ops_say_nothing ["no-auto-import-verus_builtin"] => code! {
+        #![cfg_attr(verus_keep_ghost, feature(f128))]
+        use vstd::prelude::*;
+        verus! {
+            fn ops(x: f128, y: f128) {
+                let a = x + y;
+                let r = x % y;
+                let c = x < y;
+                let r2 = x % y;
+                assert(r == r2); // FAILS
+            }
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
 test_verify_one_file_with_options! {
     #[test] neg_f128_unsupported ["no-auto-import-verus_builtin"] => code! {
         #![cfg_attr(verus_keep_ghost, feature(f128))]
