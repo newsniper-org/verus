@@ -117,7 +117,7 @@ vstd의 `float_exec`(기본 broadcast group에 들어 있음)가 exec 코드의 
 | `recip` | `r.same_value(1.0.ieee_div(x))`(core는 `1.0 / x`로 계산) |
 | `fract`(std) | `r.same_value(x.ieee_sub(x.ieee_trunc()))`: 정확. 정수면 `+0.0`, 무한대면 NaN |
 | `next_up`, `next_down` | bit로 정확히(`f32_exec::next_up_bits`). `lemma_next_up`/`lemma_next_down`이 이것이 IEEE의 nextUp/nextDown임을 증명: NaN(과 +inf, 또는 -inf)은 그대로, 나머지는 `x`보다 큰 가장 작은 값(작은 가장 큰 값) |
-| `to_le_bytes`, `to_be_bytes`, `to_ne_bytes`, `from_le_bytes` 등 | 정확히: bit는 byte를 256진법 자리로 읽은 수. 낮은 자리부터(`le`), 높은 자리부터(`be`), target의 순서(`ne`) |
+| `to_le_bytes`, `to_be_bytes`, `to_ne_bytes`, `from_le_bytes` 등 | 정확히: bit는 byte를 256진법 자리로 읽은 수. 낮은 자리부터(`le`), 높은 자리부터(`be`), target의 순서(`ne`). byte에서 시작하는 왕복은 `float_exec::lemma_base256_unique`로 보임 |
 | `f64::from(n)`, `n.into()`(`i8`, `u8`, `i16`, `u16`에서 f32·f64로, `i32`, `u32`에서 f64로, `f32`에서 f64로 가는 손실 없는 `From`) | `n as f64`와 같음: core가 `as`로 구현 |
 | `f32::from(b)`(`bool`) | `1.0` 또는 `0.0`(양수) |
 | `a % b`(와 `%=`) | `rem_ensures(a, b, r)`만: 받아들이되 공리는 아직 없음 |
