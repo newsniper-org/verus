@@ -10,7 +10,16 @@
 //!   that Rust leaves non-deterministic (RFC 3514). Each operation gets its own result, so two
 //!   runs of the same NaN-producing operation need not give the same bits.
 //! * Comparisons and `partial_cmp`: exactly the IEEE comparisons (no NaN is involved in a `bool`
-//!   or an `Option<Ordering>`).
+//!   or an `Option<Ordering>`). The floats also implement `PartialEqSpecImpl` and
+//!   `PartialOrdSpecImpl` (`obeys_eq_spec()` and `obeys_partial_cmp_spec()` are true, `eq_spec`
+//!   is `ieee_eq`, `partial_cmp_spec` the IEEE comparisons), so the generic specifications see them
+//!   too: the comparisons of references (`a < b` for `a, b: &f32`), `Option<f32>`, slices and
+//!   `Vec`s of floats, `Range::contains`. This is not structural equality: `eq_spec(NaN, NaN)` is
+//!   false and `eq_spec(0.0, -0.0)` true, and the floats are not in `laws_eq`'s
+//!   `obeys_concrete_eq`.
+//! * The operators of core's impls for references (`&a + b`, `a + &b`, `&a + &b`, `-&a`,
+//!   `a += &b`, and `-`, `*`, `/`): those of the values, which these impls apply to the
+//!   dereferenced operands.
 //! * `-x`: exactly `ieee_neg`, the sign bit flipped (also of a NaN; `ieee_neg` is defined that way
 //!   in both encodings).
 //! * `as`: integer to float exactly (round to nearest, ties to even); float to float up to
@@ -20,7 +29,8 @@
 //!   `signum` as Rust documents them (which leaves the sign of some zeros and NaNs open); and
 //!   the rounding methods of std (`floor`, `ceil`, `round`, `round_ties_even`, `trunc`), `recip`
 //!   and `fract` up to `same_value`; `next_up`, `next_down` and the byte conversions
-//!   (`to_le_bytes`, `from_be_bytes`, ..) exactly, by the bits. `sqrt` and `mul_add` are
+//!   (`to_le_bytes`, `from_be_bytes`, ..) exactly, by the bits; `classify` by the classification
+//!   predicates (`classify_spec`), which are core's tests of the bits. `sqrt` and `mul_add` are
 //!   specified in `float_model` (`sqrt_ensures` and `axiom_sqrt`, `mul_add_ensures` and
 //!   `axiom_mul_add`).
 //! * `%` (the truncated remainder, not IEEE's `fp.rem`): accepted, with the uninterpreted
@@ -50,7 +60,12 @@ use super::std_specs::ops::{
     AddSpec, DivSpec, MulSpec, NegSpec, RemSpec, SubSpec, add_ensures, div_ensures, mul_ensures,
     neg_ensures, rem_ensures, sub_ensures,
 };
+#[cfg(verus_keep_ghost)]
+use super::std_specs::ops::{AddAssignSpec, DivAssignSpec, MulAssignSpec, SubAssignSpec};
+#[cfg(verus_keep_ghost)]
+use super::std_specs::cmp::{PartialEqSpecImpl, PartialOrdSpecImpl};
 use core::cmp::Ordering;
+use core::num::FpCategory;
 
 // `$inf` is the bits of +inf. A value has `$n` bytes; for each byte index `$i`, `$le` and `$be` are
 // the byte's place value (a power of 256) in little-endian and in big-endian order.
@@ -206,6 +221,74 @@ macro_rules! float_exec_specs {
                 axiom_ge_ensures,
                 axiom_partial_cmp_ensures,
             }
+
+            // The comparisons at the level of specifications: IEEE `==` (`eq`, and `ne` is its
+            // negation) and the IEEE comparisons (`partial_cmp`, `lt`, ..), which is what core
+            // 1.100's impls compute (`core/src/cmp.rs:2170-2186`: `*self == *other`; `:2250-2290`:
+            // `partial_cmp` from `<=` and `>=`, `lt` .. `ge` the primitive comparisons), and what
+            // the axioms above already say of `eq_ensures` .. `partial_cmp_ensures`. A NaN equals
+            // nothing, not even itself, and `0.0` equals `-0.0`: so these are not spec `==`.
+            #[cfg(verus_keep_ghost)]
+            impl PartialEqSpecImpl for $fN {
+                open spec fn obeys_eq_spec() -> bool {
+                    true
+                }
+
+                open spec fn eq_spec(&self, other: &$fN) -> bool {
+                    (*self).ieee_eq(*other)
+                }
+            }
+
+            #[cfg(verus_keep_ghost)]
+            impl PartialOrdSpecImpl for $fN {
+                open spec fn obeys_partial_cmp_spec() -> bool {
+                    true
+                }
+
+                open spec fn partial_cmp_spec(&self, other: &$fN) -> Option<Ordering> {
+                    if (*self).ieee_lt(*other) {
+                        Some(Ordering::Less)
+                    } else if (*self).ieee_gt(*other) {
+                        Some(Ordering::Greater)
+                    } else if (*self).ieee_eq(*other) {
+                        Some(Ordering::Equal)
+                    } else {
+                        None
+                    }
+                }
+            }
+
+            // `classify`: core 1.100 tests the bits (`core/src/num/f32.rs:796-803`, `f64.rs:795-802`,
+            // `f16.rs:573-580`: a zero mantissa with all exponent bits set is `Infinite`, the
+            // other patterns with all exponent bits set are `Nan`, a zero exponent is `Zero` or
+            // `Subnormal` by the mantissa, and the rest is `Normal`), which are the IEEE
+            // classification predicates as the default encoding defines them on the bits.
+            pub open spec fn classify_spec(x: $fN) -> FpCategory {
+                if x.ieee_is_nan() {
+                    FpCategory::Nan
+                } else if x.ieee_is_infinite() {
+                    FpCategory::Infinite
+                } else if x.ieee_is_zero() {
+                    FpCategory::Zero
+                } else if x.ieee_is_subnormal() {
+                    FpCategory::Subnormal
+                } else {
+                    FpCategory::Normal
+                }
+            }
+
+            #[verifier::allow_in_spec]
+            #[cfg(not(verus_verify_core))]
+            pub assume_specification[ <$fN>::classify ](x: $fN) -> FpCategory
+                returns
+                    classify_spec(x),
+                opens_invariants none
+                no_unwind
+                allocates
+                    0int,
+                deallocates
+                    0,
+            ;
 
             // methods that only look at or change the bits: exact
 
@@ -937,6 +1020,187 @@ pub assume_specification[ <f16 as PartialOrd<f16>>::ge ](x: &f16, y: &f16) -> (o
 } // verus!
 }
 
+// The operators of core's impls for references: `&x + y`, `x + &y`, `&x + &y`, `-&x` and
+// `x += &y` (and `-`, `*`, `/`). core 1.100 generates them for every float type
+// (`core/src/ops/arith.rs:107, 219, 353, 518, 722, 793, 864, 926, 987`) with
+// `forward_ref_binop!`, `forward_ref_unop!` and `forward_ref_op_assign!`
+// (`core/src/internal_macros.rs:3-15, 19-54, 58-69`), whose bodies apply the operator of the
+// values to the dereferenced operands (`$imp::$method(*self, other)`, ..). So each has the
+// specification of the operator of the values, with the same uninterpreted predicate (which the
+// axioms above give its meaning), and no precondition. (Operator syntax with both operands `&fN`,
+// `&a + &b`, is lowered like `a + b` by Verus; its spec here is for explicit calls,
+// `Add::add(&a, &b)`.)
+macro_rules! float_ref_op_specs {
+    ($fN:ty, $mod:ident, [$(($Op:ident, $op:ident, $OpSpec:ident, $req:ident, $OpAssign:ident,
+        $op_assign:ident, $OpAssignSpec:ident, $assign_req:ident, $ens:ident, $ax_rv:ident,
+        $ax_vr:ident, $ax_rr:ident, $ax_assign:ident)),*]) => {
+        verus! {
+
+        pub mod $mod {
+            use super::*;
+
+            $(
+            pub assume_specification<'_0>[ <&'_0 $fN as core::ops::$Op<$fN>>::$op ](
+                x: &'_0 $fN,
+                y: $fN,
+            ) -> (o: <$fN as core::ops::$Op>::Output)
+                ensures
+                    $ens::<$fN>(*x, y, o),
+                allocates
+                    0,
+                deallocates
+                    0,
+            ;
+
+            pub assume_specification<'_0>[ <$fN as core::ops::$Op<&'_0 $fN>>::$op ](
+                x: $fN,
+                y: &$fN,
+            ) -> (o: <$fN as core::ops::$Op>::Output)
+                ensures
+                    $ens::<$fN>(x, *y, o),
+                allocates
+                    0,
+                deallocates
+                    0,
+            ;
+
+            pub assume_specification<'_0, '_1>[ <&'_1 $fN as core::ops::$Op<&'_0 $fN>>::$op ](
+                x: &'_1 $fN,
+                y: &$fN,
+            ) -> (o: <$fN as core::ops::$Op>::Output)
+                ensures
+                    $ens::<$fN>(*x, *y, o),
+                allocates
+                    0,
+                deallocates
+                    0,
+            ;
+
+            pub assume_specification<'_0>[ <$fN as core::ops::$OpAssign<&'_0 $fN>>::$op_assign ](
+                x: &mut $fN,
+                y: &$fN,
+            )
+                ensures
+                    $ens::<$fN>(*old(x), *y, *final(x)),
+                allocates
+                    0,
+                deallocates
+                    0,
+            ;
+
+            pub broadcast axiom fn $ax_rv(x: &$fN, y: $fN)
+                ensures
+                    #[trigger] <&$fN as $OpSpec<$fN>>::$req(x, y),
+            ;
+
+            pub broadcast axiom fn $ax_vr(x: $fN, y: &$fN)
+                ensures
+                    #[trigger] <$fN as $OpSpec<&$fN>>::$req(x, y),
+            ;
+
+            pub broadcast axiom fn $ax_rr(x: &$fN, y: &$fN)
+                ensures
+                    #[trigger] <&$fN as $OpSpec<&$fN>>::$req(x, y),
+            ;
+
+            pub broadcast axiom fn $ax_assign(x: $fN, y: &$fN)
+                ensures
+                    #[trigger] <$fN as $OpAssignSpec<&$fN>>::$assign_req(&x, y),
+            ;
+            )*
+
+            pub assume_specification<'_0>[ <&'_0 $fN as core::ops::Neg>::neg ](x: &'_0 $fN) -> (o: <
+                $fN as core::ops::Neg
+            >::Output)
+                ensures
+                    neg_ensures::<$fN>(*x, o),
+                allocates
+                    0,
+                deallocates
+                    0,
+            ;
+
+            pub broadcast axiom fn axiom_ref_neg_req(x: &$fN)
+                ensures
+                    #[trigger] <&$fN as NegSpec>::neg_req(x),
+            ;
+
+            pub broadcast group group_float_ref_ops {
+                $($ax_rv, $ax_vr, $ax_rr, $ax_assign,)*
+                axiom_ref_neg_req,
+            }
+        }
+
+        } // verus!
+    };
+}
+
+macro_rules! float_ref_op_specs_all {
+    ($fN:ty, $mod:ident) => {
+        float_ref_op_specs!($fN, $mod, [
+            (Add, add, AddSpec, add_req, AddAssign, add_assign, AddAssignSpec, add_assign_req,
+                add_ensures, axiom_ref_add_req, axiom_add_ref_req, axiom_ref_add_ref_req,
+                axiom_add_assign_ref_req),
+            (Sub, sub, SubSpec, sub_req, SubAssign, sub_assign, SubAssignSpec, sub_assign_req,
+                sub_ensures, axiom_ref_sub_req, axiom_sub_ref_req, axiom_ref_sub_ref_req,
+                axiom_sub_assign_ref_req),
+            (Mul, mul, MulSpec, mul_req, MulAssign, mul_assign, MulAssignSpec, mul_assign_req,
+                mul_ensures, axiom_ref_mul_req, axiom_mul_ref_req, axiom_ref_mul_ref_req,
+                axiom_mul_assign_ref_req),
+            (Div, div, DivSpec, div_req, DivAssign, div_assign, DivAssignSpec, div_assign_req,
+                div_ensures, axiom_ref_div_req, axiom_div_ref_req, axiom_ref_div_ref_req,
+                axiom_div_assign_ref_req)
+        ]);
+    };
+}
+
+float_ref_op_specs_all!(f32, f32_ref_ops);
+float_ref_op_specs_all!(f64, f64_ref_ops);
+#[cfg(verus_keep_ghost)]
+float_ref_op_specs_all!(f16, f16_ref_ops);
+
+verus! {
+
+// `core::num::FpCategory`, the result of `classify`: an enum with five variants and no fields,
+// `#[derive(Copy, Clone, PartialEq, Eq, Debug)]` (core 1.100 `core/src/num/mod.rs:1529-1569`).
+// The derived `eq` compares the variants ("When `derive`d on enums, two instances are equal if
+// they are the same variant and all fields are equal", `core/src/cmp.rs:107-110`), and the derived
+// `clone` of a `Copy` type is a copy (`core/src/clone.rs:82-83`).
+#[verifier::external_type_specification]
+pub struct ExFpCategory(FpCategory);
+
+#[cfg(verus_keep_ghost)]
+impl PartialEqSpecImpl for FpCategory {
+    open spec fn obeys_eq_spec() -> bool {
+        true
+    }
+
+    open spec fn eq_spec(&self, other: &FpCategory) -> bool {
+        *self == *other
+    }
+}
+
+pub assume_specification[ <FpCategory as PartialEq>::eq ](x: &FpCategory, y: &FpCategory) -> (r:
+    bool)
+    ensures
+        r == (*x == *y),
+    allocates
+        0int,
+    deallocates
+        0,
+;
+
+pub assume_specification[ <FpCategory as Clone>::clone ](x: &FpCategory) -> (r: FpCategory)
+    ensures
+        r == *x,
+    allocates
+        0int,
+    deallocates
+        0,
+;
+
+} // verus!
+
 // Casts. `ieee_float_cast` is spec `x as ..`, which the verus macro cannot tell from an integer
 // cast when the type is a macro parameter. `$lo`/`$hi` are floats that are exactly representable:
 // an `x <= $lo` saturates to the minimum, an `x >= $hi` to the maximum, and every `x` strictly
@@ -1344,10 +1608,14 @@ verus! {
 pub broadcast group group_float_exec {
     f32_exec::group_float_exec_ops,
     f64_exec::group_float_exec_ops,
+    f32_ref_ops::group_float_ref_ops,
+    f64_ref_ops::group_float_ref_ops,
     f32_casts::group_f32_casts,
     f64_casts::group_f64_casts,
     #[cfg(verus_keep_ghost)]
     f16_exec::group_float_exec_ops,
+    #[cfg(verus_keep_ghost)]
+    f16_ref_ops::group_float_ref_ops,
     #[cfg(verus_keep_ghost)]
     f16_casts::group_f16_casts,
 }

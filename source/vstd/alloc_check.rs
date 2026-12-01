@@ -108,6 +108,11 @@ unsafe impl AllocFreeDrop for core::num::f16b {
 
 }
 
+// fork (fip+float): `classify`'s result, a `Copy` enum without fields
+unsafe impl AllocFreeDrop for core::num::FpCategory {
+
+}
+
 unsafe impl<'a, T: ?Sized> AllocFreeDrop for &'a T {
 
 }
@@ -415,6 +420,11 @@ unsafe impl NoDeallocDrop for f16 {
 // fork (fip+float)
 #[cfg(verus_keep_ghost)]
 unsafe impl NoDeallocDrop for core::num::f16b {
+
+}
+
+// fork (fip+float)
+unsafe impl NoDeallocDrop for core::num::FpCategory {
 
 }
 
@@ -748,6 +758,23 @@ op_marker_impls!([
     FbipClone, FipClone, FipStrictClone; FbipPartialEq, FipPartialEq, FipStrictPartialEq;
     FbipPartialOrd, FipPartialOrd, FipStrictPartialOrd
 ] [core::num::f16b]);
+// fork (fip+float): the floats' comparisons are primitive comparisons, with no call (core 1.100
+// `core/src/cmp.rs:2170-2186`: `eq` and `ne` are `*self == *other` and `*self != *other`;
+// `:2250-2290`: `partial_cmp` matches on `*self <= *other` and `*self >= *other`, and `lt` .. `ge`
+// are the primitive `<` .. `>=`)
+op_marker_impls!([
+    FbipPartialEq, FipPartialEq, FipStrictPartialEq; FbipPartialOrd, FipPartialOrd, FipStrictPartialOrd
+] [f32 f64]);
+#[cfg(verus_keep_ghost)]
+op_marker_impls!([
+    FbipPartialEq, FipPartialEq, FipStrictPartialEq; FbipPartialOrd, FipPartialOrd, FipStrictPartialOrd
+] [f16]);
+// fork (fip+float): `FpCategory`'s derived `clone` copies and its derived `eq` compares the
+// variants (`#[derive(Copy, Clone, PartialEq, Eq, Debug)]` on an enum without fields, core 1.100
+// `core/src/num/mod.rs:1529-1569`)
+op_marker_impls!([
+    FbipClone, FipClone, FipStrictClone; FbipPartialEq, FipPartialEq, FipStrictPartialEq
+] [core::num::FpCategory]);
 
 verus! {
 
