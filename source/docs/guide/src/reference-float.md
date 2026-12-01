@@ -185,7 +185,9 @@ definitions on the bits, `f16_to_bits` (vstd: `to_bits_spec`), literals, constan
 `by(bit_vector)`, and the exec specifications; the opt-in `assume_ieee_float` module is for `f32`
 and `f64` only. It is unstable in Rust, so a crate that uses it needs `#![feature(f16)]`. The exec
 specifications assume a target on which Rust's `f16` is reliable (`target_has_reliable_f16`), where
-each operation is rounded to binary16 on its own.
+each operation is rounded to binary16 on its own. Verus checks this: where rustc does not set both
+`cfg(target_has_reliable_f16)` and `cfg(target_has_reliable_f16_math)`, a crate that uses `f16`
+is rejected (see [Targets](#targets)).
 
 - A decimal literal of type `f16` (spec `spec_literal_decimal::<f16>(..)`, or exec `1.1f16`) is
   rounded once, from the decimal digits straight to binary16, as rustc does. Rounding through `f32`
@@ -361,6 +363,31 @@ vstd cannot specify the `half` crate (a separate crate), but its operations have
 
 `core::num::f16b::from_bits(h.to_bits())` converts a `half::bf16` to core's bfloat16 losslessly.
 
+## Targets
+
+The specifications are those of IEEE 754 arithmetic, each operation rounded on its own. Rust
+gives that on most targets, but not on all. When the crate being verified has a float type
+(`f16`, `f32` or `f64`, anywhere in its Verus code, also only in specifications), Verus reads
+rustc's target, the target features that are enabled and the cfg set, and reports once per crate:
+
+| target | Verus |
+|---|---|
+| x86 or x86-64 without SSE2 and not soft-float (the i586 targets, or `-C target-feature=-sse2`): floats are computed with the x87 FPU | error. Rust's platform support: "Floating-point support on i586 targets is non-compliant: the x87 registers and instructions used for these targets do not provide IEEE-754-compliant behavior, in particular when it comes to rounding and NaN payload bits." With SSE2 enabled (`-C target-feature=+sse2`, or `-C target-cpu=pentium4` or later) there is no error |
+| `f16`, where rustc does not set both `cfg(target_has_reliable_f16)` and `cfg(target_has_reliable_f16_math)` (in rustc 1.100: x86-64 Windows with the GNU toolchain, not `gnullvm`; with an LLVM older than 22, also Arm64EC, C-SKY, PowerPC, SPARC and WebAssembly) | error, for a crate that uses `f16` |
+| PowerPC SPE (e500), m68k, Xtensa with its single-precision FPU (ESP32, ESP32-S3), C-SKY with an FPU, Hexagon, AMD GPUs (all tier 3) | warning: their floating point has not been checked |
+| MIPS before r6: the legacy NaN encoding, where the quiet bit is inverted | nothing: the specifications say nothing about the bits of a NaN that an operation makes |
+| i686 and the other x86 targets with SSE2: the C ABI returns floats in an x87 register, so "NaN payload bits can be lost" (Rust's platform support; "Functions with the default Rust ABI are not affected") | nothing. A specification that gives the bits of a NaN returned by an `extern "C"` function may not hold there |
+
+Soft-float targets (compiler-builtins) and the other targets compute IEEE 754 arithmetic. vstd
+itself is not checked, so that it can be built for any target: a crate that runs float operations
+has float types itself, and is checked. bfloat16 (`f16b`) is not checked: it has no arithmetic,
+and its widening to `f32` is exact on every target.
+
+`-V float-target-test=<facts>` (for testing Verus) also checks a crate against a made-up target,
+given by comma-separated facts: `arch:<target_arch>`, `abi:<target_abi>`, `rustc-abi:<abi>`,
+`cpu:<cpu>`, `feature:<target feature>` (any number), `reliable:f16`, `name:<name>`. For example,
+`-V float-target-test=arch:x86,feature:x87` is an i586 target. The real target is still checked.
+
 ## What is trusted
 
 The definitions in the default encoding are part of the trusted base (`vir/src/prelude.rs`,
@@ -374,7 +401,8 @@ unspecified bits (RFC 3514); the `as` cast rules of the Reference; and what the 
 One assumption goes beyond the documentation's words: that unary `-` flips the sign bit of a NaN
 too. Rust lists `-` among the operations that keep a NaN's bits "except for possibly changing the
 sign bit"; IEEE 754's `negate` and LLVM's `fneg` flip it. Targets that Rust documents as not
-IEEE-compliant (i586's x87, MIPS's NaN encoding) are not covered.
+IEEE-compliant are not covered: i586's x87 is rejected, and MIPS's NaN encoding and the C ABI of
+i686 are only documented (see [Targets](#targets)).
 
 The generic model (`vstd/float_model.rs`) is proved, except for two trusted parts. The per-width
 axioms hold only where a proof calls them (see above). The specifications of the executable

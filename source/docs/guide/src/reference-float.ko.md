@@ -178,7 +178,9 @@ Rust는 이것을 보장하지 않습니다. `a + b`를 두 번 돌리면 다른
 `to_bits_spec`), 리터럴, 상수 패턴, `by(bit_vector)`, exec 명세가 있습니다. opt-in `assume_ieee_float` 모듈은
 `f32`, `f64`만 다룹니다. Rust에서 불안정 기능이라, 쓰는 crate에 `#![feature(f16)]`이 있어야 합니다. exec 명세는
 Rust의 `f16`이 믿을 만한 target(`target_has_reliable_f16`), 곧 연산마다 binary16으로 따로 반올림하는 target을
-가정합니다.
+가정합니다. Verus가 이것을 검사합니다. rustc가 `cfg(target_has_reliable_f16)`와
+`cfg(target_has_reliable_f16_math)`를 둘 다 켜지 않은 target에서는 `f16`을 쓰는 crate를 거부합니다([target
+검사](#target-검사) 참고).
 
 - `f16` 십진 리터럴(spec `spec_literal_decimal::<f16>(..)`, exec `1.1f16`)은 rustc처럼 십진 숫자에서 binary16으로
   한 번만 반올림합니다. `f32`나 `f64`를 거쳐 반올림하면 값이 달라질 수 있습니다.
@@ -352,6 +354,29 @@ vstd는 `half` crate(별도 crate)를 명세할 수 없습니다. 하지만 그 
 
 `core::num::f16b::from_bits(h.to_bits())`는 `half::bf16`을 core의 bfloat16으로 손실 없이 바꿉니다.
 
+## target 검사
+
+명세는 연산마다 따로 반올림하는 IEEE 754 산술의 명세입니다. Rust는 대부분의 target에서 이를 지키지만 모든
+target에서 지키지는 않습니다. 검증하는 crate에 float 타입(`f16`, `f32`, `f64`)이 있으면(Verus 코드 어디든,
+명세에만 있어도) Verus가 rustc의 target, 켜진 target feature, cfg 집합을 읽고 crate마다 한 번 알립니다.
+
+| target | Verus |
+|---|---|
+| SSE2가 없고 soft-float도 아닌 x86, x86-64(i586 target들, 또는 `-C target-feature=-sse2`): x87 FPU가 float을 계산 | 오류. Rust platform support 문서: "Floating-point support on i586 targets is non-compliant: the x87 registers and instructions used for these targets do not provide IEEE-754-compliant behavior, in particular when it comes to rounding and NaN payload bits." SSE2를 켜면(`-C target-feature=+sse2`, 또는 `-C target-cpu=pentium4` 이후) 오류가 없습니다 |
+| rustc가 `cfg(target_has_reliable_f16)`와 `cfg(target_has_reliable_f16_math)`를 둘 다 켜지 않은 target의 `f16`(rustc 1.100에서: GNU toolchain의 x86-64 Windows(`gnullvm` 제외). LLVM이 22보다 오래되면 Arm64EC, C-SKY, PowerPC, SPARC, WebAssembly도) | `f16`을 쓰는 crate는 오류 |
+| PowerPC SPE(e500), m68k, 단정밀도 FPU가 있는 Xtensa(ESP32, ESP32-S3), FPU가 있는 C-SKY, Hexagon, AMD GPU(모두 tier 3) | 경고: 이들의 floating point는 확인하지 않았습니다 |
+| r6 이전 MIPS: quiet bit가 뒤집힌 legacy NaN 인코딩 | 없음: 명세는 연산이 만드는 NaN의 bit를 약속하지 않습니다 |
+| i686과 SSE2가 있는 다른 x86 target: C ABI가 float을 x87 register로 반환해서 "NaN payload bits can be lost"(Rust platform support. "Functions with the default Rust ABI are not affected") | 없음. `extern "C"` 함수가 반환하는 NaN의 bit를 정하는 명세는 여기서 성립하지 않을 수 있습니다 |
+
+soft-float target(compiler-builtins)과 나머지 target은 IEEE 754 산술을 계산합니다. vstd 자신은 검사하지 않아서
+어느 target으로도 빌드할 수 있습니다. float 연산을 실행하는 crate에는 그 자신에 float 타입이 있으므로 검사를
+받습니다. bfloat16(`f16b`)은 검사하지 않습니다. 산술이 없고, `f32`로의 넓힘은 모든 target에서 정확합니다.
+
+`-V float-target-test=<facts>`(Verus 시험용)는 지어낸 target에 대해서도 crate를 검사합니다. target은 쉼표로
+구분한 사실로 줍니다: `arch:<target_arch>`, `abi:<target_abi>`, `rustc-abi:<abi>`, `cpu:<cpu>`,
+`feature:<target feature>`(여러 개 가능), `reliable:f16`, `name:<name>`. 예를 들어
+`-V float-target-test=arch:x86,feature:x87`은 i586 target입니다. 실제 target도 그대로 검사합니다.
+
 ## 신뢰하는 것
 
 기본 인코딩의 정의는 신뢰 기반의 일부입니다(`vir/src/prelude.rs`, `ieee_float_definitions`).
@@ -366,8 +391,8 @@ vstd는 `half` crate(별도 crate)를 명세할 수 없습니다. 하지만 그 
 
 문서의 말을 넘어서는 가정이 하나 있습니다. 단항 `-`가 NaN의 부호 bit도 뒤집는다는 것입니다. Rust는 `-`를 NaN의
 bit를 "부호 bit를 바꿀 수 있는 것 말고는" 그대로 두는 연산으로 적습니다. IEEE 754의 `negate`와 LLVM의 `fneg`는
-부호 bit를 뒤집습니다. Rust가 IEEE를 따르지 않는다고 적은 target(i586의 x87, MIPS의 NaN 인코딩)은 다루지
-않습니다.
+부호 bit를 뒤집습니다. Rust가 IEEE를 따르지 않는다고 적은 target은 다루지 않습니다. i586의 x87은 거부하고, MIPS의
+NaN 인코딩과 i686의 C ABI는 문서로만 적습니다([target 검사](#target-검사) 참고).
 
 일반 모델(`vstd/float_model.rs`)은 증명되어 있습니다. 신뢰하는 부분은 둘입니다.
 - 폭별 공리: 증명이 부르는 곳에서만 성립합니다(위 참고).
