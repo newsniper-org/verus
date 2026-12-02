@@ -755,6 +755,16 @@ impl Iterator for VerifiedIter {
     }
 
     fn for_each<F>(mut self, f: F) where F: FnMut(u32) {
+        // (fork: Z3 5.4.2 needs the `production_flags` entries spelled out)
+        proof {
+            assert(self.remaining() == self.items@);
+            assert(self.produces() == self.production_flags());
+            assert forall|j: int| 0 <= j < self.items@.len() implies f.requires(
+                (#[trigger] self.items@[j],),
+            ) by {
+                assert(self.produces()[j]);
+            }
+        }
         self.for_each_impl(f)
     }
 
@@ -787,6 +797,16 @@ impl DoubleEndedIterator for VerifiedIter {
     }
 
     fn rfind<P>(&mut self, predicate: P) -> Option<u32> where P: FnMut(&u32) -> bool {
+        // (fork: Z3 5.4.2 needs the `production_flags` entries spelled out)
+        proof {
+            assert(self.remaining() == self.items@);
+            assert(self.produces() == self.production_flags());
+            assert forall|j: int|
+                #![trigger self.items@[j]]
+                0 <= j < self.items@.len() implies call_requires(predicate, (&self.items@[j],)) by {
+                assert(self.produces()[j]);
+            }
+        }
         self.rfind_impl(predicate)
     }
 
