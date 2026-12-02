@@ -24,6 +24,19 @@ runtime, and only the program's calls to it are counted, so `BoundedAllocator`,
 `FipAllocator`/`FipStrictAllocator`, the allocator state (`vstd::alloc_heap`) and
 `PreorderAuth` are gone from `fip`. (`fip-beta`, frozen, keeps the earlier cost model.)
 
+On 2026-12-02 upstream main as of `c012fb033` (2026-12-01) was merged into `fip`, after an audit
+found about 40 upstream soundness fixes since `8bf68ee74` that `fip` lacked (for example in
+`by(compute)`, the `HashMap`/`BTreeMap` key model, `await`, moves into ghost code, `imply` in exec
+code, const bodies, state machines, `subst_exp`, logatom, `unsafe impl` of unknown traits, and
+implicit drops through rustc's MIR). Where upstream and the fork fixed the same thing, the stricter
+rule is kept (the FnDef axiom guards, `Structural`). Two upstream rules are combined with the
+fork's: a `#[verifier::assume_external_impl]` spec impl inside a `#[verus::trusted]` scope is an
+audited assumption also with `--no-cheating` (upstream #2568/#3589), and a hand-written
+`PartialEqSpecImpl` of the shape that `#[derive(StructuralEq)]` makes, for a `Structural` type, is
+not an assumption (the fork's rule), so it needs no such attribute. `call_ensures` (upstream
+#3510) and the fork's `call_allocations`, `call_deallocates`, `call_allocates`,
+`call_deallocations` and `call_unwinds` are prophetic; `allocated()` and `deallocated()` are not.
+
 All of the new verification features are experimental.
 
 ## Toolchain: Rust 1.100

@@ -1931,6 +1931,8 @@ fn c(a: &clib::L, b: &clib::L) -> bool allocates 0 deallocates 0 {{ a != b }}"
 // std's functions that compare their arguments (`contains`, `Option::eq`, `sort_unstable`, ...)
 // deallocate only if a comparison does: their `deallocates_when` conditions name the comparison
 // markers (`partial_eq_is_fip`, `ord_is_fip`, ...)
+// (`sort_unstable` requires `laws_cmp::obeys_cmp::<T>()`: std may panic if `Ord` is not a total
+// order; vstd proves it for the primitive types)
 test_verify_one_file_with_options! {
     #[test] fip_std_comparisons_through_markers ["vstd", "-V alloc-check"] => verus_code! {
         use vstd::prelude::*;
@@ -1969,7 +1971,9 @@ test_verify_one_file_with_options! {
         }
 
         #[verifier::fip]
-        fn sort_it<T: FipOrd>(v: &mut [T]) {
+        fn sort_it<T: FipOrd>(v: &mut [T])
+            requires vstd::laws_cmp::obeys_cmp::<T>(),
+        {
             v.sort_unstable();
         }
 
@@ -2016,7 +2020,9 @@ test_verify_one_file_with_options! {
         use vstd::alloc_check::*;
 
         #[verifier::fip(strict)]
-        fn sort_it<T: FipStrictOrd>(v: &mut [T]) {
+        fn sort_it<T: FipStrictOrd>(v: &mut [T])
+            requires vstd::laws_cmp::obeys_cmp::<T>(),
+        {
             v.sort_unstable();
         }
 
@@ -2039,7 +2045,9 @@ test_verify_one_file_with_options! {
         use vstd::alloc_check::*;
 
         #[verifier::fip(strict)]
-        fn sort_it<T: FipOrd>(v: &mut [T]) {
+        fn sort_it<T: FipOrd>(v: &mut [T])
+            requires vstd::laws_cmp::obeys_cmp::<T>(),
+        {
             v.sort_unstable();
         }
     } => Err(err) => assert_any_vir_error_msg(err, "which may call the methods of `T: std::cmp::Ord`, which are not known here")
@@ -3722,7 +3730,7 @@ fn encapsulates_alloc_across_crates() {
 // attribute used to make a recursive function a leaf for a strict caller (portable-fip,
 // 2026-11-19)
 test_verify_one_file_with_options! {
-    #[test] encapsulates_alloc_internal_attr_not_trusted ["vstd", "-V alloc-check", "--no-cheating"] => verus_code! {
+    #[test] encapsulates_alloc_internal_attr_not_trusted ["vstd", "-V alloc-check", "--no-cheating", "--allow-hand-written-internal-attrs"] => verus_code! {
         use vstd::prelude::*;
 
         #[verifier::fip]

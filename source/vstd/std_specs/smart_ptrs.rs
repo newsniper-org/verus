@@ -1,10 +1,11 @@
 use super::super::prelude::*;
 
+use alloc::alloc::AllocatorNightly;
 use alloc::boxed::Box;
 use alloc::rc::Rc;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::alloc::Allocator;
+use core::alloc::{Allocator, AllocatorClone};
 
 verus! {
 
@@ -87,6 +88,25 @@ pub assume_specification<T: core::default::Default>[ <Rc<
         deallocates_when(call_deallocations(T::default, ()), call_deallocates(T::default, ())),
 ;
 
+// Verus already special-cases `*` for `Arc` internally, so this is
+// mostly for generic code that reaches `deref()` through a `Deref` bound
+// rather than the built-in sugar. (This special-casing is why we can write
+// `&**a` in the `returns` clause rather than needing to use a view-based spec.)
+pub assume_specification<T: ?Sized, A: Allocator>[ <Arc<T, A> as core::ops::Deref>::deref ](
+    a: &Arc<T, A>,
+) -> (res: &T)
+    returns
+        &**a,
+;
+
+// `AsRef` is the same borrow of the contents as `Deref`.
+pub assume_specification<T: ?Sized, A: Allocator>[ <Arc<T, A> as core::convert::AsRef<T>>::as_ref ](
+    a: &Arc<T, A>,
+) -> (res: &T)
+    returns
+        &**a,
+;
+
 pub assume_specification<T>[ Arc::<T>::new ](t: T) -> (v: Arc<T>)
     ensures
         *v == t,
@@ -94,6 +114,23 @@ pub assume_specification<T>[ Arc::<T>::new ](t: T) -> (v: Arc<T>)
         1,
     deallocates
         0,
+;
+
+// `Arc<[T]>` from a slice clones each element into the new allocation.
+pub assume_specification<'a, T: Clone>[ <Arc<[T]> as core::convert::From<&'a [T]>>::from ](
+    s: &[T],
+) -> (r: Arc<[T]>)
+    ensures
+        r@.len() == s@.len(),
+        forall|i: int| 0 <= i < s@.len() ==> cloned::<T>(s@[i], #[trigger] r@[i]),
+;
+
+// `Arc<[T]>` from a `Vec` moves the elements, in order.
+pub assume_specification<T, A: AllocatorNightly>[ <Arc<[T], A> as core::convert::From<
+    Vec<T, A>,
+>>::from ](v: Vec<T, A>) -> (r: Arc<[T], A>)
+    ensures
+        (*r)@ == v@,
 ;
 
 pub assume_specification<T: core::default::Default>[ <Arc<
@@ -105,6 +142,63 @@ pub assume_specification<T: core::default::Default>[ <Arc<
         1 + call_allocations(T::default, ()),
     deallocates
         deallocates_when(call_deallocations(T::default, ()), call_deallocates(T::default, ())),
+;
+
+// `Rc` mirrors `Arc`'s Deref/AsRef/From feature set (see above for why `&**a`
+// needs no separate axiom).
+pub assume_specification<T: ?Sized, A: Allocator>[ <Rc<T, A> as core::ops::Deref>::deref ](
+    a: &Rc<T, A>,
+) -> (res: &T)
+    returns
+        &**a,
+;
+
+pub assume_specification<T: ?Sized, A: Allocator>[ <Rc<T, A> as core::convert::AsRef<T>>::as_ref ](
+    a: &Rc<T, A>,
+) -> (res: &T)
+    returns
+        &**a,
+;
+
+// `Rc<[T]>` from a slice clones each element into the new allocation.
+pub assume_specification<'a, T: Clone>[ <Rc<[T]> as core::convert::From<&'a [T]>>::from ](
+    s: &[T],
+) -> (r: Rc<[T]>)
+    ensures
+        r@.len() == s@.len(),
+        forall|i: int| 0 <= i < s@.len() ==> cloned::<T>(s@[i], #[trigger] r@[i]),
+;
+
+// `Rc<[T]>` from a `Vec` moves the elements, in order.
+pub assume_specification<T, A: AllocatorNightly>[ <Rc<[T], A> as core::convert::From<
+    Vec<T, A>,
+>>::from ](v: Vec<T, A>) -> (r: Rc<[T], A>)
+    ensures
+        (*r)@ == v@,
+;
+
+// (fork) cloning an `Rc` increments its reference count and clones its allocator (the runtime's)
+pub assume_specification<T: ?Sized, A: AllocatorClone>[ <Rc<T, A> as Clone>::clone ](
+    source: &Rc<T, A>,
+) -> Rc<T, A>
+    returns
+        source,
+    allocates
+        0,
+    deallocates
+        0,
+;
+
+// (fork) cloning an `Arc` increments its reference count and clones its allocator (the runtime's)
+pub assume_specification<T: ?Sized, A: AllocatorClone>[ <Arc<T, A> as Clone>::clone ](
+    source: &Arc<T, A>,
+) -> Arc<T, A>
+    returns
+        source,
+    allocates
+        0,
+    deallocates
+        0,
 ;
 
 pub assume_specification<T: Clone, A: Allocator + Clone>[ <Box<T, A> as Clone>::clone ](
@@ -145,31 +239,6 @@ pub assume_specification<T, A: Allocator>[ Rc::<T, A>::into_inner ](v: Rc<T, A>)
         0,
     deallocates
         1,
-;
-
-// Cloning an `Rc`/`Arc` increments its reference count and clones its allocator (the runtime's)
-#[cfg(not(verus_verify_core))]
-pub assume_specification<T: ?Sized, A: core::alloc::AllocatorClone>[ <Rc<T, A> as Clone>::clone ](
-    r: &Rc<T, A>,
-) -> (res: Rc<T, A>)
-    ensures
-        res == *r,
-    allocates
-        0,
-    deallocates
-        0,
-;
-
-#[cfg(not(verus_verify_core))]
-pub assume_specification<T: ?Sized, A: core::alloc::AllocatorClone>[ <Arc<T, A> as Clone>::clone ](
-    r: &Arc<T, A>,
-) -> (res: Arc<T, A>)
-    ensures
-        res == *r,
-    allocates
-        0,
-    deallocates
-        0,
 ;
 
 } // verus!

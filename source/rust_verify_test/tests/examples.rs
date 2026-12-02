@@ -94,14 +94,7 @@ fn run_example_for_file(file_path: &str) {
     let relative_path = PathBuf::from(relative_path);
 
     // Create a temp directory under target/ for --out-dir output
-    // (the profile directory: the test binary is in `<profile>/deps` up to cargo 1.99, in
-    // `<profile>/build/<pkg>/<hash>/out` since cargo 1.100)
-    let current_exe = std::env::current_exe().unwrap();
-    let target_dir = current_exe
-        .ancestors()
-        .skip(1)
-        .find(|a| matches!(a.file_name().and_then(|n| n.to_str()), Some("release" | "debug")))
-        .expect("expected the test binary to be inside a release or debug directory");
+    let target_dir = target_profile_dir();
     let example_out_dir = target_dir
         .join("test_inputs")
         .join(format!("example-{}", relative_path.file_stem().unwrap().to_str().unwrap()));

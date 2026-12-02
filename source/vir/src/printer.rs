@@ -130,15 +130,21 @@ impl<A: ToDebugSNode> ToDebugSNode for Vec<A> {
     }
 }
 
-impl<A: ToDebugSNode> ToDebugSNode for std::sync::Arc<A> {
+impl<A: ?Sized + ToDebugSNode> ToDebugSNode for std::sync::Arc<A> {
     fn to_node(&self, opts: &ToDebugSNodeOpts) -> Node {
         (**self).to_node(opts)
     }
 }
 
-impl ToDebugSNode for String {
+impl ToDebugSNode for str {
     fn to_node(&self, _opts: &ToDebugSNodeOpts) -> Node {
-        Node::Atom(format!("\"{}\"", escape(&self)))
+        Node::Atom(format!("\"{}\"", escape(self)))
+    }
+}
+
+impl ToDebugSNode for String {
+    fn to_node(&self, opts: &ToDebugSNodeOpts) -> Node {
+        self.as_str().to_node(opts)
     }
 }
 
@@ -501,6 +507,7 @@ pub fn write_krate_sst(
         trait_impls,
         assoc_type_impls,
         reveal_groups,
+        arch_word_bits,
     } = &**sst_crate;
 
     for datatype in datatypes.iter() {
@@ -553,4 +560,7 @@ pub fn write_krate_sst(
         writeln!(&mut write, "{}\n", nw.node_to_string(&group_node))
             .expect("cannot write to vir write");
     }
+    let arch_nodes = nodes!(arch_word_bits {arch_word_bits.to_node(opts)});
+    writeln!(&mut write, "{}\n", nw.node_to_string(&arch_nodes))
+        .expect("cannot write to vir write");
 }

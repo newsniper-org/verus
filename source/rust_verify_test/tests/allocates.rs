@@ -879,18 +879,30 @@ test_verify_one_file_with_options! {
 }
 
 test_verify_one_file_with_options! {
-    // `catch_unwind` cannot be specified at all today (its result holds `dyn Any + Send`), so no
-    // checked function can observe a caught panic; alloc-check also rejects it explicitly.
+    // `catch_unwind` cannot be specified at all today: its result holds a `Box<dyn Any + Send>`,
+    // and Verus disallows `dyn Any` (`Any` has an unsized blanket impl), even with `Any` and
+    // `AssertUnwindSafe` declared to Verus. So no checked function can observe a caught panic;
+    // alloc-check also rejects it explicitly. (The auto trait `Send` is accepted on a `dyn` since
+    // upstream #3534; before, `dyn Any + Send` was "dyn with more than one trait".)
     #[test] alloc_check_catch_unwind_unspecifiable ["vstd", "-V alloc-check"] => verus_code! {
+        #[verifier::external_trait_specification]
+        pub trait ExAny: 'static {
+            type ExternalTraitSpecificationFor: core::any::Any;
+        }
+
+        #[verifier::reject_recursive_types(T)]
+        #[verifier::external_type_specification]
+        pub struct ExAssertUnwindSafe<T>(std::panic::AssertUnwindSafe<T>);
+
         pub assume_specification<F: FnOnce() -> R + std::panic::UnwindSafe, R>[ std::panic::catch_unwind::<F, R> ](f: F) -> std::thread::Result<R>;
 
         fn f() -> bool
             allocates 0
         {
-            let r = std::panic::catch_unwind(|| 3u8);
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| 3u8));
             r.is_ok()
         }
-    } => Err(err) => assert_vir_error_msg(err, "does not currently support dyn with more than one trait")
+    } => Err(err) => assert_any_vir_error_msg(err, "Verus disallows dyn for trait core::any::Any because it has an unsized blanket impl")
 }
 
 // `format_args!`: Verus decodes rustc's template to count how often each argument is formatted
@@ -910,9 +922,6 @@ const FMT_INNER: &str = verus_code_str! {
         }
     }
 
-    impl vstd::std_specs::fmt::DisplaySpecImpl for Inner {
-        open spec fn fmt_req(&self, f: &Formatter<'_>) -> bool { true }
-    }
 };
 
 test_verify_one_file_with_options! {
@@ -927,9 +936,6 @@ test_verify_one_file_with_options! {
             }
         }
 
-        impl vstd::std_specs::fmt::DisplaySpecImpl for Twice {
-            open spec fn fmt_req(&self, f: &Formatter<'_>) -> bool { true }
-        }
 
         pub struct Mixed(Inner, Inner);
 
@@ -943,9 +949,6 @@ test_verify_one_file_with_options! {
             }
         }
 
-        impl vstd::std_specs::fmt::DisplaySpecImpl for Mixed {
-            open spec fn fmt_req(&self, f: &Formatter<'_>) -> bool { true }
-        }
 
         pub struct Literal;
 
@@ -958,9 +961,6 @@ test_verify_one_file_with_options! {
             }
         }
 
-        impl vstd::std_specs::fmt::DisplaySpecImpl for Literal {
-            open spec fn fmt_req(&self, f: &Formatter<'_>) -> bool { true }
-        }
 
         pub struct TwiceWrong(Inner);
 
@@ -972,9 +972,6 @@ test_verify_one_file_with_options! {
             }
         }
 
-        impl vstd::std_specs::fmt::DisplaySpecImpl for TwiceWrong {
-            open spec fn fmt_req(&self, f: &Formatter<'_>) -> bool { true }
-        }
     } => Err(err) => assert_fails(err, 1)
 }
 
@@ -994,9 +991,6 @@ test_verify_one_file_with_options! {
             }
         }
 
-        impl vstd::std_specs::fmt::DisplaySpecImpl for S {
-            open spec fn fmt_req(&self, f: &Formatter<'_>) -> bool { true }
-        }
     } => Err(err) => assert_vir_error_msg(err, "cannot depend on the `Formatter`")
 }
 
@@ -1014,11 +1008,6 @@ test_verify_one_file_with_options! {
             }
         }
 
-        impl<U: Display> vstd::std_specs::fmt::DisplaySpecImpl for Wrap<U> {
-            open spec fn fmt_req(&self, f: &Formatter<'_>) -> bool {
-                forall|g: &Formatter<'_>| vstd::std_specs::fmt::DisplaySpec::fmt_req(&self.0, g)
-            }
-        }
 
         pub struct UseWrap;
 
@@ -1030,9 +1019,6 @@ test_verify_one_file_with_options! {
             }
         }
 
-        impl vstd::std_specs::fmt::DisplaySpecImpl for UseWrap {
-            open spec fn fmt_req(&self, f: &Formatter<'_>) -> bool { true }
-        }
 
         pub struct UseWrapWrong;
 
@@ -1044,9 +1030,6 @@ test_verify_one_file_with_options! {
             }
         }
 
-        impl vstd::std_specs::fmt::DisplaySpecImpl for UseWrapWrong {
-            open spec fn fmt_req(&self, f: &Formatter<'_>) -> bool { true }
-        }
     } => Err(err) => assert_fails(err, 1)
 }
 
@@ -1064,9 +1047,6 @@ test_verify_one_file_with_options! {
             }
         }
 
-        impl vstd::std_specs::fmt::DisplaySpecImpl for P {
-            open spec fn fmt_req(&self, f: &Formatter<'_>) -> bool { true }
-        }
     } => Ok(())
 }
 
@@ -1950,8 +1930,10 @@ test_verify_one_file_with_options! {
         #[verifier::external_type_specification]
         #[verifier::external_body]
         #[verifier::reject_recursive_types(I)]
-        pub struct ExT<I>(std::iter::Enumerate<I>);
-        fn f(x: std::iter::Enumerate<std::vec::IntoIter<u8>>) allocates 0 { }
+        pub struct ExT<I>(std::iter::StepBy<I>);
+        fn f(x: std::iter::StepBy<std::vec::IntoIter<u8>>) allocates 0 { }
+        // (vstd declares `Enumerate` itself, since upstream #3359)
+        fn g(x: std::iter::Enumerate<std::vec::IntoIter<u8>>) allocates 0 { }
     } => Ok(())
 }
 
@@ -2413,13 +2395,21 @@ fn alloc_check_second_std_crate_rejected() {
 // An imported crate named `vstd` must have been verified as vstd, and (V1, portable-fip, fip-beta
 // 024ac7266) be the one Verus provides: with `--no-vstd` there is none, so even a look-alike
 // built with `--is-vstd` is rejected
+// (Verus takes a crate for vstd only if it defines vstd's identifying diagnostic item (upstream
+// #3574). The look-alike defines it, which it can with `--no-vstd`, so that its items are taken
+// for vstd's and the checks of an imported vstd .vir see them; one that does not define it is
+// tried at the end.)
 #[test]
 fn alloc_check_fake_vstd_rejected() {
     let tempdir = tempfile::TempDir::new().expect("temp dir");
     let dir = tempdir.path();
-    let fv = format!(
+    let plain = format!(
         "{}\n{}\npub mod prelude {{ pub use verus_builtin::*; pub use verus_builtin_macros::*; }}\nverus! {{ pub struct Opq {{ pub x: u8 }} }}\n",
         FEATURE_PRELUDE, USE_PRELUDE
+    );
+    let fv = format!(
+        "{}#[rustc_diagnostic_item = \"verus::vstd::invariant::open_invariant_end\"]\npub fn claims_to_be_vstd() {{}}\n",
+        plain
     );
     std::fs::write(dir.join("fv.rs"), fv).expect("write");
     let a = run_verus_raw(
@@ -2534,6 +2524,51 @@ fn alloc_check_fake_vstd_rejected() {
             "vstd=iv.vir",
             "--extern",
             "vstd=iv/libvstd.rlib",
+        ],
+        dir,
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "should be rejected:\n{}", stderr);
+    assert!(
+        stderr.contains(
+            "-V alloc-check trusts a crate named `vstd` only if it is the one Verus provides"
+        ),
+        "unexpected error:\n{}",
+        stderr
+    );
+    // a look-alike that does not define vstd's diagnostic item: its .vir has no items of vstd, so
+    // it passes the checks of an imported vstd .vir even paired with another build, and is
+    // rejected because it is not the vstd that Verus provides
+    std::fs::write(dir.join("pv.rs"), plain).expect("write");
+    let p = run_verus_raw(
+        &[
+            "--crate-type=lib",
+            "--crate-name",
+            "vstd",
+            "--no-vstd",
+            "-C",
+            "metadata=plain",
+            "pv.rs",
+            "--export",
+            "pv.vir",
+            "--compile",
+            "--out-dir",
+            "pv",
+        ],
+        dir,
+    );
+    assert!(p.status.success(), "plain look-alike failed:\n{}", String::from_utf8_lossy(&p.stderr));
+    let out = run_verus_raw(
+        &[
+            "--crate-type=lib",
+            "c.rs",
+            "--no-vstd",
+            "-V",
+            "alloc-check",
+            "--import",
+            "vstd=pv.vir",
+            "--extern",
+            "vstd=other/libvstd.rlib",
         ],
         dir,
     );
@@ -3214,7 +3249,7 @@ test_verify_one_file_with_options! {
     #[test] alloc_check_core_plain_default ["vstd", "-V alloc-check"] => verus_code! {
         use vstd::prelude::*;
         pub assume_specification[ u8::is_ascii_digit ](x: &u8) -> bool;
-        pub assume_specification[ u32::rotate_left ](x: u32, n: u32) -> u32;
+        pub assume_specification[ u32::count_zeros ](x: u32) -> u32;
         pub assume_specification[ char::to_digit ](c: char, radix: u32) -> Option<u32>;
         pub assume_specification[ core::hint::spin_loop ]();
         pub assume_specification[ <u32 as core::convert::From<char>>::from ](c: char) -> u32;
@@ -3223,7 +3258,7 @@ test_verify_one_file_with_options! {
             deallocates 0
         {
             let a = 7u8.is_ascii_digit();
-            let b = 3u32.rotate_left(2);
+            let b = 3u32.count_zeros();
             let d = c.to_digit(10);
             let e = u32::from(c);
             core::hint::spin_loop();

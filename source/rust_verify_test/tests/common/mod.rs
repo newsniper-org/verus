@@ -54,6 +54,49 @@ pub struct TestErr {
     pub json_output: Option<serde_json::Value>, // captured when `--output-json` is used
 }
 
+/// Path of the running test binary, as it was invoked. Prefer this over `current_exe()`, which
+/// has symlinks resolved: if `target` is a symlink (e.g. to a build-cache drive), siblings such as
+/// `target-verus` must be found next to the link, not next to its destination.
+fn test_exe_path() -> std::path::PathBuf {
+    std::env::args_os()
+        .next()
+        .map(std::path::PathBuf::from)
+        .filter(|p| p.is_absolute() && p.exists())
+        .unwrap_or_else(|| std::env::current_exe().unwrap())
+}
+
+/// The cargo profile directory (`<target-dir>/release` or `<target-dir>/debug`) that contains
+/// the test binaries.
+///
+/// We can't simply walk up a fixed number of directories from the test binary, since cargo's
+/// build-dir layout changed in Rust 1.100: test binaries now live in
+/// `<target-dir>/<profile>/build/<package>/<hash>/out/` rather than `<target-dir>/<profile>/deps/`.
+/// Instead, we find the nearest ancestor of the test binary named `release` or `debug`.
+/// The binary's path is the one it was invoked through (`test_exe_path`), with symlinks not
+/// resolved, so that `verus_target_profile_dir` finds `target-verus` next to a symlinked `target`
+/// rather than next to the link's destination (no canonicalization here).
+pub fn target_profile_dir() -> std::path::PathBuf {
+    let exe = test_exe_path();
+    exe.ancestors()
+        .skip(1)
+        .find(|a| matches!(a.file_name().and_then(|n| n.to_str()), Some("release" | "debug")))
+        .expect("expected the test binary to be inside a release or debug directory")
+        .to_path_buf()
+}
+
+/// The directory with the Verus build artifacts (`target-verus/<profile>`), next to the cargo
+/// target directory of the test binary.
+pub fn verus_target_profile_dir() -> std::path::PathBuf {
+    let profile_dir = target_profile_dir();
+    let profile = profile_dir.file_name().unwrap().to_str().unwrap().to_string();
+    profile_dir
+        .ancestors()
+        .nth(2)
+        .expect("expected the profile directory to have two parents")
+        .join("target-verus")
+        .join(profile)
+}
+
 pub fn verify_files(
     name: &str,
     files: impl IntoIterator<Item = (String, String)>,
@@ -162,8 +205,7 @@ pub fn verify_files_vstd_all_diags(
 
     let files: Vec<(String, String)> = files.into_iter().collect();
 
-    let target_dir = test_profile_dir();
-    let target_dir = target_dir.as_path();
+    let target_dir = target_profile_dir();
 
     let (test_binary, test_name) = {
         let mut args = std::env::args();
@@ -288,39 +330,13 @@ pub fn parse_diags(
     (warnings, notes)
 }
 
-/// Path of the running test binary, as it was invoked. Prefer this over `current_exe()`, which
-/// has symlinks resolved: if `target` is a symlink (e.g. to a build-cache drive), siblings such as
-/// `target-verus` must be found next to the link, not next to its destination.
-fn test_exe_path() -> std::path::PathBuf {
-    std::env::args_os()
-        .next()
-        .map(std::path::PathBuf::from)
-        .filter(|p| p.is_absolute() && p.exists())
-        .unwrap_or_else(|| std::env::current_exe().unwrap())
-}
-
-/// The profile directory (`release` or `debug`) that contains the test binary: the cargo target
-/// directory's `<profile>/deps` up to cargo 1.99, `<profile>/build/<pkg>/<hash>/out` since the
-/// build-dir layout of cargo 1.100.
-fn test_profile_dir() -> std::path::PathBuf {
-    let exe = test_exe_path();
-    exe.ancestors()
-        .skip(1)
-        .find(|a| matches!(a.file_name().and_then(|n| n.to_str()), Some("release" | "debug")))
-        .expect("expected the test binary to be inside a release or debug directory")
-        .to_path_buf()
-}
-
-/// `target-verus/<profile>` next to the cargo target directory of the test binary
-fn verus_target_profile_dir() -> std::path::PathBuf {
-    let profile_dir = test_profile_dir();
-    let profile = profile_dir.file_name().unwrap().to_str().unwrap().to_string();
-    profile_dir
-        .ancestors()
-        .nth(2)
-        .expect("expected the profile directory to have two parents")
-        .join("target-verus")
-        .join(profile)
+/// Extra arguments for verifying one crate of a multi-crate test (see verify_crates)
+#[derive(Default)]
+pub struct CrateArgs {
+    /// Previously verified crates to import: (crate name, rlib path, exported vir path)
+    pub deps: Vec<(String, std::path::PathBuf, std::path::PathBuf)>,
+    /// If Some((rlib, vir)), compile this crate to rlib and export its VIR to vir
+    pub export: Option<(std::path::PathBuf, std::path::PathBuf)>,
 }
 
 pub fn run_verus(
@@ -329,6 +345,24 @@ pub fn run_verus(
     entry_file: &std::path::PathBuf,
     import_vstd: bool,
     json_errors: bool,
+) -> std::process::Output {
+    run_verus_with_crate_args(
+        options,
+        test_dir,
+        entry_file,
+        import_vstd,
+        json_errors,
+        &CrateArgs::default(),
+    )
+}
+
+pub fn run_verus_with_crate_args(
+    options: &[&str],
+    test_dir: &std::path::Path,
+    entry_file: &std::path::PathBuf,
+    import_vstd: bool,
+    json_errors: bool,
+    crate_args: &CrateArgs,
 ) -> std::process::Output {
     if std::env::var("VERUS_IN_VARGO").is_err() {
         panic!("not running in vargo, read the README for instructions");
@@ -374,6 +408,7 @@ pub fn run_verus(
     let mut no_external_by_default = false;
     let mut is_core = false;
     let mut use_internal_test_mode = true;
+    let mut allow_hand_written_internal_attrs = false;
     let mut crate_name = "test_crate";
 
     for option in options.iter() {
@@ -383,6 +418,9 @@ pub fn run_verus(
             verus_args.push("--verify-root".to_string());
             verus_args.push("--verify-function".to_string());
             verus_args.push(function.to_string());
+        } else if let Some(metadata) = option.strip_prefix("-Cmetadata=") {
+            verus_args.push("-C".to_string());
+            verus_args.push(format!("metadata={metadata}"));
         } else if let Some(module) = option.strip_prefix("--verify-only-module ") {
             verus_args.push("--verify-only-module".to_string());
             verus_args.push(module.to_string());
@@ -409,8 +447,16 @@ pub fn run_verus(
             verus_args.push("--no-report-long-running".to_string());
         } else if *option == "--no-cheating" {
             verus_args.push("--no-cheating".to_string());
+        } else if *option == "--no-trait-conflicts" {
+            verus_args.push("--no-trait-conflicts".to_string());
         } else if *option == "--output-json" {
             verus_args.push("--output-json".to_string());
+        } else if *option == "--incremental" {
+            // mimic cargo's default for dev builds
+            verus_args.push("-C".to_string());
+            verus_args.push(format!("incremental={}", test_dir.join("incremental").display()));
+        } else if *option == "--time" {
+            verus_args.push("--time".to_string());
         } else if *option == "vstd" {
             // ignore
         } else if *option == "-V allow-inline-air" {
@@ -451,6 +497,8 @@ pub fn run_verus(
             is_core = true;
         } else if *option == "--disable-internal-test-mode" {
             use_internal_test_mode = false;
+        } else if *option == "--allow-hand-written-internal-attrs" {
+            allow_hand_written_internal_attrs = true;
         } else if *option == "no-bv-simplify" {
             verus_args.push("-V".to_string());
             verus_args.push("no-bv-simplify".to_string());
@@ -480,6 +528,9 @@ pub fn run_verus(
         } else {
             panic!("option '{}' not recognized by test harness", option);
         }
+    }
+    if allow_hand_written_internal_attrs {
+        verus_args.insert(0, "--internal-test-allow-hand-written-internal-attrs".to_string());
     }
     if use_internal_test_mode {
         verus_args.insert(0, "--internal-test-mode".to_string());
@@ -524,7 +575,14 @@ pub fn run_verus(
 
     let compile = options.contains(&"--compile");
     verus_args.push("-o".to_string());
-    if compile {
+    if let Some((rlib, vir)) = &crate_args.export {
+        verus_args.push(rlib.to_str().expect("valid path").to_owned());
+        if !compile {
+            verus_args.push("--compile".to_string());
+        }
+        verus_args.push("--export".to_string());
+        verus_args.push(vir.to_str().expect("valid path").to_owned());
+    } else if compile {
         verus_args.push(test_dir.join("libtest.rlib").to_str().expect("valid path").to_owned());
     } else {
         verus_args
@@ -564,6 +622,13 @@ pub fn run_verus(
 
     if !import_vstd {
         verus_args.append(&mut vec!["--cfg".to_string(), "verus_no_vstd".to_string()]);
+    }
+
+    for (dep_name, rlib, vir) in crate_args.deps.iter() {
+        verus_args.push("--extern".to_string());
+        verus_args.push(format!("{dep_name}={}", rlib.to_str().expect("valid path")));
+        verus_args.push("--import".to_string());
+        verus_args.push(format!("{dep_name}={}", vir.to_str().expect("valid path")));
     }
 
     let mut child = std::process::Command::new(bin);
@@ -783,6 +848,10 @@ pub const FEATURE_PRELUDE: &str = crate::common::code_str! {
     #![feature(btree_cursors)]
     #![feature(const_destruct)]
     #![feature(print_internals)]
+    #![feature(iter_advance_by)]
+    #![feature(maybe_uninit_array_assume_init)]
+    #![feature(dropck_eyepatch)]
+    #![feature(trivial_clone)]
 };
 
 pub const USE_PRELUDE: &str = crate::common::code_str! {
@@ -837,6 +906,149 @@ pub fn verify_one_file_with_files(
     let mut files = vec![("test.rs".to_string(), code)];
     files.extend(more_files);
     verify_files_vstd_all_diags(name, files, "test.rs".to_string(), vstd, &options[..])
+}
+
+/// Verify a sequence of crates, where each crate may import all of the previous crates
+/// (e.g. `use a::...` for an earlier crate named "a").
+/// Every crate except the last is compiled and its VIR is exported;
+/// if any of these fails, its diagnostics are returned.
+/// Otherwise, the result is the result of verifying the last crate.
+/// All crates import vstd and are prefixed with the standard test prelude.
+pub fn verify_crates(
+    name: &str,
+    crates: Vec<(&str, String)>,
+    options: &[&str],
+) -> Result<TestErr, TestErr> {
+    let crates = crates.into_iter().map(|(n, code)| (n, None, code)).collect();
+    verify_crates_with_deps(name, crates, options)
+}
+
+/// Like verify_crates, but each crate may optionally list the earlier crates it imports
+/// (None means import all earlier crates).
+pub fn verify_crates_with_deps(
+    name: &str,
+    crates: Vec<(&str, Option<Vec<&str>>, String)>,
+    options: &[&str],
+) -> Result<TestErr, TestErr> {
+    assert!(crates.len() >= 1);
+    let current_exe = std::env::current_exe().unwrap();
+    // (fork) the profile directory, as for verify_files_vstd_all_diags: two parents up from the
+    // test binary is not it since cargo 1.100's build-dir layout, and `current_exe()` has symlinks
+    // resolved
+    let target_dir = target_profile_dir();
+    let test_binary = current_exe.file_name().unwrap().to_str().unwrap().to_string();
+    let test_input_dir = target_dir.join("test_inputs").join(format!("{test_binary}-{name}"));
+    if test_input_dir.exists() {
+        std::fs::remove_dir_all(&test_input_dir).unwrap();
+    }
+    std::fs::create_dir_all(&test_input_dir).unwrap();
+
+    let n_crates = crates.len();
+    let mut deps: Vec<(String, std::path::PathBuf, std::path::PathBuf)> = Vec::new();
+    for (i, (crate_name, crate_deps, code)) in crates.into_iter().enumerate() {
+        let is_last = i + 1 == n_crates;
+        let entry_file = test_input_dir.join(format!("{crate_name}.rs"));
+        let code = format!("{}{}\n{}", FEATURE_PRELUDE, USE_PRELUDE, code);
+        std::fs::write(&entry_file, code).expect("failed to write test file");
+        let crate_name_opt = format!("--crate-name={crate_name}");
+        let mut crate_options: Vec<&str> = options.to_vec();
+        crate_options.push(&crate_name_opt);
+        let export = if is_last {
+            None
+        } else {
+            Some((
+                test_input_dir.join(format!("lib{crate_name}.rlib")),
+                test_input_dir.join(format!("{crate_name}.vir")),
+            ))
+        };
+        let crate_deps = match &crate_deps {
+            None => deps.clone(),
+            Some(names) => names
+                .iter()
+                .map(|n| {
+                    deps.iter()
+                        .find(|(d, _, _)| d == n)
+                        .unwrap_or_else(|| panic!("crate {}: unknown dependency {n}", crate_name))
+                        .clone()
+                })
+                .collect(),
+        };
+        let crate_args = CrateArgs { deps: crate_deps, export: export.clone() };
+        let run = run_verus_with_crate_args(
+            &crate_options,
+            &test_input_dir,
+            &entry_file,
+            true,
+            true,
+            &crate_args,
+        );
+        let rust_output = std::str::from_utf8(&run.stderr[..]).unwrap().trim();
+        let mut errors = Vec::new();
+        let mut expand_errors_notes = Vec::new();
+        let mut is_failure = !run.status.success();
+        let (warnings, notes) =
+            parse_diags(rust_output, &mut errors, &mut expand_errors_notes, &mut is_failure);
+        let result = TestErr { errors, warnings, notes, expand_errors_notes, json_output: None };
+        if is_failure {
+            eprintln!(
+                "crate {crate_name} failed; the input directory is {}",
+                test_input_dir.to_string_lossy()
+            );
+            return Err(result);
+        }
+        if is_last {
+            std::fs::remove_dir_all(&test_input_dir).unwrap();
+            return Ok(result);
+        }
+        let (rlib, vir) = export.unwrap();
+        deps.push((crate_name.to_string(), rlib, vir));
+    }
+    unreachable!()
+}
+
+/// Test a sequence of crates, each of which may import the previous ones:
+///   test_verify_crates! { #[test] name ["a" => verus_code! {...}, "b" => verus_code! {...}] => Ok(()) }
+/// By default, each crate imports all earlier crates;
+/// to import only some, list them after the crate name: "c" ["a"] => verus_code! {...}
+#[macro_export]
+macro_rules! test_verify_crates {
+    ($(#[$attrs:meta])* $name:ident [$($crate_name:literal $([$($dep:literal),*])? => $body:expr),+ $(,)?] => $result:pat => $assertions:expr ) => {
+        $(#[$attrs])*
+        fn $name() {
+            let result = verify_crates_with_deps(::std::stringify!($name), vec![$(($crate_name, {
+                #[allow(unused_mut, unused_assignments)]
+                let mut deps: Option<Vec<&str>> = None;
+                $(deps = Some(vec![$($dep),*]);)?
+                deps
+            }, $body)),+], &[]);
+            #[allow(irrefutable_let_patterns)]
+            if let $result = result {
+                $assertions
+            } else {
+                assert!(false, "Err(_) does not match $result");
+            }
+        }
+    };
+    ($(#[$attrs:meta])* $name:ident [$($crate_name:literal $([$($dep:literal),*])? => $body:expr),+ $(,)?] => $result:pat) => {
+        $(#[$attrs])*
+        fn $name() {
+            let result = verify_crates_with_deps(::std::stringify!($name), vec![$(($crate_name, {
+                #[allow(unused_mut, unused_assignments)]
+                let mut deps: Option<Vec<&str>> = None;
+                $(deps = Some(vec![$($dep),*]);)?
+                deps
+            }, $body)),+], &[]);
+            let result_unit = result.as_ref().map(|_| ());
+            #[allow(irrefutable_let_patterns)]
+            if let $result = result_unit {
+                if let Ok(err) = result {
+                    assert_eq!(err.warnings.len(), 0);
+                }
+            } else {
+                assert!(false, "Err(_) does not match $result");
+            }
+        }
+    };
 }
 
 #[macro_export]
@@ -1004,6 +1216,15 @@ pub fn assert_fails(err: TestErr, count: usize) {
                 .is_some()
         );
     }
+}
+
+pub fn assert_vir_warning_msg(err: TestErr, expected_msg: &str) {
+    assert_eq!(err.errors.len(), 0);
+    dbg!(&err.warnings);
+    assert_eq!(err.warnings.len(), 2);
+    assert!(err.warnings[0].code.is_none()); // thus likely a VIR error
+    assert!(err.warnings[0].message.contains(expected_msg));
+    assert!(err.warnings[1].message.contains("1 warning emitted"));
 }
 
 pub fn assert_vir_error_msg(err: TestErr, expected_msg: &str) {

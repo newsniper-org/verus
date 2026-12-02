@@ -333,10 +333,10 @@ test_verify_one_file! {
     } => Err(err) => assert_vir_error_msg(err, "may not be declared in a `by(tactic)` script")
 }
 
-test_verify_one_file! {
+test_verify_one_file_with_options! {
     // the mark is only for the block a script expands to: on a `proof` block in executable code,
     // that block would otherwise be lowered without being ghost code
-    #[test] tactic_mark_outside_script DEFS.to_string() + verus_code_str! {
+    #[test] tactic_mark_outside_script ["--allow-hand-written-internal-attrs"] => DEFS.to_string() + verus_code_str! {
         fn f2(y: u64) -> (r: u64) ensures r == y {
             let mut x: u64 = 0;
             proof { #![verus::internal(tactic)] x = y; }
@@ -508,9 +508,9 @@ test_verify_one_file! {
     } => Err(err) => assert_vir_error_msg(err, "`isolate`: expected `isolate()`, with the options")
 }
 
-test_verify_one_file! {
+test_verify_one_file_with_options! {
     // the mark is only for the block that `isolate(..)` expands to
-    #[test] isolate_mark_outside_script DEFS.to_string() + verus_code_str! {
+    #[test] isolate_mark_outside_script ["--allow-hand-written-internal-attrs"] => DEFS.to_string() + verus_code_str! {
         fn f2(y: u64) -> (r: u64) ensures r == y {
             let mut x: u64 = 0;
             #[verus::internal(isolate())] { x = y; }
@@ -980,10 +980,10 @@ test_verify_one_file! {
     } => Err(err) => assert!(err.errors.iter().any(|e| e.message.contains("are not allowed in a `by(tactic)` script")))
 }
 
-test_verify_one_file! {
+test_verify_one_file_with_options! {
     // the block of a script outside the proof of an `assert .. by`: there, a step could move a
     // tracked value unseen by the borrow checker
-    #[test] error_tactic_mark_outside_assert_by verus_code! {
+    #[test] error_tactic_mark_outside_assert_by ["--allow-hand-written-internal-attrs"] => verus_code! {
         proof fn dup<T>(tracked t: T, tracked u: T) -> (tracked r: (T, T))
             ensures r.0 == t, r.1 == t
         {
@@ -994,8 +994,8 @@ test_verify_one_file! {
     } => Err(err) => assert_vir_error_msg(err, "is only for the block that a `by(tactic)` script expands to")
 }
 
-test_verify_one_file! {
-    #[test] error_tactic_mark_in_proof_block verus_code! {
+test_verify_one_file_with_options! {
+    #[test] error_tactic_mark_in_proof_block ["--allow-hand-written-internal-attrs"] => verus_code! {
         fn f(b: bool) {
             proof {
                 #[verus::internal(tactic)] { ::verus_builtin::tactic_cases(b, { }); }

@@ -1,5 +1,6 @@
 use super::super::prelude::*;
 use super::super::slice::SliceIndexSpec;
+use super::cmp::OrdSpec;
 use super::core::IndexSpec;
 use super::iter::IteratorSpec;
 use super::range::{
@@ -7,6 +8,7 @@ use super::range::{
     spec_range_inclusive_is_empty,
 };
 
+use core::cmp::Ordering;
 use core::ops::{
     Index, IndexMut, Range, RangeFrom, RangeFull, RangeInclusive, RangeTo, RangeToInclusive,
 };
@@ -283,6 +285,7 @@ pub assume_specification<T>[ <RangeInclusive<usize> as SliceIndex<[T]>>::index_m
 
 /// -V alloc-check: the sum of the `allocates` bounds of `a[i] != b[i]` for `i < n`. rustc 1.99.1
 /// compares slices element by element with `!=` (`SlicePartialEq::equal_same_length`).
+#[verifier::prophetic]
 pub open spec fn seq_ne_allocates<T: PartialEq<U>, U>(a: Seq<T>, b: Seq<U>, n: nat) -> int
     decreases n,
 {
@@ -310,6 +313,7 @@ pub broadcast proof fn lemma_seq_ne_allocates_zero<T: PartialEq<U>, U>(a: Seq<T>
 }
 
 /// `[T] == [U]` (also `Vec`, arrays): lengths first, then `!=` per element
+#[verifier::prophetic]
 pub open spec fn seq_eq_allocates<T: PartialEq<U>, U>(a: Seq<T>, b: Seq<U>) -> int {
     if a.len() == b.len() {
         seq_ne_allocates(a, b, a.len())
@@ -319,6 +323,7 @@ pub open spec fn seq_eq_allocates<T: PartialEq<U>, U>(a: Seq<T>, b: Seq<U>) -> i
 }
 
 /// `value` against each element: rustc 1.99.1 `slice_contains` is `x.iter().any(|y| *y == *self)`
+#[verifier::prophetic]
 pub open spec fn seq_contains_allocates<T: PartialEq<T>>(s: Seq<T>, value: &T, n: nat) -> int
     decreases n,
 {
@@ -345,6 +350,7 @@ pub broadcast proof fn lemma_seq_contains_allocates_zero<T: PartialEq<T>>(s: Seq
 }
 
 /// -V alloc-check: the sum of the `deallocates` bounds of `a[i] != b[i]` for `i < n`
+#[verifier::prophetic]
 pub open spec fn seq_ne_deallocations<T: PartialEq<U>, U>(a: Seq<T>, b: Seq<U>, n: nat) -> int
     decreases n,
 {
@@ -374,6 +380,7 @@ pub broadcast proof fn lemma_seq_ne_deallocations_zero<T: PartialEq<U>, U>(
     }
 }
 
+#[verifier::prophetic]
 pub open spec fn seq_eq_deallocations<T: PartialEq<U>, U>(a: Seq<T>, b: Seq<U>) -> int {
     if a.len() == b.len() {
         seq_ne_deallocations(a, b, a.len())
@@ -382,6 +389,7 @@ pub open spec fn seq_eq_deallocations<T: PartialEq<U>, U>(a: Seq<T>, b: Seq<U>) 
     }
 }
 
+#[verifier::prophetic]
 pub open spec fn seq_contains_deallocations<T: PartialEq<T>>(s: Seq<T>, value: &T, n: nat) -> int
     decreases n,
 {
@@ -709,11 +717,19 @@ pub open spec fn spec_sorted_by_cmp<T: Ord>(s: Seq<T>) -> bool {
 // return. They are sorted when `T`'s comparisons are a total order (`laws_cmp::obeys_cmp`); for
 // other `Ord`s, std leaves the order unspecified and may panic.
 #[verifier::alloc_check_skip_drops]
+// (merged with upstream's specification: `requires obeys_cmp` and its `sorted_by_le` ensures)
 pub assume_specification<T: Ord>[ <[T]>::sort_unstable ](slice: &mut [T])
+    requires
+        // std may panic if `Ord` is not a total order (Rust >= 1.81)
+        super::super::laws_cmp::obeys_cmp::<T>(),
     ensures
         final(slice)@.len() == old(slice)@.len(),
         final(slice)@.to_multiset() == old(slice)@.to_multiset(),
         super::super::laws_cmp::obeys_cmp::<T>() ==> spec_sorted_by_cmp(final(slice)@),
+        <T as OrdSpec>::obeys_cmp_spec() ==> sorted_by_le(
+            final(slice)@,
+            |a: T, b: T| cmp_le(a, b),
+        ),
     allocates
         if super::super::alloc_check::ord_is_fbip::<T>() {
                 0
@@ -796,6 +812,24 @@ pub assume_specification<T>[ <[T]>::swap ](slice: &mut [T], a: usize, b: usize)
         0
 ;
 
+// rotate_left
+pub assume_specification<T>[ <[T]>::rotate_left ](slice: &mut [T], mid: usize)
+    requires
+        mid <= old(slice)@.len(),
+    ensures
+        final(slice)@ == old(slice)@[mid as int..] + old(slice)@[..mid as int],
+    no_unwind
+;
+
+// rotate_right
+pub assume_specification<T>[ <[T]>::rotate_right ](slice: &mut [T], k: usize)
+    requires
+        k <= old(slice)@.len(),
+    ensures
+        final(slice)@ == old(slice)@[old(slice)@.len() - k..] + old(slice)@[..old(slice)@.len() - k],
+    no_unwind
+;
+
 // The `iter` method of a `<T>` returns an iterator of type `Iter<'_, T>`,
 // so we specify that type here.
 #[verifier::external_type_specification]
@@ -853,6 +887,9 @@ impl <'a, T: 'a> super::iter::IteratorSpecImpl for Iter<'a, T> {
 pub assume_specification<'a, T>[ <[T]>::iter ](s: &'a [T]) -> (iter: Iter<'a, T>)
     ensures
         IteratorSpec::remaining(&iter) == s@.as_ref(),
+        // Stated via `len()` so callers learn that the length fits in a `usize`
+        // (needed, e.g., by `enumerate` and `position`)
+        IteratorSpec::remaining(&iter).len() == s.len(),
         into_iter_elts(iter) == IteratorSpec::remaining(&iter).unref(),
         IteratorSpec::decrease(&iter) is Some,  allocates 0
  deallocates 0;
@@ -861,6 +898,7 @@ pub assume_specification<'a, T> [<&'a [T] as core::iter::IntoIterator>::into_ite
     (iter: Iter<'a, T>)
     ensures
         IteratorSpec::remaining(&iter) == s@.as_ref(),
+        IteratorSpec::remaining(&iter).len() == s.len(),
         into_iter_elts(iter) == IteratorSpec::remaining(&iter).unref(),
         IteratorSpec::decrease(&iter) is Some,  allocates 0
  deallocates 0;
@@ -919,6 +957,7 @@ impl<'a, T: 'a> super::iter::IteratorSpecImpl for IterMut<'a, T> {
 pub assume_specification<'a, T>[ <[T]>::iter_mut ](slice: &'a mut [T]) -> (iter: IterMut<'a, T>)
     ensures
         IteratorSpec::remaining(&iter).len() == old(slice)@.len() == final(slice)@.len(),
+        IteratorSpec::remaining(&iter).len() == old(slice).len(),
         // Each yielded reference initially points at the corresponding element...
         forall|i: int| #![trigger IteratorSpec::remaining(&iter)[i]]
             0 <= i < old(slice)@.len() ==> *(IteratorSpec::remaining(&iter)[i]) == old(slice)@[i],
@@ -1239,6 +1278,10 @@ pub assume_specification<'a, T>[ <[T]>::chunks ](s: &'a [T], chunk_size: usize) 
         IteratorSpec::remaining(&iter) == after_chunks_elts(iter),
         IteratorSpec::remaining(&iter).len() == (s@.len() + chunk_size as int - 1) / (
         chunk_size as int),
+        // Each chunk is non-empty, so there are at most `s.len()` of them.
+        // This lets callers learn that the length fits in a `usize`
+        // (needed, e.g., by `enumerate` and `position`)
+        IteratorSpec::remaining(&iter).len() <= s.len(),
         forall|i: int|
             #![trigger IteratorSpec::remaining(&iter)[i]]
             0 <= i < IteratorSpec::remaining(&iter).len() ==> {
@@ -1253,5 +1296,130 @@ pub assume_specification<'a, T>[ <[T]>::chunks ](s: &'a [T], chunk_size: usize) 
             },
         IteratorSpec::decrease(&iter) is Some,  allocates 0
  deallocates 0;
+
+
+// ------------------------------------------------------------------ sorting
+//
+// Since Rust 1.81, std's sorts may panic if the order is not total ("user-provided comparison
+// function does not correctly implement a total order"), so each sort requires one.
+
+/// `a` is not after `b` in `Ord`'s order
+pub open spec fn cmp_le<T: Ord>(a: T, b: T) -> bool {
+    OrdSpec::cmp_spec(&a, &b) != Ordering::Greater
+}
+
+/// `s` is sorted by `le` (as `relations::sorted_by`, with triggers on the elements, so that a
+/// fact about `s[i]` and `s[j]` is enough to learn their order)
+pub open spec fn sorted_by_le<T>(s: Seq<T>, le: spec_fn(T, T) -> bool) -> bool {
+    &&& forall|i: int, j: int| #![trigger s[i], s[j]] 0 <= i < j < s.len() ==> le(s[i], s[j])
+    &&& super::super::relations::sorted_by(s, le)
+}
+
+/// `a` is not after `b` in `compare`'s order (for an element pair `compare` was called on)
+#[verifier::prophetic]
+pub open spec fn compare_le<T, F: FnMut(&T, &T) -> Ordering>(compare: F, a: T, b: T) -> bool {
+    forall|o: Ordering| #[trigger] call_ensures(compare, (&a, &b), o) ==> o != Ordering::Greater
+}
+
+/// `a`'s key is not after `b`'s in `K`'s order
+#[verifier::prophetic]
+pub open spec fn key_le<T, K: Ord, F: FnMut(&T) -> K>(f: F, a: T, b: T) -> bool {
+    forall|ka: K, kb: K|
+        #[trigger] call_ensures(f, (&a,), ka) && #[trigger] call_ensures(f, (&b,), kb)
+            ==> OrdSpec::cmp_spec(&ka, &kb) != Ordering::Greater
+}
+
+/// `compare` is a total order on the elements of `s` (antisymmetric, transitive, and
+/// deterministic), which std's sorts require: since Rust 1.81 they may panic otherwise
+/// ("user-provided comparison function does not correctly implement a total order").
+#[verifier::prophetic]
+pub open spec fn cmp_fn_total_on<T, F: FnMut(&T, &T) -> Ordering>(compare: F, s: Seq<T>) -> bool {
+    &&& forall |i: int, j: int, o1: Ordering, o2: Ordering|
+        #![trigger call_ensures(compare, (&s[i], &s[j]), o1), call_ensures(compare, (&s[j], &s[i]), o2)]
+        0 <= i < s.len() && 0 <= j < s.len()
+            && call_ensures(compare, (&s[i], &s[j]), o1) && call_ensures(compare, (&s[j], &s[i]), o2)
+            ==> o2 == match o1 { Ordering::Less => Ordering::Greater, Ordering::Equal => Ordering::Equal, Ordering::Greater => Ordering::Less }
+    &&& forall |i: int, j: int, o1: Ordering, o2: Ordering|
+        #![trigger call_ensures(compare, (&s[i], &s[j]), o1), call_ensures(compare, (&s[i], &s[j]), o2)]
+        0 <= i < s.len() && 0 <= j < s.len()
+            && call_ensures(compare, (&s[i], &s[j]), o1) && call_ensures(compare, (&s[i], &s[j]), o2)
+            ==> o1 == o2
+    &&& forall |i: int, j: int, k: int, o1: Ordering, o2: Ordering, o3: Ordering|
+        #![trigger call_ensures(compare, (&s[i], &s[j]), o1), call_ensures(compare, (&s[j], &s[k]), o2), call_ensures(compare, (&s[i], &s[k]), o3)]
+        0 <= i < s.len() && 0 <= j < s.len() && 0 <= k < s.len()
+            && call_ensures(compare, (&s[i], &s[j]), o1) && call_ensures(compare, (&s[j], &s[k]), o2)
+            && call_ensures(compare, (&s[i], &s[k]), o3)
+            && o1 != Ordering::Greater && o2 != Ordering::Greater
+            ==> o3 != Ordering::Greater && (o1 == Ordering::Less || o2 == Ordering::Less ==> o3 == Ordering::Less)
+}
+
+/// `f` returns the same key for the same element (std's `sort_by_key` calls it more than once)
+#[verifier::prophetic]
+pub open spec fn key_fn_deterministic_on<T, K, F: FnMut(&T) -> K>(f: F, s: Seq<T>) -> bool {
+    forall |i: int, k1: K, k2: K| #![trigger call_ensures(f, (&s[i],), k1), call_ensures(f, (&s[i],), k2)]
+        0 <= i < s.len() && call_ensures(f, (&s[i],), k1) && call_ensures(f, (&s[i],), k2) ==> k1 == k2
+}
+
+#[cfg(feature = "alloc")]
+pub assume_specification<T: Ord>[ <[T]>::sort ](s: &mut [T])
+    requires
+        // std may panic if `Ord` is not a total order (Rust >= 1.81)
+        super::super::laws_cmp::obeys_cmp::<T>(),
+    ensures
+        final(s)@.len() == old(s)@.len(),
+        final(s)@.to_multiset() == old(s)@.to_multiset(),
+        <T as OrdSpec>::obeys_cmp_spec() ==> sorted_by_le(final(s)@, |a: T, b: T| cmp_le(a, b)),
+;
+
+/// The comparator may be called on any two elements.
+#[cfg(feature = "alloc")]
+pub assume_specification<T, F: FnMut(&T, &T) -> Ordering>[ <[T]>::sort_by::<F> ](s: &mut [T], compare: F)
+    requires
+        forall |i: int, j: int| 0 <= i < old(s)@.len() && 0 <= j < old(s)@.len() ==>
+            call_requires(compare, (#[trigger] &old(s)@[i], #[trigger] &old(s)@[j])),
+        // std may panic if `compare` is not a total order (Rust >= 1.81)
+        cmp_fn_total_on(compare, old(s)@),
+    ensures
+        final(s)@.len() == old(s)@.len(),
+        final(s)@.to_multiset() == old(s)@.to_multiset(),
+        sorted_by_le(final(s)@, |a: T, b: T| compare_le(compare, a, b)),
+;
+
+pub assume_specification<T, F: FnMut(&T, &T) -> Ordering>[ <[T]>::sort_unstable_by::<F> ](s: &mut [T], compare: F)
+    requires
+        forall |i: int, j: int| 0 <= i < old(s)@.len() && 0 <= j < old(s)@.len() ==>
+            call_requires(compare, (#[trigger] &old(s)@[i], #[trigger] &old(s)@[j])),
+        // std may panic if `compare` is not a total order (Rust >= 1.81)
+        cmp_fn_total_on(compare, old(s)@),
+    ensures
+        final(s)@.len() == old(s)@.len(),
+        final(s)@.to_multiset() == old(s)@.to_multiset(),
+        sorted_by_le(final(s)@, |a: T, b: T| compare_le(compare, a, b)),
+;
+
+#[cfg(feature = "alloc")]
+pub assume_specification<T, K: Ord, F: FnMut(&T) -> K>[ <[T]>::sort_by_key::<K, F> ](s: &mut [T], f: F)
+    requires
+        forall |i: int| 0 <= i < old(s)@.len() ==> call_requires(f, (#[trigger] &old(s)@[i],)),
+        // std may panic if the keys' `Ord` is not a total order, or if `f` is not deterministic
+        super::super::laws_cmp::obeys_cmp::<K>(),
+        key_fn_deterministic_on(f, old(s)@),
+    ensures
+        final(s)@.len() == old(s)@.len(),
+        final(s)@.to_multiset() == old(s)@.to_multiset(),
+        <K as OrdSpec>::obeys_cmp_spec() ==> sorted_by_le(final(s)@, |a: T, b: T| key_le(f, a, b)),
+;
+
+pub assume_specification<T, K: Ord, F: FnMut(&T) -> K>[ <[T]>::sort_unstable_by_key::<K, F> ](s: &mut [T], f: F)
+    requires
+        forall |i: int| 0 <= i < old(s)@.len() ==> call_requires(f, (#[trigger] &old(s)@[i],)),
+        // std may panic if the keys' `Ord` is not a total order, or if `f` is not deterministic
+        super::super::laws_cmp::obeys_cmp::<K>(),
+        key_fn_deterministic_on(f, old(s)@),
+    ensures
+        final(s)@.len() == old(s)@.len(),
+        final(s)@.to_multiset() == old(s)@.to_multiset(),
+        <K as OrdSpec>::obeys_cmp_spec() ==> sorted_by_le(final(s)@, |a: T, b: T| key_le(f, a, b)),
+;
 
 } // verus!

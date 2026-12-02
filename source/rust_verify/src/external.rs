@@ -155,10 +155,9 @@ pub(crate) fn get_crate_items<'tcx>(ctxt: &ContextX<'tcx>) -> Result<CrateItems,
         module_path: Some(root_module_path),
         errors: vec![],
         in_impl: None,
-        in_unerased_proxy: false,
     };
     let owner = ctxt.tcx.hir_owner_node(rustc_hir::CRATE_OWNER_ID);
-    visitor.visit_mod(root_module, owner.span(), rustc_hir::def_id::CRATE_MOD_ID);
+    visitor.visit_mod(root_module, owner.span(), rustc_span::def_id::CRATE_MOD_ID);
 
     if visitor.errors.len() > 0 {
         return Err(visitor.errors);
@@ -201,10 +200,6 @@ struct VisitMod<'a, 'tcx> {
     state: VerifState,
     module_path: Option<Path>,
     in_impl: Option<InsideImpl>,
-    /// Inside the erased copy of an item that Verus verifies through its unerased proxy (a
-    /// `const fn`): that copy is external, but its proxy, with the same attributes and body, is
-    /// verified
-    in_unerased_proxy: bool,
 }
 
 impl<'a, 'tcx> rustc_hir::intravisit::Visitor<'tcx> for VisitMod<'a, 'tcx> {
@@ -256,7 +251,6 @@ impl<'a, 'tcx> VisitMod<'a, 'tcx> {
     fn check_unverified_fip_closure(&mut self, e: &'tcx rustc_hir::Expr<'tcx>) {
         if !self.ctxt.cmd_line_args.alloc_check
             || self.state == VerifState::Verify
-            || self.in_unerased_proxy
             || self.ctxt.cmd_line_args.vstd == crate::config::Vstd::IsCore
         {
             return;
@@ -306,7 +300,6 @@ impl<'a, 'tcx> VisitMod<'a, 'tcx> {
             emit_errors_warnings_for_ignored_attrs(
                 self.ctxt,
                 self.state,
-                self.in_unerased_proxy,
                 &eattrs,
                 &mut *self.ctxt.diagnostics.borrow_mut(),
                 &mut self.errors,
@@ -440,11 +433,9 @@ impl<'a, 'tcx> VisitMod<'a, 'tcx> {
         let saved_state = self.state;
         let saved_mod = self.module_path.clone();
         let saved_in_impl = self.in_impl;
-        let saved_in_unerased_proxy = self.in_unerased_proxy;
 
         self.state = state_inside;
         self.in_impl = None;
-        self.in_unerased_proxy |= my_eattrs.uses_unerased_proxy;
 
         match general_item {
             GeneralItem::Item(item) => match item.kind {
@@ -517,7 +508,6 @@ impl<'a, 'tcx> VisitMod<'a, 'tcx> {
         self.state = saved_state;
         self.module_path = saved_mod;
         self.in_impl = saved_in_impl;
-        self.in_unerased_proxy = saved_in_unerased_proxy;
     }
 }
 
@@ -531,7 +521,6 @@ const UNVERIFIED_FIP_HELP: &str = "`#[verifier::fip]` is checked only on what Ve
 fn emit_errors_warnings_for_ignored_attrs<'tcx>(
     ctxt: &ContextX<'tcx>,
     state: VerifState,
-    in_unerased_proxy: bool,
     eattrs: &ExternalAttrs,
     diagnostics: &mut Vec<VirErrAs>,
     errors: &mut Vec<VirErr>,
@@ -546,10 +535,6 @@ fn emit_errors_warnings_for_ignored_attrs<'tcx>(
     if eattrs.internal_get_field_many_variants {
         // The macro sometimes outputs this attribute together with 'external' for the purpose
         // of some diagnostics. We thus want to ignore it.
-        return;
-    }
-
-    if eattrs.uses_unerased_proxy {
         return;
     }
 
@@ -578,7 +563,7 @@ fn emit_errors_warnings_for_ignored_attrs<'tcx>(
         // would claim checks that do not happen
         let external = eattrs.external || state == VerifState::External;
         let ignored = state == VerifState::Default && !opts_in_to_verus(&eattrs);
-        if ctxt.cmd_line_args.alloc_check && !in_unerased_proxy && (external || ignored) {
+        if ctxt.cmd_line_args.alloc_check && (external || ignored) {
             let msg = if external {
                 format!(
                     "-V alloc-check: `{}` is on a function that is marked external (or is inside an external module, impl, trait or function, or an `external_body` function), so it would not be checked as fully in-place",

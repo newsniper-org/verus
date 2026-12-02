@@ -15,6 +15,15 @@ pub trait ExCopy: Clone {
     type ExternalTraitSpecificationFor: core::marker::Copy;
 }
 
+// The safety obligation of `TrivialClone` (that `clone` is equivalent to a copy)
+// is special-cased internally by Verus:
+// for each `TrivialClone` impl, Verus adds `ensures ret == self`
+// to the corresponding `Clone::clone` implementation.
+#[verifier::external_trait_specification]
+pub unsafe trait ExTrivialClone: Clone {
+    type ExternalTraitSpecificationFor: core::clone::TrivialClone;
+}
+
 /*
 #[verifier::external_fn_specification]
 pub fn ex_clone_clone_from<T: Clone>(a: &mut T, b: &T)
@@ -24,6 +33,7 @@ pub fn ex_clone_clone_from<T: Clone>(a: &mut T, b: &T)
 */
 
 /// Sum of the `allocates` bounds of cloning the first `n` elements (for `-V alloc-check`)
+#[verifier::prophetic]
 pub open spec fn seq_clone_allocates<T: Clone>(s: Seq<T>, n: nat) -> int
     decreases n,
 {
@@ -47,6 +57,7 @@ pub broadcast proof fn lemma_seq_clone_allocates_zero<T: Clone>(s: Seq<T>, n: na
 }
 
 /// Sum of the `deallocates` bounds of cloning the first `n` elements (for `-V alloc-check`)
+#[verifier::prophetic]
 pub open spec fn seq_clone_deallocations<T: Clone>(s: Seq<T>, n: nat) -> int
     decreases n,
 {

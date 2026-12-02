@@ -739,8 +739,8 @@ test_verify_one_file! {
     } => Err(err) => assert_fails(err, 1)
 }
 
-test_verify_one_file! {
-    #[test] bare_ops_disallowed verus_code! {
+test_verify_one_file_with_options! {
+    #[test] bare_ops_disallowed ["--allow-hand-written-internal-attrs"] => verus_code! {
         #[verus::internal(verus_macro)]
         #[verus::internal(spec)]
         fn op_minus(x: i8) -> i8 { -x }
@@ -757,4 +757,41 @@ test_verify_one_file! {
         "bare division operator (/) in ghost code; it is expected that (/) is translated by the verus macro",
         "bare modulo operator (%) in ghost code; it is expected that (%) is translated by the verus macro",
     ])
+}
+
+test_verify_one_file! {
+    #[test] bool_ineqs verus_code! {
+        fn test_lt() {
+            let x = (true < true); assert(x == false);
+            let x = (false < true); assert(x == true);
+            let x = (true < false); assert(x == false);
+            let x = (false < false); assert(x == false);
+        }
+
+        fn test_le() {
+            let x = (true <= true); assert(x == true);
+            let x = (false <= true); assert(x == true);
+            let x = (true <= false); assert(x == false);
+            let x = (false <= false); assert(x == true);
+        }
+
+        fn test_gt() {
+            let x = (true > true); assert(x == false);
+            let x = (false > true); assert(x == false);
+            let x = (true > false); assert(x == true);
+            let x = (false > false); assert(x == false);
+        }
+
+        fn test_ge() {
+            let x = (true >= true); assert(x == true);
+            let x = (false >= true); assert(x == false);
+            let x = (true >= false); assert(x == true);
+            let x = (false >= false); assert(x == true);
+        }
+
+        fn test_ge_ref() {
+            let x = (&true >= &true); assert(x == true);
+        }
+
+    } => Ok(())
 }

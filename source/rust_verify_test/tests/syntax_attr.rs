@@ -736,6 +736,47 @@ test_verify_one_file! {
     } => Err(err) => assert_vir_error_msg(err, "in the compiled program, `f` here resolves to `call::f`, not to `f` (declared with `#[verus_spec(with ...)]`)")
 }
 
+test_verify_one_file_with_options! {
+    #[test] test_proof_with_callee_incremental ["--incremental"] => code!{
+        // With incremental compilation, rustc sets the parent of item spans,
+        // so the spans of `f` and `_VERUS_VERIFIED_f` differ in their parent field
+        #[verus_verify]
+        struct S { x: u64 }
+
+        #[verus_verify]
+        impl S {
+            #[verus_spec(
+                with Tracked(perm): Tracked<&mut u64>
+                requires old(self).x < 10,
+            )]
+            fn write(&mut self, v: u64) {
+                self.x = 1;
+            }
+
+            #[verus_spec(
+                with Tracked(perm): Tracked<&mut u64>
+                requires old(self).x < 10,
+            )]
+            fn caller(&mut self) {
+                proof_with!(Tracked(perm));
+                self.write(3);
+            }
+        }
+
+        #[verus_spec(r =>
+            with Ghost(g): Ghost<u8>
+            ensures r == 1
+        )]
+        pub fn f(x: u8) -> u8 { 1 }
+
+        #[verus_spec(r => ensures r == 1)]
+        pub fn call() -> u8 {
+            proof_with!{Ghost(0u8)}
+            f(7)
+        }
+    } => Ok(())
+}
+
 test_verify_one_file! {
     #[test] test_proof_with_callee_ghost_arg_fixes_generic code!{
         use vstd::prelude::*;
@@ -1231,6 +1272,119 @@ test_verify_one_file! {
 }
 
 test_verify_one_file! {
+    #[test] test_const_fn_with_ghost_direct_call code!{
+        use vstd::prelude::*;
+        #[verus_spec(with Ghost(g): Ghost<u8>)]
+        pub const fn f(x: u8) -> u8 { x }
+
+        #[verus_spec]
+        pub fn direct() {
+            let _r = f(3); // FAILS
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file! {
+    #[test] test_proof_with_callee_in_const_fn_compiled_typing code!{
+        use vstd::prelude::*;
+        // (fork) `v`'s type is written in the exec code: if only the proof block decided it
+        // (`v: u8` in `_VERUS_VERIFIED_f`, but `v: i32` in the compiled `f`), the compiled program
+        // would run code that was not verified, which the fork rejects (see the `_mismatch` test)
+        #[verus_spec(r => with Ghost(g): Ghost<u8>)]
+        pub const fn f() -> usize {
+            let v: u8 = 0;
+            proof!{
+                let x: u8 = v;
+                let _y: u8 = g@; // The executable copy must erase this ghost input reference
+            }
+            if !v > 0 { 1 } else { 2 }
+        }
+
+        #[verus_spec]
+        pub const fn g() -> usize {
+            proof_with!{Ghost(0u8)}
+            f()
+        }
+
+        #[verus_spec(ensures true)]
+        pub const K: usize = g();
+
+        // Const evaluation of `K` runs the compiled `f` (whose ghost input is erased), which
+        // returns 1, as the verified one does
+        #[verus_spec(r => ensures r == 1)]
+        pub fn check() -> usize {
+            let a = [0u8; K];
+            a.len()
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // (fork) upstream's version of the test above: only the proof block decides `v`'s type, so
+    // the verified `f` returns 1 and the compiled one, which const evaluation runs, 2
+    #[test] test_proof_with_callee_in_const_fn_compiled_typing_mismatch code!{
+        use vstd::prelude::*;
+        #[verus_spec(r => with Ghost(g): Ghost<u8>)]
+        pub const fn f() -> usize {
+            let v = 0;
+            proof!{
+                let x: u8 = v;
+                let _y: u8 = g@;
+            }
+            if !v > 0 { 1 } else { 2 }
+        }
+
+        #[verus_spec]
+        pub const fn g() -> usize {
+            proof_with!{Ghost(0u8)}
+            f()
+        }
+
+        #[verus_spec(ensures true)]
+        pub const K: usize = g();
+    } => Err(err) => assert_vir_error_msg(err, "has type `i32` in the compiled program, but `u8` in the verified program")
+}
+
+test_verify_crates! {
+    #[test] test_proof_with_callee_in_const_fn_ghost_outputs_cross_crate [
+        "a" => code! {
+            use vstd::prelude::*;
+
+            #[verus_spec(r =>
+                with Ghost(g): Ghost<u8> -> out: (Ghost<u8>, Ghost<u8>)
+                ensures r == 2, out.0@ == g, out.1@ == g
+            )]
+            pub const fn f() -> usize {
+                proof_with!{|= (Ghost(g), Ghost(g))}
+                2
+            }
+        },
+        "b" => code! {
+            use vstd::prelude::*;
+
+            #[verus_spec(r => ensures r == 2)]
+            pub const fn g() -> usize {
+                // Ignoring outputs exercises erasure of the tuple returned by the verified call
+                { proof_with!{Ghost(0u8)} a::f(); }
+                proof_with!{Ghost(5u8) => (Ghost(o1), Ghost(o2))}
+                let r = a::f();
+                proof!{ assert(o1 == 5 && o2 == 5); }
+                r
+            }
+
+            #[verus_spec(ensures true)]
+            pub const K: usize = g();
+
+            #[verus_spec(r => ensures r == 2)]
+            pub fn check() -> usize {
+                let a = [0u8; K];
+                a.len()
+            }
+        },
+    ] => Ok(())
+}
+
+test_verify_one_file! {
     #[test] test_impl_method code!{
         use vstd::prelude::*;
 
@@ -1387,14 +1541,26 @@ test_verify_one_file! {
             const C: usize = Self::B + 1;
         }
 
+        #[verus_verify]
+        trait HasValue {
+            const VALUE: usize;
+        }
+
+        #[verus_verify]
+        impl HasValue for u8 {
+            const VALUE: usize = 3 + 4;
+        }
+
          #[verus_spec(ensures true)]
         fn test() {
             let v = X::C;
+            let trait_value = <u8 as HasValue>::VALUE;
             proof! {
                 assert(v == 3);
                 assert(X::A == 1);
                 assert(X::B == 2);
                 assert(X::C == 3);
+                assert(trait_value == 7);
             }
         }
     } => Ok(())
@@ -1575,6 +1741,35 @@ test_verify_one_file! {
 }
 
 test_verify_one_file! {
+    // Several extra outputs make the function return the tuple `(ret, (y, z))`,
+    // which the tuple a `|=` clause supplies and the tuple pattern a `=>`
+    // clause binds match directly.
+    #[test] test_verus_spec_with_multiple_extra_outputs code!{
+        use vstd::prelude::*;
+
+        #[verus_spec(ret =>
+            with -> y: Ghost<u8>, z: Ghost<u32>
+            ensures ret == 1u64, y@ == 3u8, z@ == 2u32,
+        )]
+        fn test() -> u64 {
+            proof_with!{|= (Ghost(3u8), Ghost(2u32))}
+            1
+        }
+
+        #[verus_spec]
+        fn call_test() {
+            proof_with!{=> (Ghost(y), Ghost(z))}
+            let r = test();
+            proof!{
+                assert(r == 1);
+                assert(y == 3);
+                assert(z == 2);
+            }
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
     #[test] test_verus_verify_external_type_specification code!{
         #[verus_verify(external)]
         struct MyExtStruct<T> { t: T }
@@ -1698,8 +1893,6 @@ test_verify_one_file! {
 
 test_verify_one_file! {
     #[test] test_skip_desugar_loop_with_external_body code!{
-        use vstd::prelude::*;
-
         #[verus_verify]
         struct A;
 
@@ -1714,9 +1907,46 @@ test_verify_one_file! {
         #[verus_spec(ensures false)]
         fn test_for_loop()
         {
+            fn child() {
+                for _ in 0..1 {}
+            }
+            const C: fn() = || {
+                for _ in 0..1 {}
+            };
+            static S: fn() = || {
+                for _ in 0..1 {}
+            };
+
             let a = A;
             for i in a
             {
+            }
+            child();
+            C();
+            S();
+        }
+
+        #[verus_spec]
+        fn checked_parent() {
+            struct Local;
+
+            #[verifier::external]
+            impl Local {
+                fn ignored() {
+                    for _ in 0..1 {}
+                }
+            }
+
+            impl Local {
+                #[verus_spec(r => ensures r == 7)]
+                fn seven() -> u64 {
+                    7
+                }
+            }
+
+            let seven = Local::seven();
+            proof! {
+                assert(seven == 7);
             }
         }
     } => Ok(())
@@ -2150,5 +2380,31 @@ test_verify_one_file! {
         impl B for S {
             const N: u64 = f();
         }
-    } => Err(err) => assert_vir_error_msg(err, "Verus does not support const items in traits, except for")
+    } => Err(err) => assert_vir_error_msg(err, "cannot use function `test_crate::f` which is ignored")
+}
+
+test_verify_one_file! {
+    // (since upstream #3269 a trait impl's const is erased in full, with no proxy, and its body
+    // is checked like any other const's)
+    #[test] test_trait_impl_item_const_body_checked code!{
+        use vstd::prelude::*;
+
+        #[verus_spec(r => ensures r == 3)]
+        pub const fn f() -> u64 {
+            3
+        }
+
+        #[verus_verify]
+        pub trait B {
+            const N: u64;
+        }
+
+        #[verus_verify]
+        pub struct S;
+
+        #[verus_verify]
+        impl B for S {
+            const N: u64 = f();
+        }
+    } => Err(err) => assert_vir_error_msg(err, "cannot call function `test_crate::f` with mode exec")
 }

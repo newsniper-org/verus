@@ -53,7 +53,7 @@ The file `rustc_mir_build/src/thir/cx/expr.rs` is particularly useful.
 */
 
 use crate::attributes::{
-    Attr, GhostBlockAttr, get_ghost_block_opt, get_proof_note_annotation, get_trigger,
+    Attr, GhostBlockAttr, get_ghost_block_opt, get_mode, get_proof_note_annotation, get_trigger,
     get_var_mode, parse_attrs, parse_attrs_opt,
 };
 use crate::context::{BodyCtxt, Context, HeaderSetting};
@@ -68,8 +68,8 @@ use crate::rust_to_vir_base::{
 use crate::rust_to_vir_ctor::{resolve_braces_ctor, resolve_ctor};
 use crate::util::{err_span, slice_vec_map_result, vec_map_result};
 use crate::verus_items::{
-    self, CompilableOprItem, DummyCaptureItem, InvariantItem, OpenAtomicUpdateItem,
-    OpenInvariantBlockItem, RustItem, SpecGhostTrackedItem, UnaryOpItem, VerusItem, VstdItem,
+    self, CompilableOprItem, DummyCaptureItem, OpenAtomicUpdateItem, OpenInvariantBlockItem,
+    RustItem, SpecGhostTrackedItem, UnaryOpItem, VerusItem,
 };
 use crate::{internal_err_unless, unsupported_err, unsupported_err_unless};
 use air::ast::Binder;
@@ -210,7 +210,7 @@ impl ExprOrPlace {
                 let rk = if bctx.is_copy(ty) {
                     vir::ast::ReadKind::Copy
                 } else {
-                    vir::ast::ReadKind::Move
+                    vir::ast::ReadKind::Move(bctx.is_proof_to_exec_move_okay(ty))
                 };
                 let rk = UnfinalizedReadKind {
                     preliminary_kind: rk,
@@ -815,6 +815,12 @@ pub(crate) fn pattern_to_vir<'tcx>(
                     vir_pat = bctx.spanned_typed_new(pat.span, &typ, x);
                 };
             }
+            PatAdjust::OverloadedDeref if adjust.source.is_box() => {
+                // Implicit deref pattern on `Box`
+                // (e.g., `Some(Path::Inwards)` matching an `Option<Box<Path>>`).
+                // Like explicit `deref!(p)` patterns on `Box` (see `PatKind::Deref` below),
+                // this is transparent in VIR.
+            }
             PatAdjust::OverloadedDeref => {
                 unsupported_err!(pat.span, "overloaded deref in pattern");
             }
@@ -872,12 +878,14 @@ pub(crate) fn pattern_to_vir_unadjusted<'tcx>(
             pat_typ = actual_pat_typ;
 
             let name = local_to_var(x, canonical.local_id);
+            let node_type = bctx.types.node_type(pat.hir_id);
             let binding = vir::ast::PatternBinding {
                 name,
                 user_mut: Some(mutable),
                 by_ref: vir_by_ref,
                 typ: var_typ.clone(),
-                copy: bctx.is_copy(bctx.types.node_type(pat.hir_id)),
+                copy: bctx.is_copy(node_type),
+                move_exec_to_proof_okay: bctx.is_proof_to_exec_move_okay(node_type),
             };
             match subpat {
                 None => PatternX::Var(binding),
@@ -1051,6 +1059,9 @@ pub(crate) fn pattern_to_vir_unadjusted<'tcx>(
             // `deref!(p)` through a `Box`, `Rc` or `Arc` (what `box p` patterns did before Rust
             // 1.100 removed them): these pointers are transparent in VIR, so the pattern is the
             // inner one; other deref patterns are not supported
+            // (fork: upstream accepts `Box` only; `Rc` and `Arc` are a documented fork extension,
+            // see docs/guide/src/fork-changes.md. Implicit deref patterns, `PatAdjust::OverloadedDeref`
+            // above, are still `Box` only, as upstream has them.)
             let mut t = &pat_typ;
             loop {
                 match &**t {
@@ -1507,10 +1518,13 @@ pub(crate) fn check_proof_with_callee<'tcx>(
         ));
     };
     // `f` and `_VERUS_VERIFIED_f` are generated from the same item,
-    // with the same parent and the same identifier span
+    // with the same parent and the same identifier span.
+    // (Ignore the spans' parent field, which, in incremental compilation,
+    // is set to the item that contains the span, i.e. to `f` or `_VERUS_VERIFIED_f` itself.)
+    let ident_span = |id| tcx.def_ident_span(id).map(|s| s.with_parent(None));
     if tcx.item_name(compiled_id).as_str() != compiled_name
         || tcx.opt_parent(compiled_id) != tcx.opt_parent(ver_id)
-        || tcx.def_ident_span(compiled_id) != tcx.def_ident_span(ver_id)
+        || ident_span(compiled_id) != ident_span(ver_id)
     {
         return err(format!(
             "in the compiled program, `{compiled_name}` here resolves to `{}`, not to `{expected}` (declared with `#[verus_spec(with ...)]`)",
@@ -1577,44 +1591,17 @@ fn malformed_inv_block_err<'tcx, X>(expr: &Expr<'tcx>) -> Result<X, VirErr> {
     )
 }
 
-pub(crate) fn is_spend_open_invariant_credit_call(
-    verus_items: &verus_items::VerusItems,
-    spend_stmt: &Stmt,
-) -> bool {
-    match spend_stmt.kind {
-        StmtKind::Semi(Expr {
-            kind:
-                ExprKind::Call(
-                    Expr {
-                        kind:
-                            ExprKind::Path(QPath::Resolved(
-                                None,
-                                rustc_hir::Path { res: Res::Def(_, fun_id), .. },
-                            )),
-                        ..
-                    },
-                    [Expr { .. }],
-                ),
-            ..
-        }) => match verus_items.id_to_name.get(&fun_id) {
-            Some(&VerusItem::Vstd(
-                VstdItem::Invariant(InvariantItem::SpendOpenInvariantCredit),
-                _,
-            )) => true,
-            Some(&VerusItem::Vstd(
-                VstdItem::Invariant(InvariantItem::SpendOpenInvariantCreditInProof),
-                _,
-            )) => true,
-            _ => false,
-        },
-        _ => false,
-    }
-}
-
 pub(crate) fn invariant_block_open<'a>(
     verus_items: &verus_items::VerusItems,
     open_stmt: &'a Stmt,
-) -> Option<(HirId, HirId, &'a rustc_hir::Pat<'a>, &'a rustc_hir::Expr<'a>, InvAtomicity)> {
+) -> Option<(
+    HirId,
+    HirId,
+    &'a rustc_hir::Pat<'a>,
+    &'a rustc_hir::Expr<'a>,
+    &'a rustc_hir::Expr<'a>,
+    InvAtomicity,
+)> {
     match open_stmt.kind {
         StmtKind::Let(LetStmt {
             pat:
@@ -1663,7 +1650,7 @@ pub(crate) fn invariant_block_open<'a>(
                                     )),
                                 ..
                             },
-                            [arg],
+                            [credit_arg, inv_arg],
                         ),
                     ..
                 }),
@@ -1683,7 +1670,7 @@ pub(crate) fn invariant_block_open<'a>(
                 }
             };
 
-            Some((*guard_hir, *inner_hir, inner_pat, arg, atomicity))
+            Some((*guard_hir, *inner_hir, inner_pat, credit_arg, inv_arg, atomicity))
         }
         _ => {
             dbg!(&open_stmt);
@@ -1759,20 +1746,15 @@ fn invariant_block_to_vir<'tcx>(
         _ => panic!("invariant_block_to_vir called with non-Body expression"),
     };
 
-    if body.stmts.len() != 4 || body.expr.is_some() {
+    if body.stmts.len() != 3 || body.expr.is_some() {
         return malformed_inv_block_err(expr);
     }
 
-    let spend_stmt = &body.stmts[0];
-    let open_stmt = &body.stmts[1];
-    let mid_stmt = &body.stmts[2];
-    let close_stmt = &body.stmts[3];
+    let open_stmt = &body.stmts[0];
+    let mid_stmt = &body.stmts[1];
+    let close_stmt = &body.stmts[2];
 
-    if !is_spend_open_invariant_credit_call(&bctx.ctxt.verus_items, spend_stmt) {
-        return malformed_inv_block_err(expr);
-    }
-
-    let (guard_hir, inner_hir, inner_pat, inv_arg, atomicity) = {
+    let (guard_hir, inner_hir, inner_pat, credit_arg, inv_arg, atomicity) = {
         if let Some(block_open) = invariant_block_open(&bctx.ctxt.verus_items, open_stmt) {
             block_open
         } else {
@@ -1831,7 +1813,8 @@ fn invariant_block_to_vir<'tcx>(
         );
     }
 
-    let vir_arg = expr_to_vir_consume(bctx, &inv_arg)?;
+    let vir_credit_arg = expr_to_vir_consume(bctx, &credit_arg)?;
+    let vir_inv_arg = expr_to_vir_consume(bctx, &inv_arg)?;
 
     let name = pat_to_var(inner_pat)?;
     let inner_ty = typ_of_node_unadjusted(bctx, inner_pat.span, &inner_hir)?;
@@ -1840,14 +1823,12 @@ fn invariant_block_to_vir<'tcx>(
     let mid_exp = bctx.spanned_typed_new(
         mid_stmt.span,
         &typ_of_node_unadjusted(bctx, expr.span, &expr.hir_id)?,
-        ExprX::OpenInvariant(vir_arg, vir_binder, vir_body, atomicity),
+        ExprX::OpenInvariant(vir_credit_arg, vir_inv_arg, vir_binder, vir_body, atomicity),
     );
-    let spend_stmt_vir = stmt_to_vir(&bctx, spend_stmt)
-        .expect("could not convert spend_open_invariant_credit call to vir");
     Ok(ExprOrPlace::Expr(bctx.spanned_typed_new(
         expr.span,
         &typ_of_node_unadjusted(bctx, expr.span, &expr.hir_id)?,
-        ExprX::Block(Arc::new(spend_stmt_vir), Some(mid_exp)),
+        ExprX::Block(Arc::new(vec![]), Some(mid_exp)),
     )))
 }
 
@@ -2322,6 +2303,27 @@ pub(crate) fn expr_to_vir_with_adjustments<'tcx>(
                 }
                 _ => remove_decoration_typs_for_unsizing(bctx.ctxt.tcx, ty1, ty2),
             };
+            // A `dyn Trait + Send` to `dyn Trait` coercion drops only auto-trait bounds: the
+            // value is the same, and only the type changes (the auto-trait decorations, see
+            // `TypDecoration::AutoTrait`). Emitting `ToDyn` here would re-box an already-boxed
+            // value and lose every fact about it (cf. the no-op case above); the spec functions
+            // of `Trait` agree on the two types (`traits::dyn_auto_trait_spec_fn_axioms`).
+            if let (TyKind::Dynamic(_, _), TyKind::Dynamic(_, _)) = (tyr1.kind(), tyr2.kind()) {
+                let v1 = bctx.mid_ty_to_vir(expr.span, &tyr1)?;
+                let v2 = bctx.mid_ty_to_vir(expr.span, &tyr2)?;
+                if vir::ast_util::types_equal(
+                    &vir::ast_util::undecorate_auto_traits(&v1),
+                    &vir::ast_util::undecorate_auto_traits(&v2),
+                ) {
+                    let e = arg.consume(bctx, ty1);
+                    let typ = bctx.mid_ty_to_vir(expr.span, &ty2)?;
+                    return Ok(ExprOrPlace::Expr(vir::ast::SpannedTyped::new(
+                        &e.span,
+                        &typ,
+                        e.x.clone(),
+                    )));
+                }
+            }
             let op = match (tyr1.kind(), tyr2.kind()) {
                 (_, TyKind::Dynamic(preds, _)) => {
                     let vir_ty = bctx.mid_ty_to_vir(expr.span, &tyr1)?;
@@ -3676,13 +3678,10 @@ pub(crate) fn expr_to_vir_innermost<'tcx>(
                 }
             }
         }
-        // This a desugered `await` expression
-        ExprKind::Match(
-            Expr { hir_id: _, kind: ExprKind::Call(_expr, call_args), span: _ },
-            _arms,
-            rustc_hir::MatchSource::AwaitDesugar,
-        ) => {
-            let vir_expr = expr_to_vir_consume(bctx, &call_args[0])?;
+        // This is a desugared `await` expression: `match IntoFuture::into_future(x) { ... }`.
+        // Keep the `into_future` call so that the awaited future is the one it returns.
+        ExprKind::Match(into_future, _arms, rustc_hir::MatchSource::AwaitDesugar) => {
+            let vir_expr = expr_to_vir_consume(bctx, into_future)?;
             mk_expr(ExprX::Await(vir_expr))
         }
         ExprKind::Match(expr, arms, _match_source) => {
@@ -4350,7 +4349,13 @@ fn binopkind_to_binaryop_inner<'tcx>(
         let lhs_inner_ty = maybe_strip_shared_ref(lhs_ty);
         let rhs_inner_ty = maybe_strip_shared_ref(rhs_ty);
         let d0b = if bctx.in_ghost { Div0Behavior::Allow } else { Div0Behavior::Error };
+        let is_bool = ty_is_bool_or_ref_bool(lhs_inner_ty);
         let vop = match op {
+            BinOpKind::Le if is_bool => BinaryOp::BoolInequality(InequalityOp::Le),
+            BinOpKind::Ge if is_bool => BinaryOp::BoolInequality(InequalityOp::Ge),
+            BinOpKind::Lt if is_bool => BinaryOp::BoolInequality(InequalityOp::Lt),
+            BinOpKind::Gt if is_bool => BinaryOp::BoolInequality(InequalityOp::Gt),
+
             BinOpKind::Le => BinaryOp::Inequality(InequalityOp::Le),
             BinOpKind::Ge => BinaryOp::Inequality(InequalityOp::Ge),
             BinOpKind::Lt => BinaryOp::Inequality(InequalityOp::Lt),
@@ -4690,6 +4695,9 @@ fn unwrap_parameter_to_vir<'tcx>(
             erasure_info.direct_var_modes.push((hir_id1, mode));
             erasure_info.direct_var_modes.push((hir_id2, mode));
             erasure_info.direct_var_modes.push((hir_id_y, Mode::Exec));
+            if mode != Mode::Exec {
+                erasure_info.ghost_param_binders.push(hir_id1);
+            }
             erasure_info.resolved_calls.push((
                 hir_id_get,
                 stmt2.span.data(),
@@ -4764,22 +4772,39 @@ pub(crate) fn stmt_to_vir<'tcx>(
                     ItemKind::Use(..) | ItemKind::Macro(..) => {
                         return Ok(vec![]);
                     }
-                    ItemKind::Struct(..) | ItemKind::Enum(..) => {
-                        // Nested datatypes are handled elsewhere as standalone items
-                        // It doesn't matter that they also appear here as statements
-                        return Ok(vec![]);
+                    // Ghost code is erased for compilation, but an impl there can still change
+                    // how the verified program resolves calls. Reject impl and static items.
+                    ItemKind::Impl(..) | ItemKind::Static(..) if bctx.in_ghost => {
+                        unsupported_err!(stmt.span, "impl or static items in ghost code", stmt)
                     }
-                    ItemKind::Fn { .. } | ItemKind::Const(..) => {
-                        if bctx.in_tactic {
-                            // its body would be checked on its own, outside the tactic block, so
-                            // it could assume what the script may not
-                            return err_span(
-                                stmt.span,
-                                "functions and constants may not be declared in a `by(tactic)` script",
-                            );
-                        }
-                        // Nested functions and constants are handled elsewhere as standalone items
-                        // It doesn't matter that they also appear here as statements
+                    // An exec fn is compiled, so it cannot appear in ghost code. Its body is
+                    // checked as exec code, so an impl or static inside it could change how
+                    // the verified program resolves calls.
+                    ItemKind::Fn { .. }
+                        if bctx.in_ghost
+                            && !vattrs.external_fn_specification
+                            && get_mode(Mode::Exec, attrs) == Mode::Exec =>
+                    {
+                        unsupported_err!(stmt.span, "exec fn items in ghost code", stmt)
+                    }
+                    // A function or constant declared in a `by(tactic)` script: its body would be
+                    // checked on its own, outside the tactic block, so it could assume what the
+                    // script may not. (A script is ghost code, `in_tactic` implies `in_ghost`, so
+                    // impl and static items there are already rejected above.)
+                    ItemKind::Fn { .. } | ItemKind::Const(..) if bctx.in_tactic => {
+                        return err_span(
+                            stmt.span,
+                            "functions and constants may not be declared in a `by(tactic)` script",
+                        );
+                    }
+                    ItemKind::Struct(..)
+                    | ItemKind::Enum(..)
+                    | ItemKind::Fn { .. }
+                    | ItemKind::Const(..)
+                    | ItemKind::Impl(..)
+                    | ItemKind::Static(..) => {
+                        // Nested items are translated and checked independently as standalone items.
+                        // Their declarations do not need a statement-level VIR representation.
                         return Ok(vec![]);
                     }
                     _ => {
@@ -4842,7 +4867,7 @@ pub(crate) fn is_ignorable_dummy_capture_operation<'tcx>(
     expr: &Expr<'tcx>,
 ) -> bool {
     match &expr.kind {
-        ExprKind::Call(fun, _) => match &fun.kind {
+        ExprKind::Call(fun, args) => match &fun.kind {
             ExprKind::Path(QPath::Resolved(
                 None,
                 rustc_hir::Path { res: Res::Def(_, fun_id), .. },
@@ -4853,7 +4878,10 @@ pub(crate) fn is_ignorable_dummy_capture_operation<'tcx>(
                     Some(VerusItem::DummyCapture(
                         DummyCaptureItem::New | DummyCaptureItem::Consume
                     ))
-                )
+                ) && args.iter().all(|arg| match &arg.kind {
+                    ExprKind::Path(QPath::Resolved(None, p)) => matches!(p.res, Res::Local(_)),
+                    _ => false,
+                })
             }
             _ => false,
         },
@@ -5485,7 +5513,11 @@ fn ctor_tail_get_taken_fields<'tcx>(
             TypingEnv::post_analysis(bctx.ctxt.tcx, bctx.fun_id),
             field_def.ty(bctx.ctxt.tcx, args),
         );
-        let rk = if bctx.is_copy(ty) { vir::ast::ReadKind::Copy } else { vir::ast::ReadKind::Move };
+        let rk = if bctx.is_copy(ty) {
+            vir::ast::ReadKind::Copy
+        } else {
+            vir::ast::ReadKind::Move(bctx.is_proof_to_exec_move_okay(ty))
+        };
         let rk = UnfinalizedReadKind { preliminary_kind: rk, id: bctx.ctxt.unique_read_kind_id() };
         let ident = field_ident_from_rust(field_def.name.as_str());
         taken_fields.push((ident, rk));

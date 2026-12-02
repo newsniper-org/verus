@@ -4665,7 +4665,7 @@ test_verify_one_file! {
             // when we support general assoc consts, should be a mode violation:
             const C: u8 = f();
         }
-    } => Err(err) => assert_vir_error_msg(err, "Verus does not support const items in traits, except for")
+    } => Err(err) => assert_vir_error_msg(err, "cannot call function `test_crate::f` with mode exec")
 }
 
 test_verify_one_file! {
@@ -4678,7 +4678,7 @@ test_verify_one_file! {
         impl T for bool {
             const C: u8 = Q;
         }
-    } => Err(err) => assert_vir_error_msg(err, "expected mode")
+    } => Err(err) => assert_vir_error_msg(err, "cannot read const with mode spec")
 }
 
 test_verify_one_file! {
@@ -4692,6 +4692,19 @@ test_verify_one_file! {
             const C: u8 = Q;
         }
     } => Err(err) => assert_vir_error_msg(err, "cannot read const with mode exec")
+}
+
+test_verify_one_file! {
+    #[test] trait_assoc_const5 verus_code! {
+        spec const Q: bool = true;
+        trait T {
+            // implicitly dual exec-spec mode:
+            const C: u8;
+        }
+        impl T for bool {
+            const C: u8 = if Q { 3 } else { 4 };
+        }
+    } => Err(err) => assert_vir_error_msg(err, "cannot read const with mode spec")
 }
 
 test_verify_one_file! {
@@ -4755,7 +4768,7 @@ test_verify_one_file! {
             // implicitly dual exec-spec mode:
             const C: u8 = Q;
         }
-    } => Err(err) => assert_vir_error_msg(err, "expected mode")
+    } => Err(err) => assert_vir_error_msg(err, "cannot read const with mode spec")
 }
 
 test_verify_one_file! {
@@ -5963,10 +5976,13 @@ test_verify_one_file_with_options! {
     } => Err(err) => assert_vir_error_msg(err, "with --no-cheating, an impl of")
 }
 
-test_verify_one_file! {
+test_verify_one_file_with_options! {
     // `verus!` puts this attribute only on the blanket impl of `external_trait_extension`; on
     // another impl, its items were not verified, but the trait's specifications were used for it
-    #[test] handwritten_external_trait_blanket_rejected verus_code! {
+    // (upstream #3387 rejects every hand-written `verus::internal` attribute first; the option
+    // turns that off, as upstream's own tests of hand-written internal attributes do, so that the
+    // fork's check behind it stays tested)
+    #[test] handwritten_external_trait_blanket_rejected ["--allow-hand-written-internal-attrs"] => verus_code! {
         use vstd::prelude::*;
         pub trait Tr { proof fn lem() ensures false; }
         pub struct J;
@@ -6596,4 +6612,117 @@ test_verify_one_file! {
             assert(q == 2);
         }
     } => Ok(())
+}
+
+test_verify_one_file_with_options! {
+    // what serde's `#[derive(Serialize)]` expands to: `const _: () = { extern crate ..; ; impl .. };`
+    // made by a macro other than verus!, so it carries no Verus attribute; its block of item
+    // statements used to be translated as the const's value ("expected pure mathematical expression")
+    #[test] test_macro_generated_anonymous_const ["--no-external-by-default"] => code! {
+        use vstd::prelude::*;
+        pub trait Ser { fn ser(&self) -> u8; }
+        macro_rules! derive_ser {
+            ($t:ident) => {
+                #[allow(redundant_semicolons)]
+                const _: () = {
+                    #[allow(unused_extern_crates)]
+                    extern crate core as _core;
+                    ;
+                    #[automatically_derived]
+                    impl Ser for $t { fn ser(&self) -> u8 { 7 } }
+                };
+            };
+        }
+        verus! {
+            pub struct A { pub x: u8 }
+            derive_ser!(A);
+            fn test(a: &A) -> (r: u8) ensures r == a.x { a.x }
+        }
+    } => Ok(())
+}
+
+test_verify_one_file_with_options! {
+    // an anonymous const outside verus! whose value is a block with statements
+    #[test] test_anonymous_const_block_outside_verus ["--no-external-by-default"] => code! {
+        use vstd::prelude::*;
+        const _: () = { let x = 1u8; };
+        verus! {
+            fn test() {}
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // a hand-written `const _` inside verus! still has its items verified
+    #[test] test_anonymous_const_items_still_verified verus_code! {
+        trait T1 {
+            fn f(&self) -> (r: u8)
+                ensures
+                    r == 1; // FAILS
+        }
+        struct A;
+        #[allow(redundant_semicolons)]
+        const _: () = {
+            ;
+            impl T1 for A {
+                fn f(&self) -> (r: u8) {
+                    2
+                }
+            }
+        };
+    } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file! {
+    // derive macros (serde, ...) put their impls in `const _: () = { ... };` blocks; two such
+    // blocks used to give their impls the same path ("duplicate specification")
+    #[test] test_impls_in_anonymous_consts verus_code! {
+        trait T1 { fn f(&self) -> u8; }
+        trait T2 { fn g(&self) -> u8; }
+        struct A;
+        const _: () = {
+            impl T1 for A { fn f(&self) -> u8 { 1 } }
+        };
+        const _: () = {
+            impl T2 for A { fn g(&self) -> u8 { 2 } }
+        };
+        fn test(a: &A) {
+            let x = a.f();
+            let y = a.g();
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // items inside `const _` are verified like any other item
+    #[test] test_anonymous_const_items_verified verus_code! {
+        trait T1 {
+            fn f(&self) -> (r: u8)
+                ensures
+                    r == 1; // FAILS
+        }
+        struct A;
+        const _: () = {
+            impl T1 for A {
+                fn f(&self) -> (r: u8) {
+                    2
+                }
+            }
+        };
+    } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file_with_options! {
+    // (fork) an extension spec impl without an `Rhs` argument (`OrdSpecImpl`) for an unverified
+    // impl is rejected with --no-cheating, not a panic of the `Rhs = Self` check
+    #[test] no_cheating_ord_spec_impl_for_derived_ord ["--no-cheating"] => verus_code! {
+        use vstd::prelude::*;
+        use std::cmp::Ordering;
+        #[derive(PartialEq, Eq, PartialOrd, Ord, Structural)]
+        pub struct S(pub u8);
+        impl vstd::std_specs::cmp::OrdSpecImpl for S {
+            open spec fn obeys_cmp_spec() -> bool { true }
+            open spec fn cmp_spec(&self, other: &S) -> Ordering { Ordering::Equal }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "with --no-cheating, this specification is for an impl of")
 }

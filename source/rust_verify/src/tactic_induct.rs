@@ -519,7 +519,6 @@ pub(crate) fn lemma_stubs<'tcx>(
                 ),
                 item_kind: ItemKind::Function,
                 attrs: Arc::new(FunctionAttrsX {
-                    uses_ghost_blocks: true,
                     alloc_checked_crate: ctxt.cmd_line_args.alloc_check,
                     ..Default::default()
                 }),

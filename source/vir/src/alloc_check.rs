@@ -850,6 +850,8 @@ impl<'a> DropGlueCheck<'a> {
             TypX::Decorate(TypDecoration::Box | TypDecoration::Rc | TypDecoration::Arc, _, t) => {
                 self.check(span, t)
             }
+            // `dyn T + Send` (upstream #3534) drops like `dyn T`: the auto traits are only in the type
+            TypX::Decorate(TypDecoration::AutoTrait(..), _, t) => self.check(span, t),
             TypX::Boxed(t) => self.check(span, t),
             TypX::Primitive(Primitive::Ptr | Primitive::Global | Primitive::StrSlice, _) => Ok(()),
             TypX::Primitive(Primitive::Array | Primitive::Slice, ts) => {

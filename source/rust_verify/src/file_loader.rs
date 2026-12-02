@@ -10,8 +10,6 @@ impl FileLoaderClone for RealFileLoader {
     }
 }
 
-use rustc_span::source_map::FileLoader;
-
 /// -V alloc-check: a file loader that records what it reads, by path and a hash of the contents it
 /// gives (each read: a file can be read more than once, and need not give the same contents), so
 /// that what the compilation read can be compared with what the verification read

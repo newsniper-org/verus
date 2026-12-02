@@ -211,7 +211,7 @@ where
         }
     }
 
-    fn fold_predicate<P: crate::rustc_type_ir::PredicateProxy<TyCtxt<'tcx>>>(&mut self, p: P) -> P {
+    fn fold_predicate<P: rustc_type_ir::PredicateProxy<TyCtxt<'tcx>>>(&mut self, p: P) -> P {
         if p.has_vars_bound_at_or_above(self.current_index) { p.super_fold_with(self) } else { p }
     }
 }
@@ -573,6 +573,7 @@ pub(crate) fn get_impl_paths_for_clauses<'tcx>(
                                     _ => {}
                                 }
                             } else if Some(trait_def_id) == tcx.lang_items().sized_trait()
+                                || Some(trait_def_id) == tcx.lang_items().unpin_trait()
                                 || Some(trait_def_id) == tcx.lang_items().meta_sized_trait()
                                 || Some(trait_def_id) == tcx.lang_items().copy_trait()
                                 || Some(trait_def_id) == tcx.lang_items().tuple_trait()
@@ -719,6 +720,51 @@ pub(crate) fn is_tracked_or_ghost_ty<'tcx>(
     }
 }
 
+impl<'tcx> BodyCtxt<'tcx> {
+    /// It's not, in general, safe to move an exec value into a proof context;
+    /// since the move will be erased, rust will insert a drop in the compilation pass.
+    ///
+    /// Example:
+    ///
+    /// ```
+    /// fn test() {
+    ///     {
+    ///         let x = ...;
+    ///         proof {
+    ///             save_in_invariant(x); // tracked move of x
+    ///         }
+    ///     } // Rust drops `x` here, may call drop constructor
+    ///
+    ///     // Do something contradictory with the saved `x` here
+    /// }
+    /// ```
+    ///
+    /// We can, however, allow this in special cases where we know the drop operation is trivial.
+    /// The cases we allow are:
+    ///  - References
+    ///  - Tracked types
+    ///  - All `Copy` types (as these can never have drop glue)
+    ///  - Tuples thereof
+    pub(crate) fn is_proof_to_exec_move_okay(
+        &self,
+        ty: rustc_middle::ty::Ty<'tcx>,
+    ) -> vir::ast::MoveExecToProofOkay {
+        if self.b_is_proof_to_exec_move_okay(ty) {
+            vir::ast::MoveExecToProofOkay::Yes
+        } else {
+            vir::ast::MoveExecToProofOkay::No
+        }
+    }
+
+    pub(crate) fn b_is_proof_to_exec_move_okay(&self, ty: rustc_middle::ty::Ty<'tcx>) -> bool {
+        match ty.kind() {
+            TyKind::Tuple(tys) => tys.iter().all(|t| self.b_is_proof_to_exec_move_okay(t)),
+            TyKind::Ref(_, _, _) => true,
+            _ => is_tracked_or_ghost_ty(&self.ctxt.verus_items, ty).is_some() || self.is_copy(ty),
+        }
+    }
+}
+
 pub(crate) fn mk_visibility<'tcx>(ctxt: &Context<'tcx>, def_id: DefId) -> vir::ast::Visibility {
     mk_visibility_from_vis(ctxt, ctxt.tcx.visibility(def_id))
 }
@@ -861,12 +907,7 @@ pub(crate) fn mid_ty_filter_for_external_impls<'tcx>(
         TyKind::FnDef(..) => true,
         TyKind::Str => true,
 
-        // HACK for now:
-        // See https://github.com/rust-lang/rust/issues/64715
-        // See https://github.com/rust-lang/rust/blob/master/library/core/src/convert/mod.rs
-        // The "impl<T> From<!> for T" causes a real conflict with "impl<T> From<T> for T",
-        // so don't auto-import ! for now.
-        TyKind::Never => false,
+        TyKind::Never => true,
         TyKind::Alias(_, t) => match t.kind {
             AliasTyKind::Opaque { .. } | AliasTyKind::Free { .. } => false,
             AliasTyKind::Projection { def_id } | AliasTyKind::Inherent { def_id } => {
@@ -969,7 +1010,12 @@ pub(crate) fn mid_generics_filter_for_external_impls<'tcx>(
                 polarity: rustc_middle::ty::ClausePolarity::Positive,
             }) => {
                 let trait_def_id = trait_ref.def_id;
-                if !external_info.trait_id_set.contains(&trait_def_id) {
+                // Outside of const contexts, every type implements `Destruct`,
+                // so we don't require it to be declared to Verus.
+                // (Since Rust 1.100, e.g., `impl Iterator for Range<A>` requires `A: [const] Destruct`)
+                if Some(trait_def_id) != tcx.lang_items().destruct_trait()
+                    && !external_info.trait_id_set.contains(&trait_def_id)
+                {
                     return false;
                 }
                 for arg in trait_ref.args.types() {
@@ -999,6 +1045,25 @@ pub(crate) fn mid_generics_filter_for_external_impls<'tcx>(
         }
     }
     true
+}
+
+/// The auto trait (of the standard library) that `def_id` is, if it is one
+fn auto_trait_of<'tcx>(tcx: TyCtxt<'tcx>, def_id: DefId) -> Option<vir::ast::AutoTrait> {
+    use vir::ast::AutoTrait;
+    let is = |d: Option<DefId>| d == Some(def_id);
+    if is(tcx.get_diagnostic_item(rustc_span::sym::Send)) {
+        Some(AutoTrait::Send)
+    } else if is(tcx.lang_items().sync_trait()) {
+        Some(AutoTrait::Sync)
+    } else if is(tcx.lang_items().unpin_trait()) {
+        Some(AutoTrait::Unpin)
+    } else if is(tcx.get_diagnostic_item(rustc_span::sym::unwind_safe_trait)) {
+        Some(AutoTrait::UnwindSafe)
+    } else if is(tcx.get_diagnostic_item(rustc_span::sym::ref_unwind_safe_trait)) {
+        Some(AutoTrait::RefUnwindSafe)
+    } else {
+        None
+    }
 }
 
 // returns VIR Typ and whether Ghost/Tracked was erased from around the outside of the VIR Typ
@@ -1248,7 +1313,7 @@ pub(crate) fn mid_ty_to_vir_ghost<'tcx>(
                     // where-clause bound normalizes to a bare `?0`. Resolve
                     // what we can; if anything is still unresolved, fall
                     // through to the projection representation below.
-                    let norm_value = infcx.deeply_resolve_via_unification_table(norm.value);
+                    let norm_value = infcx.deeply_resolve_ignoring_regions(norm.value);
                     let has_infer = norm_value.walk().into_iter().any(|arg| {
                         if let Some(t) = arg.as_type() {
                             matches!(t.kind(), TyKind::Infer(..))
@@ -1403,16 +1468,35 @@ pub(crate) fn mid_ty_to_vir_ghost<'tcx>(
         }
         TyKind::Dynamic(preds, _) => {
             use rustc_middle::ty::ExistentialPredicate;
-            if preds.len() != 1 {
+            // Auto-trait bounds are part of the type: `dyn Trait + Send` is `dyn Trait` with
+            // the decoration `AutoTrait(Send)` (see `TypDecoration::AutoTrait`), so the two
+            // have different type ids, as they are different types in Rust. Verus does not
+            // otherwise reason about auto traits (as for the auto-trait bounds of generics,
+            // which `check_generic_bound` drops).
+            let mut auto_traits: Vec<vir::ast::AutoTrait> = Vec::new();
+            let mut non_auto = Vec::new();
+            for pred in preds.iter() {
+                match pred.skip_binder() {
+                    ExistentialPredicate::AutoTrait(def_id) => match auto_trait_of(tcx, def_id) {
+                        Some(a) => auto_traits.push(a),
+                        None => unsupported_err!(span, "dyn with this auto trait"),
+                    },
+                    _ => non_auto.push(pred),
+                }
+            }
+            if non_auto.is_empty() {
+                unsupported_err!(span, "dyn without a principal trait");
+            }
+            if non_auto.len() != 1 {
                 unsupported_err!(span, "dyn with more than one trait");
             }
-            if !preds[0].bound_vars().is_empty() {
+            if !non_auto[0].bound_vars().is_empty() {
                 // VIR has no binders: `dyn for<'a> Tr<&'a u8>` would be the same type as
                 // `dyn Tr<&'static u8>`, which rustc tells apart (two impls for them did not
                 // overlap for rustc but did in the model, and `ensures false` verified)
                 unsupported_err!(span, "dyn with a higher-ranked lifetime (`dyn for<'a> ..`)");
             }
-            match preds[0].skip_binder() {
+            let dyn_typ = match non_auto[0].skip_binder() {
                 ExistentialPredicate::Trait(trait_ref) => {
                     let trait_did = trait_ref.def_id;
                     let args = trait_ref.args;
@@ -1433,16 +1517,21 @@ pub(crate) fn mid_ty_to_vir_ghost<'tcx>(
                         None,
                         span,
                     )?;
-                    let typx = TypX::Dyn(trait_path, Arc::new(typ_args), impl_paths);
-                    (Arc::new(typx), false)
+                    Arc::new(TypX::Dyn(trait_path, Arc::new(typ_args), impl_paths))
                 }
                 ExistentialPredicate::Projection(_) => {
                     unsupported_err!(span, "dyn with projections");
                 }
-                ExistentialPredicate::AutoTrait(_def_id) => {
-                    unsupported_err!(span, "dyn with auto-traits");
-                }
+                ExistentialPredicate::AutoTrait(_) => unreachable!(),
+            };
+            // in the order of `AutoTrait`, so that the order in the source does not matter
+            auto_traits.sort();
+            auto_traits.dedup();
+            let mut typ = dyn_typ;
+            for a in auto_traits {
+                typ = Arc::new(TypX::Decorate(TypDecoration::AutoTrait(a), None, typ));
             }
+            (typ, false)
         }
         TyKind::Foreign(..) => unsupported_err!(span, "foreign types"),
         TyKind::FnPtr(..) => unsupported_err!(span, "function pointer types"),
@@ -1484,6 +1573,19 @@ pub(crate) fn mid_ty_to_vir<'tcx>(
     .0)
 }
 
+/// The `DefId` of the item an alias constant refers to
+/// (replacement for `AliasConstKind::opt_def_id`, which was removed in rustc 1.100).
+pub(crate) fn alias_const_def_id<'tcx>(kind: rustc_middle::ty::AliasConstKind<'tcx>) -> DefId {
+    use rustc_middle::ty::AliasConstKind;
+    match kind {
+        AliasConstKind::Projection { def_id }
+        | AliasConstKind::InherentSelf { def_id }
+        | AliasConstKind::InherentImpl { def_id }
+        | AliasConstKind::Free { def_id }
+        | AliasConstKind::Anon { def_id } => def_id,
+    }
+}
+
 pub(crate) fn mid_ty_const_to_vir<'tcx>(
     tcx: TyCtxt<'tcx>,
     span: Option<Span>,
@@ -1492,14 +1594,7 @@ pub(crate) fn mid_ty_const_to_vir<'tcx>(
     let normalized;
     let cnst = match cnst.kind() {
         ConstKind::Alias(IsRigid::No, alias) => {
-            use crate::rustc_type_ir::AliasConstKind as K;
-            let def_id: DefId = match alias.kind {
-                K::Projection { def_id } => def_id.into(),
-                K::InherentSelf { def_id } => def_id.into(),
-                K::InherentImpl { def_id } => def_id.into(),
-                K::Free { def_id } => def_id.into(),
-                K::Anon { def_id } => def_id.into(),
-            };
+            let def_id = alias_const_def_id(alias.kind);
             let typing_env = TypingEnv::post_analysis(tcx, def_id);
             normalized = tcx.normalize_erasing_regions(
                 typing_env,

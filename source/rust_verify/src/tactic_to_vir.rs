@@ -507,6 +507,7 @@ fn check_trigger_args(
                 vir::ast::BinaryOp::Eq(_)
                 | vir::ast::BinaryOp::Ne
                 | vir::ast::BinaryOp::Inequality(_)
+                | vir::ast::BinaryOp::BoolInequality(_)
                 | vir::ast::BinaryOp::BoolXor
                 | vir::ast::BinaryOp::BoolAndNoSC
                 | vir::ast::BinaryOp::BoolOrNoSC,

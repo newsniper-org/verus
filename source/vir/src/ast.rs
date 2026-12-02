@@ -249,6 +249,52 @@ pub enum TypDecoration {
     /// This is done because `*mut T` is represented identically `*const T`,
     /// but neither are represented identically to T.
     ConstPtr,
+    /// An auto-trait bound of a trait object, applied to `dyn T` (or to `dyn T` with other
+    /// auto-trait decorations): `dyn T + Send` is `AutoTrait(Send)` applied to `dyn T`.
+    /// The auto traits are applied in the order of `AutoTrait`, so that `dyn T + Send + Sync`
+    /// and `dyn T + Sync + Send` are the same type, as in Rust. They make the type id of
+    /// `dyn T + Send` differ from that of `dyn T` (so that impls for the two types are kept
+    /// apart); Verus does not otherwise reason about auto traits.
+    AutoTrait(AutoTrait),
+}
+
+impl TypDecoration {
+    /// A number for each decoration, used in names (`dec as u32` before `AutoTrait` had a field)
+    pub fn code(self) -> u32 {
+        match self {
+            TypDecoration::Ref => 0,
+            TypDecoration::Box => 1,
+            TypDecoration::Rc => 2,
+            TypDecoration::Arc => 3,
+            TypDecoration::Ghost => 4,
+            TypDecoration::Tracked => 5,
+            TypDecoration::Never => 6,
+            TypDecoration::ConstPtr => 7,
+            TypDecoration::AutoTrait(a) => 8 + a as u32,
+        }
+    }
+}
+
+/// The auto traits of the standard library, which are the only ones in stable Rust
+#[derive(
+    Copy,
+    Clone,
+    Debug,
+    Serialize,
+    Deserialize,
+    Hash,
+    ToDebugSNode,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord
+)]
+pub enum AutoTrait {
+    Send,
+    Sync,
+    Unpin,
+    UnwindSafe,
+    RefUnwindSafe,
 }
 
 #[derive(
@@ -777,6 +823,8 @@ pub enum BinaryOp {
     Eq(Mode),
     /// not Eq
     Ne,
+    /// inequality on bools (ordered false < true)
+    BoolInequality(InequalityOp),
     /// arithmetic inequality
     Inequality(InequalityOp),
     /// IntRange operations that may require overflow or divide-by-zero checks
@@ -923,6 +971,7 @@ pub struct PatternBinding {
     /// True if the type of this variable is copy.
     /// This is used by resolution analysis; it is meaningless post-simplification.
     pub copy: bool,
+    pub move_exec_to_proof_okay: MoveExecToProofOkay,
 }
 
 /// Patterns for match expressions
@@ -981,7 +1030,7 @@ pub enum PatternX {
 /// Arms of match expressions
 pub type Arm = Arc<Spanned<ArmX>>;
 pub type Arms = Arc<Vec<Arm>>;
-#[derive(Debug, Serialize, Deserialize, ToDebugSNode)]
+#[derive(Debug, Serialize, Deserialize, ToDebugSNode, Clone)]
 pub struct ArmX {
     /// pattern
     pub pattern: Pattern,
@@ -1326,6 +1375,7 @@ pub enum ExprX {
     /// If-else
     If(Expr, Expr, Option<Expr>),
     /// Match (Note: ast_simplify replaces Match with other expressions)
+    /// bool param = assert_irrefutable
     Match(Place, Arms, bool),
     /// Loop (either "while", cond = Some(...), or "loop", cond = None), with invariants
     Loop {
@@ -1343,7 +1393,7 @@ pub enum ExprX {
         source: LoopSource,
     },
     /// Open invariant
-    OpenInvariant(Expr, VarBinder<Typ>, Expr, InvAtomicity),
+    OpenInvariant(Expr, Expr, VarBinder<Typ>, Expr, InvAtomicity),
     /// Open Atomic Update
     TryOpenAtomicUpdate(Expr, VarBinder<Typ>, Expr),
     /// Placeholder expression for the atomic update argument in the atomic function call
@@ -1410,6 +1460,10 @@ pub enum ExprX {
     /// and well-formedness checks, but otherwise has no meaning. The `Old` node is
     /// ignored after these checks are complete.
     Old(Expr),
+    /// Marks an expression that is not allowed to be prophetic.
+    /// The string is a description of the context, used in the error message.
+    /// Like `Old`, this is only used for checks (in modes.rs) and otherwise has no meaning.
+    ForcePureAndNonProphetic(Arc<String>, Expr),
     /// Async await
     Await(Expr),
     /// Used to check that match guards don't mutate the scrutinee, these are used between
@@ -1434,8 +1488,8 @@ pub struct UnfinalizedReadKind {
 /// Spec until mode-checking, whereas the other kinds are distinguished in rust_to_vir.
 #[derive(Debug, Serialize, Deserialize, ToDebugSNode, Clone, Copy)]
 pub enum ReadKind {
-    /// A move.
-    Move,
+    /// A move. bool = is an exec-to-proof move okay
+    Move(MoveExecToProofOkay),
     /// A copy. (Not a move.)
     Copy,
     /// Take a shared borrow (&). (Not a move.)
@@ -1448,6 +1502,12 @@ pub enum ReadKind {
     Spec,
     /// Prophetic spec snapshot. (Not a move.)
     SpecAfterBorrow,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToDebugSNode, Clone, Copy)]
+pub enum MoveExecToProofOkay {
+    Yes,
+    No,
 }
 
 #[derive(Debug, Serialize, Deserialize, ToDebugSNode, Clone, Copy)]
@@ -1677,8 +1737,6 @@ pub enum IsolateBackend {
 pub type FunctionAttrs = Arc<FunctionAttrsX>;
 #[derive(Debug, Serialize, Deserialize, ToDebugSNode, Default, Clone)]
 pub struct FunctionAttrsX {
-    /// Erasure and lifetime checking based on ghost blocks
-    pub uses_ghost_blocks: bool,
     /// Inline spec function for SMT
     pub inline: bool,
     /// Create a global axiom saying forall params, require ==> ensure
@@ -1725,6 +1783,8 @@ pub struct FunctionAttrsX {
     /// Marked with external_body or external_fn_specification
     /// TODO: might be duplicate with https://github.com/verus-lang/verus/pull/1473
     pub is_external_body: bool,
+    /// This function may introduce assumptions when `--no-cheating` is enabled.
+    pub no_cheating_trusted: bool,
     /// Is the function marked unsafe (i.e., with the Rust keyword 'unsafe')
     pub is_unsafe: bool,
     /// Does the exec trait function disallow impls from extending the ensures clause
@@ -1734,6 +1794,10 @@ pub struct FunctionAttrsX {
     pub impls_cannot_extend_spec: bool,
     /// Whether to assume that this function terminates
     pub exec_assume_termination: bool,
+    /// For a trait method impl whose method isn't declared in the trait's Verus spec
+    /// (e.g., an incomplete `external_trait_specification`), assume compatibility
+    /// and treat the impl as a static function rather than erroring
+    pub assume_compatibility_with_trait_spec: bool,
     /// Whether to allow this function to not terminate
     pub exec_allows_no_decreases_clause: bool,
     /// `-V alloc-check`: skip the drop rule for this function (vstd only)
@@ -1778,10 +1842,18 @@ pub struct FunctionAttrsX {
     pub tracked_swap: bool,
     /// Is this function `Option::tracked_take`, which requires special handling
     pub tracked_take_option: bool,
+    /// Is this function `create_open_invariant_credit`, which requires special handling
+    pub create_open_invariant_credit: bool,
     /// Whether the function is an async function
     pub is_async: bool,
     /// Is this a types's drop implementation
     pub is_drop: bool,
+    /// Is this the `clone` method of a `Clone` impl for a type that also implements
+    /// `TrivialClone`? If so, we add the postcondition `ensures ret == self`.
+    pub has_trivial_clone: bool,
+    /// Is this the specification for `Pin::new_unchecked`? Calls to this function
+    /// are subject to extra restrictions (see `pin_new_unchecked.rs`).
+    pub is_pin_new_unchecked: bool,
 }
 
 /// Function specification of its invariant mask
@@ -2126,9 +2198,11 @@ pub struct TraitX {
     // Initially set to None during translation to VIR,
     // then set to Some after all the Function declarations have been processed.
     pub dyn_compatible: Option<Arc<DynCompatible>>,
-    // If this trait has a verifier::external_trait_extension(TSpec via TSpecImpl),
-    // Some((TSpec, TSpecImpl))
-    pub external_trait_extension: Option<(Path, Path)>,
+    // For each verifier::external_trait_extension(TSpec via TSpecImpl) on this trait,
+    // (TSpec, TSpecImpl).
+    // (There may be more than one if there are multiple external_trait_specifications
+    // for this trait, each with its own external_trait_extension.)
+    pub external_trait_extension: Vec<(Path, Path)>,
 }
 
 /// impl<typ_params> trait_name<trait_typ_args[1..]> for trait_typ_args[0] { type name = typ; }
@@ -2167,6 +2241,12 @@ pub struct TraitImplX {
     /// `typ_bounds`, so `typ_bounds` overstates where the impl applies. Such an impl is rejected
     /// (`traits::check_trait_impl_bounds`), or not imported when it is outside `verus!`.
     pub has_auto_trait_bounds: bool,
+    // Not verified by Verus: auto_imported, or declared via assume_specification on its methods
+    pub is_external: bool,
+    // For an impl of an external_trait_extension TSpecImpl:
+    // marked #[verifier::assume_external_impl], allowing the matching impl of T to be unverified
+    pub assume_external_impl: bool,
+    pub is_unsafe: bool,
 }
 
 pub type ModuleReveals = Arc<Spanned<Vec<Fun>>>;

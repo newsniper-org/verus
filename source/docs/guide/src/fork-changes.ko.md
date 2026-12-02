@@ -10,6 +10,15 @@ fork는 업스트림 커밋 `8bf68ee74`(2026-11-02, "Update no-cheating to disal
 that violate the spirit of not cheating", #3392)에서 갈라졌습니다. 변경은 처음에 두 브랜치에서 두 층으로
 만들어졌습니다.
 
+2026-12-02에 업스트림 main(`c012fb033`, 2026-12-01)을 `fip`에 병합했습니다. 감사에서 `8bf68ee74` 이후 업스트림이 고친 건전성
+수정 가운데 약 40개가 `fip`에 없음을 찾았기 때문입니다(`by(compute)`, `HashMap`/`BTreeMap` 키 모델, `await`, ghost 코드로의 이동,
+exec 코드의 `imply`, const 본문, state machine, `subst_exp`, logatom, 알 수 없는 trait의 `unsafe impl`, rustc MIR을 통한 암묵적 drop
+등). 업스트림과 fork가 같은 것을 고친 곳은 더 엄격한 규칙을 남겼습니다(FnDef 공리 가드, `Structural`). 두 규칙은 합쳤습니다.
+`#[verus::trusted]` 범위 안의 `#[verifier::assume_external_impl]` 명세 impl은 `--no-cheating`에서도 감사된 가정으로 봅니다(업스트림
+#2568/#3589). `Structural` 타입에 대해 `#[derive(StructuralEq)]`와 같은 모양으로 손으로 쓴 `PartialEqSpecImpl`은 가정이 아니므로(fork
+규칙) 그 속성이 필요 없습니다. `call_ensures`와 fork의 `call_allocations`/`call_deallocates`/`call_allocates`/`call_deallocations`/
+`call_unwinds`는 prophetic입니다(#3510). `allocated()`와 `deallocated()`는 아닙니다.
+
 | 브랜치 | 당시 툴체인 | 더하는 것 |
 |---|---|---|
 | `fip` | Rust 1.99.1 (업스트림과 같음) | 할당 상한: `allocates` 절, `-V alloc-check`, `-V alloc-check-strict`, vstd의 std 명세에 붙은 상한 |

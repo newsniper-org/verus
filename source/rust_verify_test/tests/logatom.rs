@@ -108,6 +108,7 @@ test_verify_one_file! {
         impl<T> Wrapper<T> {
             fn atomic_method(&self)
                 atomically (atomic_update) {
+                    type PredType,
                     (old: Token) -> (new: Commit<Token>),
                     ensures new@ == old,
                 },
@@ -117,6 +118,9 @@ test_verify_one_file! {
                 });
             }
         }
+
+        #[verifier::reject_recursive_types(T)]
+        struct CheckPred<T>(PredType<T>);
     } => Ok(())
 }
 
@@ -130,6 +134,7 @@ test_verify_one_file! {
 
         fn atomic_ref<'a>(_value: &'a u8)
             atomically (atomic_update) {
+                type PredType,
                 (old: Token) -> (new: Commit<Token>),
                 ensures new@ == old,
             },
@@ -138,7 +143,125 @@ test_verify_one_file! {
                 Tracked(Commit(token))
             });
         }
+
+        struct CheckPred(PredType);
     } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] atomic_function_many_lifetimes
+    verus_code! {
+        use vstd::prelude::*;
+        use vstd::atomic::*;
+
+        tracked struct Token;
+
+        struct Foo<'a>(&'a u32);
+
+        trait Bar<'a> {}
+
+        fn function<'a, 'b, 'c>(
+            _x1: &'a u8,
+            _x2: Foo<'b>,
+            _x3: &dyn Bar<'c>,
+        )
+            atomically (atomic_update) {
+                type PredType,
+                (old: Token) -> (new: Commit<Token>),
+                ensures new@ == old,
+            },
+        {
+            try_open_atomic_update!(atomic_update, token => {
+                Tracked(Commit(token))
+            });
+        }
+
+        struct CheckPred(PredType);
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] atomic_function_impl_trait_error
+    verus_code! {
+        use vstd::prelude::*;
+        use vstd::atomic::*;
+
+        tracked struct Token;
+
+        trait Trait {}
+
+        fn function(_x: impl Trait)
+            atomically (atomic_update) {
+                (old: Token) -> (new: Commit<Token>),
+                ensures new@ == old,
+            },
+        {
+            try_open_atomic_update!(atomic_update, token => {
+                Tracked(Commit(token))
+            });
+        }
+    } => Err(err) => assert!(err.errors[0].message.contains(
+        "impl-trait in argument position is not supported for logically \
+        atomic functions; please use generics and trait bounds instead"
+    ))
+}
+
+test_verify_one_file! {
+    #[test] atomic_function_lifetime_in_type_param
+    verus_code! {
+        use vstd::atomic::*;
+        use vstd::prelude::*;
+
+        trait Trait<'a> {}
+
+        fn function<'a, 'b, T: 'a>()
+            atomically (atomic_update) {},
+        {
+            try_open_atomic_update!(atomic_update, _unit => {
+                Tracked(())
+            });
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] atomic_function_lifetime_in_trait_bound
+    verus_code! {
+        use vstd::atomic::*;
+        use vstd::prelude::*;
+
+        trait Trait<'a> {
+            type Assoc;
+        }
+
+        fn function<'a, T: Trait<'a>>(_x: T, _y: T::Assoc)
+            atomically (atomic_update) {},
+        {
+            try_open_atomic_update!(atomic_update, _unit => {
+                Tracked(())
+            });
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] atomic_function_ref_in_macro
+    verus_code! {
+        use vstd::prelude::*;
+        use vstd::atomic::*;
+
+        macro_rules! my_type {
+            () => { &'a () };
+        }
+
+        fn function<'a>(x: my_type!())
+            atomically (atomic_update) {},
+        {
+            try_open_atomic_update!(atomic_update, _unit => {
+                Tracked(())
+            });
+        }
+    } => Err(err) => assert!(err.errors[0].message.contains("failed to remove lifetimes from type"))
 }
 
 test_verify_one_file! {
@@ -181,7 +304,6 @@ test_verify_one_file! {
             });
 
             assert(res@ is Ok);
-            assert(res@->Ok_0 == ());
             assert(atomic_update.resolves());
         }
     } => Ok(())
@@ -845,4 +967,187 @@ test_verify_one_file! {
             assume(false);
         }
     } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] atomic_call_create_credit_bad
+    ATOMIC_FUNCTION.to_owned() + verus_code_str! {
+        use vstd::invariant::*;
+        fn test() {
+            atomic_function() atomically loop |update| {
+                // not ok because of the atomically loop
+                let tracked x = create_open_invariant_credit();
+
+                update(Token::new());
+                assume(false);
+            }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "creating an invariant credit in potentially-unbounded ghost code")
+}
+
+test_verify_one_file! {
+    #[test] atomic_call_create_credit_good
+    ATOMIC_FUNCTION.to_owned() + verus_code_str! {
+        use vstd::invariant::*;
+        fn test() {
+            atomic_function() atomically |update| {
+                // this is fine because it's not a loop
+                let tracked x = create_open_invariant_credit();
+
+                update(Token::new());
+                assume(false);
+            }
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] atomic_update_break_in_invariant_block verus_code! {
+        use vstd::prelude::*;
+        use vstd::invariant::*;
+        use vstd::atomic::*;
+
+        fn f<P: InvariantPredicate<(), ()>>(i: Tracked<&LocalInvariant<(), (), P>>)
+            atomically (au) {
+                () -> (),
+            },
+        {
+            loop
+                decreases 0int,
+            {
+                open_local_invariant!(i.borrow() => inner => {
+                    let _r = try_open_atomic_update!(au, x => { break; });
+                });
+            }
+        }
+    } => Err(err) => assert_vir_error_msg(err, "invariant block might exit early")
+}
+
+const EXTERNAL_BODY_ATOMIC_FUNCTION: &'static str = verus_code_str! {
+    use vstd::prelude::*;
+    use vstd::atomic::*;
+
+    pub tracked struct Token {
+        state: u16,
+    }
+
+    impl Token {
+        pub proof fn new() -> (tracked out: Self) {
+            Self { state: 250 }
+        }
+    }
+
+    #[verifier::external_body]
+    pub fn publish(slot: &mut u8, x: u8)
+        atomically (atomic_update) {
+            (old: Token) -> (new: Commit<Token>),
+            ensures
+                new@ == old,
+                x == 7,
+        },
+        requires x == 7,
+        ensures *final(slot) == x,
+    {
+        unimplemented!()
+    }
+};
+
+test_verify_one_file! {
+    #[test] external_body_atomic_spec_requires_fail
+    EXTERNAL_BODY_ATOMIC_FUNCTION.to_owned() + verus_code_str! {
+        fn test() {
+            let mut slot: u8 = 0;
+            let x: u8 = 3;
+            publish(&mut slot, x) atomically |update| { // FAILS
+                let tracked _t = update(Token::new());
+            };
+            assert(false);
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file! {
+    #[test] external_body_atomic_spec_requires_ensures_ok
+    EXTERNAL_BODY_ATOMIC_FUNCTION.to_owned() + verus_code_str! {
+        fn test() {
+            let mut slot: u8 = 0;
+            let x: u8 = 7;
+            publish(&mut slot, x) atomically |update| {
+                let tracked _t = update(Token::new());
+            };
+            assert(slot == 7);
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    #[test] distinct_calls_not_contradictory
+    verus_code! {
+        use vstd::prelude::*;
+        use vstd::atomic::*;
+
+        fn f(x: u8)
+            atomically (au) {
+                (a: ()) -> (b: ()),
+            },
+        {
+            assume(false);
+        }
+
+        fn test() {
+            f(1) atomically |upd| { upd(()); };
+            f(2) atomically |upd| { upd(()); };
+            assert(false); // FAILS
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file! {
+    #[test] atomic_call_on_regular_function
+    verus_code! {
+        use vstd::prelude::*;
+        use vstd::atomic::*;
+
+        tracked struct Token;
+        tracked struct Pred;
+
+        impl UpdatePredicate<Token, Commit<Token>> for Pred {}
+
+        type AU = AtomicUpdate<Token, Commit<Token>, Pred>;
+
+        fn function(_au: Tracked<AU>) {}
+
+        fn caller() {
+            function() atomically |update| {
+                update(Token);
+            };
+        }
+    } => Err(err) => assert_any_vir_error_msg(err, "invalid atomic function call")
+}
+
+test_verify_one_file! {
+    #[test] regular_call_on_atomic_function
+    verus_code! {
+        use vstd::prelude::*;
+        use vstd::atomic::*;
+
+        tracked struct Token;
+
+        type AU = AtomicUpdate<Token, Commit<Token>, Pred>;
+
+        fn function()
+            atomically (au) {
+                type Pred,
+                (x: Token) -> (y: Commit<Token>),
+            },
+        {
+            try_open_atomic_update!(au, token => {
+                Tracked(Commit(token))
+            });
+        }
+
+        fn caller(au: Tracked<AU>) {
+            function(au);
+        }
+    } => Err(err) => assert_any_vir_error_msg(err, "invalid call to logically atomic function")
 }

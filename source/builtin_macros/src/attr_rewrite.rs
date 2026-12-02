@@ -34,6 +34,7 @@
 ///
 /// Example:
 /// - Refer to `examples/syntax_attr.rs`.
+use crate::internal_attrs::VERUS_INTERNAL;
 use proc_macro2::TokenStream;
 use quote::{ToTokens, quote, quote_spanned};
 use syn::parse::Parser;
@@ -45,7 +46,6 @@ use crate::{
     attr_block_trait::{AnyAttrBlock, AnyFnOrLoop},
     syntax::{self, has_external_code_syn, mk_verifier_attr_syn, mk_verus_attr_syn},
     syntax_trait,
-    unerased_proxies::VERUS_UNERASED_PROXY,
 };
 
 // rust_verify relies on this name (see VERUS_VERIFIED_PREFIX in rust_verify/src/rust_to_vir_expr.rs)
@@ -201,7 +201,7 @@ pub(crate) fn rewrite_verus_attribute(
         ));
     }
     if !contains_external {
-        attributes.push(quote_spanned!(item.span() => #[verus::internal(verify)]));
+        attributes.push(quote_spanned!(item.span() => #[#VERUS_INTERNAL(verify)]));
     }
 
     // Inject #[verus_spec] where missing and stamp impl methods with the sentinel marker.
@@ -269,15 +269,21 @@ impl VisitMut for ExecReplacer {
         // skip statements that will be processed by their own #[verus_spec] attribute.
         // syn::visit_mut::visit_block_mut(self, block);
         for stmt in &mut block.stmts {
-            // Don't recurse here into Fn and Const.
-            // Instead, let a subsequent expansion of #[verus_spec] handle the visit
+            // Defer prepared items to their own #[verus_spec] expansion.
             let span = stmt.span();
             match stmt {
-                syn::Stmt::Item(Item::Fn(item)) => {
-                    add_verus_spec_if_needed(&mut item.attrs, span);
+                syn::Stmt::Item(Item::Impl(item))
+                    if self.inside_external_code || has_external_code_syn(&item.attrs) =>
+                {
+                    let saved = self.inside_external_code;
+                    self.inside_external_code = true;
+                    self.visit_stmt_mut(stmt);
+                    self.inside_external_code = saved;
                 }
-                syn::Stmt::Item(Item::Const(item)) => {
-                    add_verus_spec_if_needed(&mut item.attrs, span);
+                syn::Stmt::Item(
+                    item @ (Item::Fn(_) | Item::Const(_) | Item::Static(_) | Item::Impl(_)),
+                ) if !self.inside_external_code => {
+                    prepare_items_for_verus_spec(span, item);
                 }
                 _ => self.visit_stmt_mut(stmt),
             }
@@ -462,12 +468,13 @@ fn cfg_attr_verus_spec_pred(attr: &syn::Attribute) -> Option<TokenStream> {
     None
 }
 
-/// Prepares items under `#[verus_verify]` for subsequent `#[verus_spec]` expansion.
+/// Prepares items under `#[verus_verify]` or in verified blocks for subsequent
+/// `#[verus_spec]` expansion.
 ///
 /// This function performs two tasks:
 ///
-/// 1. **Inject `#[verus_spec]` where missing.** Items and impl items that carry
-///    `#[verus_verify]` but no `#[verus_spec]` would otherwise be marked as
+/// 1. **Inject `#[verus_spec]` where missing.** Items and impl items in verified
+///    code without `#[verus_spec]` would otherwise be marked as
 ///    verifier-aware without receiving the necessary rewrites (loop desugaring,
 ///    const/static proxy generation, etc.), resulting in confusing error messages.
 ///    An empty `#[verus_spec]` is added so the rewriter has something to act on.
@@ -488,16 +495,16 @@ fn prepare_items_for_verus_spec(span: proc_macro2::Span, i: &mut syn::Item) {
             add_verus_spec_if_needed(attrs, span);
         }
         syn::Item::Impl(i) => {
-            let for_trait = i.trait_.is_some();
+            let is_trait_impl = i.trait_.is_some();
             for item in &mut i.items {
                 match item {
-                    // A const in a trait impl gets no unerased proxy (it would be a method that
-                    // the trait does not have), so, as in `verus!`, it is supported only if it is
-                    // external or a simple expression, and is then left as it is (the impl's
-                    // verification state applies to it).
-                    syn::ImplItem::Const(c) if for_trait => {
-                        // (`#[verus_verify(..)]` on the const itself would be expanded as for a
-                        // free const, with a proxy: say what it means directly instead)
+                    // A const in a trait impl gets no `#[verus_spec]` (upstream #3377; before
+                    // #3269, `#[verus_spec]` made a proxy function next to it, which a trait impl
+                    // cannot contain). As in `verus!`, it is left as it is, and the impl's
+                    // verification state applies to it.
+                    // (fork, 53ea62b9f) `#[verus_verify(..)]` on such a const itself would be
+                    // expanded as for a free const: say what it means directly instead.
+                    syn::ImplItem::Const(c) if is_trait_impl => {
                         let attrs = std::mem::take(&mut c.attrs);
                         for attr in attrs {
                             if attr.path().is_ident("verus_verify") {
@@ -520,14 +527,6 @@ fn prepare_items_for_verus_spec(span: proc_macro2::Span, i: &mut syn::Item) {
                                 }
                             }
                             c.attrs.push(attr);
-                        }
-                        let simple = verus_syn::parse2::<verus_syn::Expr>(c.expr.to_token_stream())
-                            .is_ok_and(|e| crate::unerased_proxies::is_simple_const_expr(&e));
-                        if !has_external_code_syn(&c.attrs) && !simple {
-                            let msg = crate::unerased_proxies::TRAIT_IMPL_CONST_UNSUPPORTED;
-                            *item = syn::ImplItem::Verbatim(
-                                quote_spanned!(c.span() => ::core::compile_error!(#msg);),
-                            );
                         }
                     }
                     syn::ImplItem::Const(syn::ImplItemConst { attrs, .. }) => {
@@ -747,8 +746,8 @@ pub(crate) fn rewrite_verus_spec_on_fun_or_loop(
 ) -> proc_macro::TokenStream {
     match f {
         AnyFnOrLoop::Fn(mut fun) => {
-            let verus_applied = match check_misuse_verus_spec(&fun.attrs, true) {
-                Ok(verus_applied) => verus_applied,
+            match check_misuse_verus_spec(&fun.attrs, true) {
+                Ok(_verus_applied) => {}
                 Err(error_tokens) => return error_tokens,
             };
 
@@ -871,13 +870,6 @@ pub(crate) fn rewrite_verus_spec_on_fun_or_loop(
                 // No need to add proof statements.
                 fun.to_tokens(&mut new_stream);
                 return proc_macro::TokenStream::from(new_stream);
-            }
-            // Create const proxy function if it is a const function.
-            // Skip it if it is already inside verus!
-            if fun.sig.constness.is_some() && !verus_applied {
-                let proxy = rewrite_const_ret_proxy(&mut fun);
-                fun.to_tokens(&mut new_stream);
-                fun = proxy; // Add proof and spec on proxy func.
             }
 
             // Add the spec/proof (requires/ensures) to the function body.
@@ -1311,28 +1303,6 @@ impl VisitMut for StripProofWithCallee {
     }
 }
 
-/// Rewrite the const function and return a proxy function.
-fn rewrite_const_ret_proxy(const_fun: &mut syn::ItemFn) -> syn::ItemFn {
-    // This function is used to rewrite a const function to link it to a proxy function
-    // that can be used to verify code.
-    // It seems that we do not need to erase anything.
-    // But just do it to be safe and consistent with verus macro.
-    let span = const_fun.sig.constness.unwrap().span();
-    let mut proxy_fun = const_fun.clone();
-    let inside_external_code = has_external_code_syn(&const_fun.attrs);
-    replace_block(EraseGhost::Erase, const_fun.block_mut().unwrap(), inside_external_code);
-    const_fun.attrs.push(mk_verifier_attr_syn(span, quote! { external }));
-    const_fun.attrs.push(mk_verus_attr_syn(span, quote! { uses_unerased_proxy }));
-    const_fun.attrs.push(mk_verus_attr_syn(span, quote! { encoded_const }));
-
-    proxy_fun.sig.ident = syn::Ident::new(
-        &format!("{VERUS_UNERASED_PROXY}{}", const_fun.sig.ident),
-        const_fun.sig.ident.span(),
-    );
-    proxy_fun.attrs.push(mk_verus_attr_syn(span, quote! { unerased_proxy }));
-    proxy_fun
-}
-
 fn is_fip_attr_path(path: &syn::Path) -> bool {
     path.segments.len() == 2
         && path.segments[0].ident == "verifier"
@@ -1345,10 +1315,41 @@ fn strip_fip_attrs(attrs: &mut Vec<syn::Attribute>) {
     attrs.retain(|attr| !is_fip_attr_path(attr.path()));
 }
 
-// Create a copy of function with unverified function signature without a
-// function body, to enable seamless use of unverified call to the function in
-// verification.
-// If the function is const, it will be rewritten to a proxy function and a verified function.
+/// Removes `#[verifier::fip]` and `#[verifier::fip(strict)]` from the closures and functions
+/// nested in a block: the keep-mode copy of a `const fn` made by `rewrite_unverified_func` keeps
+/// its executable code, which Verus does not verify (`external_body`); its closures and nested
+/// functions are verified, with the attribute, in the verified copy `_VERUS_VERIFIED_f`, and
+/// checked in the compiled program on `f`. (Before upstream #3269 this code was in the `const
+/// fn`'s erased copy, which `uses_unerased_proxy` exempted from the -V alloc-check check of
+/// unverified fip code.)
+struct StripNestedFipAttrs;
+
+impl VisitMut for StripNestedFipAttrs {
+    fn visit_expr_closure_mut(&mut self, closure: &mut syn::ExprClosure) {
+        strip_fip_attrs(&mut closure.attrs);
+        syn::visit_mut::visit_expr_closure_mut(self, closure);
+    }
+
+    fn visit_item_fn_mut(&mut self, f: &mut syn::ItemFn) {
+        strip_fip_attrs(&mut f.attrs);
+        syn::visit_mut::visit_item_fn_mut(self, f);
+    }
+
+    fn visit_impl_item_fn_mut(&mut self, f: &mut syn::ImplItemFn) {
+        strip_fip_attrs(&mut f.attrs);
+        syn::visit_mut::visit_impl_item_fn_mut(self, f);
+    }
+
+    fn visit_trait_item_fn_mut(&mut self, f: &mut syn::TraitItemFn) {
+        strip_fip_attrs(&mut f.attrs);
+        syn::visit_mut::visit_trait_item_fn_mut(self, f);
+    }
+}
+
+// Create a copy of function with unverified function signature, to enable
+// seamless use of unverified call to the function in verification.
+// In keep mode, its body is `requires false` followed by `unimplemented!()`,
+// or, for a const fn, by its executable code without the proof code.
 fn rewrite_unverified_func(
     fun: &mut syn::ItemFn,
     span: proc_macro2::Span,
@@ -1356,13 +1357,6 @@ fn rewrite_unverified_func(
 ) -> Vec<syn::ItemFn> {
     let mut ret = vec![];
     let mut unverified_fun = fun.clone();
-    let const_proxy = fun.sig.constness.is_some();
-    if const_proxy {
-        // Create a proxy function to include requires/ensures.
-        let proxy = rewrite_const_ret_proxy(&mut unverified_fun);
-        ret.push(unverified_fun);
-        unverified_fun = proxy;
-    }
     let unimplemented = syn::Stmt::Expr(
         syn::Expr::Verbatim(quote_spanned! {span => ::core::unimplemented!()}),
         Some(syn::token::Semi { spans: [span] }),
@@ -1389,21 +1383,26 @@ fn rewrite_unverified_func(
         // and so it may cause errors due to undefined vars.
         // Since the body is erased only in keep mode, we still
         // see correct body in generated executable in erase mode.
+        // A const fn keeps its executable code, without the proof code,
+        // because const evaluation during type checking may call it.
         if erase.keep() {
-            block.stmts.clear();
-            block.stmts.push(precondition_false);
-            block.stmts.push(unimplemented.clone());
-        } else if const_proxy {
-            // (the compiled program calls the `const fn` itself, not this proxy)
-            block.stmts.clear();
-            block.stmts.push(unimplemented.clone());
+            if fun.sig.constness.is_some() {
+                replace_block(EraseGhost::Erase, block, has_external_code_syn(&fun.attrs));
+                // (fork, -V alloc-check) see `StripNestedFipAttrs`
+                StripNestedFipAttrs.visit_block_mut(block);
+            } else {
+                block.stmts.clear();
+                block.stmts.push(unimplemented.clone());
+            }
+            block.stmts.insert(0, precondition_false);
         }
     }
     // -V alloc-check: `#[verifier::fip]` is verified on the verified copy, and checked on the
-    // compiled program on the function that is compiled (this one, or for a `const fn` the
-    // `const fn` itself); the copy that the verification sees has no body to verify, and a
-    // `const fn`'s proxy is not what is compiled, so they do not get the attribute
-    if erase.keep() || const_proxy {
+    // compiled program on this one, the function that is compiled (also for a `const fn`, which
+    // since upstream #3269 has no proxy); the copy that the verification sees is an
+    // `external_body` stub (for a `const fn`, its executable code, which Verus does not verify),
+    // so it does not get the attribute there
+    if erase.keep() {
         strip_fip_attrs(&mut unverified_fun.attrs);
     }
     // change name to verified_{fname}

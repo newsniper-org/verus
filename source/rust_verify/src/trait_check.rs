@@ -69,7 +69,6 @@ const PRELUDE: &str = "\
 #![feature(negative_impls)]
 #![feature(with_negative_coherence)]
 #![feature(trivial_bounds)]
-#![feature(deref_patterns)]
 #![feature(ptr_metadata)]
 #![feature(allocator_ext)]
 #![feature(unboxed_closures)]

@@ -171,6 +171,7 @@ fn pattern_to_decls_with_no_initializer(pattern: &Pattern, stmts: &mut Vec<Stmt>
                 by_ref: ByRef::No,
                 typ: binding.typ.clone(),
                 copy: false,
+                move_exec_to_proof_okay: crate::ast::MoveExecToProofOkay::Yes,
             });
             let v_pattern = SpannedTyped::new(&pattern.span, &binding.typ, v_patternx);
             stmts.push(Spanned::new(
@@ -784,6 +785,7 @@ fn simplify_one_stmt(ctx: &GlobalCtx, state: &mut State, stmt: &Stmt) -> Result<
                     user_mut: _,
                     typ: _,
                     copy: _,
+                    move_exec_to_proof_okay: _,
                 }) => Ok(vec![stmt.clone()]),
                 _ => {
                     let mut stmts: Vec<Stmt> = Vec::new();
@@ -806,7 +808,8 @@ fn simplify_one_stmt(ctx: &GlobalCtx, state: &mut State, stmt: &Stmt) -> Result<
                     name: _,
                     user_mut: _,
                     typ: _,
-                    copy: _
+                    copy: _,
+                    move_exec_to_proof_okay: _,
                 })
             ) =>
         {
@@ -871,11 +874,8 @@ fn simplify_one_typ(local: &LocalCtxt, state: &mut State, typ: &Typ) -> Result<T
                 .collect();
             Ok(Arc::new(TypX::Datatype(path, Arc::new(typ_args), Arc::new(vec![]))))
         }
-        TypX::FnDef(fun, _typs, resolved) => {
+        TypX::FnDef(fun, _typs, _resolved) => {
             state.fndef_typs.insert(fun.clone());
-            if let Some(resolved_fun) = resolved {
-                state.fndef_typs.insert(resolved_fun.clone());
-            }
             Ok(typ.clone())
         }
         TypX::TypParam(x) => {
@@ -1004,7 +1004,7 @@ fn exec_closure_spec_requires(
     // If the closure has `|a0, a1, a2| requires f(a0, a1, a2)`
     // then we emit a spec of the form
     //
-    //      forall x :: f(x.0, x.1, x.2) ==> closure.requires(x)
+    //      forall x :: f(x.0, x.1, x.2) <==> closure.requires(x)
     //
     // with `closure.requires(x)` as the trigger
 
@@ -1041,7 +1041,7 @@ fn exec_closure_spec_requires(
         wrap_in_trigger(&mk_closure_req_call(state, span, params, closure_var, &tuple_var));
 
     let bool_typ = Arc::new(TypX::Bool);
-    let req_quant_body = mk_implies(span, &reqs_body, &closure_req_call);
+    let req_quant_body = mk_eq(span, &reqs_body, &closure_req_call);
 
     let forall = Quant { quant: air::ast::Quant::Forall };
     let binders = Arc::new(vec![Arc::new(VarBinderX { name: tuple_ident, a: tuple_typ })]);
@@ -1059,15 +1059,21 @@ fn exec_closure_spec_ensures(
     ret: &VarBinder<Typ>,
     ensures: &Vec<Expr>,
     default_ens: bool,
+    iff: bool,
 ) -> Result<Expr, VirErr> {
     // For ensures:
 
     // If the closure has `|a0, a1, a2| ensures |b| f(a0, a1, a2, b)`
     // then we emit a spec of the form
     //
-    //      forall x, y :: closure.ensures(x, y) ==> f(x.0, x.1, x.2, y)
+    //      forall x, y :: closure.ensures(x, y) <==> f(x.0, x.1, x.2, y)
     //
-    // with `closure.ensures(x)` as the trigger
+    // with `closure.ensures(x)` as the trigger.
+    //
+    // If `iff` is false, we emit `==>` instead of `<==>`.
+    // This is needed for trait methods, since impls can extend the ensures clauses;
+    // `<==>` for the trait method declaration would contradict the extended ensures
+    // of the impl.
 
     let (tuple_ident, tuple_var) = exec_closure_spec_param(state, span, params);
     let tuple_typ = tuple_var.typ.clone();
@@ -1108,7 +1114,11 @@ fn exec_closure_spec_ensures(
     ));
 
     let bool_typ = Arc::new(TypX::Bool);
-    let ens_quant_body = mk_implies(span, &closure_ens_call, &enss_body);
+    let ens_quant_body = if iff {
+        mk_eq(span, &closure_ens_call, &enss_body)
+    } else {
+        mk_implies(span, &closure_ens_call, &enss_body)
+    };
 
     let forall = Quant { quant: air::ast::Quant::Forall };
     let binders =
@@ -1505,7 +1515,7 @@ fn exec_closure_spec(
 
     if ensures.len() > 0 {
         let ens_forall =
-            exec_closure_spec_ensures(state, span, closure_var, params, ret, ensures, false)?;
+            exec_closure_spec_ensures(state, span, closure_var, params, ret, ensures, false, true)?;
         exprs.push(ens_forall);
     }
     if is_proof {
@@ -1640,6 +1650,9 @@ fn add_fndef_axioms_to_function(
                 auto_imported: true,
                 has_auto_trait_bounds: false,
                 external_trait_blanket: false,
+                is_external: true,
+                assume_external_impl: false,
+                is_unsafe: false,
             };
             trait_impls_out.push(Spanned::new(function.span.clone(), trait_implx));
         }
@@ -1679,6 +1692,9 @@ fn add_fndef_axioms_to_function(
             auto_imported: true,
             has_auto_trait_bounds: false,
             external_trait_blanket: false,
+            is_external: true,
+            assume_external_impl: false,
+            is_unsafe: false,
         };
         trait_impls_out.push(Spanned::new(function.span.clone(), trait_implx));
     }
@@ -1717,6 +1733,9 @@ fn add_fndef_axioms_to_function(
         );
         closure_enss = Arc::new(vec![default_expr]);
     }
+    // Impls of trait methods may extend the ensures clauses,
+    // so for trait methods, the ensures only holds in one direction
+    let ens_iff = matches!(function.x.kind, FunctionKind::Static);
     for (default_ens, enss) in [(false, closure_enss), (true, default_enss)] {
         if enss.len() > 0 {
             let ens_forall = exec_closure_spec_ensures(
@@ -1727,6 +1746,7 @@ fn add_fndef_axioms_to_function(
                 &ret,
                 &*enss,
                 default_ens,
+                ens_iff,
             )?;
             fndef_axioms.push(ens_forall);
         }
@@ -2153,6 +2173,27 @@ fn simplify_function(
         }
     }
 
+    if functionx.attrs.has_trivial_clone {
+        // This is the `clone` method of a `Clone` impl for a type that also implements
+        // `TrivialClone`, so the clone must be equivalent to a copy: `ensures ret == self`
+        if functionx.params.len() != 1 {
+            return Err(error(&function.span, "expected `clone` to have one parameter"));
+        }
+        let self_param = &functionx.params[0];
+        let self_var = SpannedTyped::new(
+            &function.span,
+            &self_param.x.typ,
+            ExprX::Var(self_param.x.name.clone()),
+        );
+        let ret_var = SpannedTyped::new(
+            &function.span,
+            &functionx.inner_ret.x.typ,
+            ExprX::Var(functionx.inner_ret.x.name.clone()),
+        );
+        let eq = mk_eq(&function.span, &ret_var, &self_var);
+        Arc::make_mut(&mut functionx.ensure.0).push(eq);
+    }
+
     let local = LocalCtxt {
         span: function.span.clone(),
         typ_params: (*functionx.typ_params).clone(),
@@ -2361,6 +2402,9 @@ fn add_tuple_auto_impl(
         auto_imported: true,
         has_auto_trait_bounds: false,
         external_trait_blanket: false,
+        is_external: true,
+        assume_external_impl: false,
+        is_unsafe: false,
     };
     trait_impls.push(Spanned::new(ctx.no_span.clone(), trait_implx));
 }
@@ -2639,6 +2683,9 @@ pub fn simplify_krate(ctx: &mut GlobalCtx, krate: &Krate) -> Result<Krate, VirEr
             auto_imported: true,
             has_auto_trait_bounds: false,
             external_trait_blanket: false,
+            is_external: true,
+            assume_external_impl: false,
+            is_unsafe: false,
         };
         trait_impls.push(Spanned::new(ctx.no_span.clone(), trait_implx));
 
@@ -2683,6 +2730,9 @@ pub fn simplify_krate(ctx: &mut GlobalCtx, krate: &Krate) -> Result<Krate, VirEr
                 auto_imported: true,
                 has_auto_trait_bounds: false,
                 external_trait_blanket: false,
+                is_external: true,
+                assume_external_impl: false,
+                is_unsafe: false,
             };
             trait_impls.push(Spanned::new(ctx.no_span.clone(), trait_implx));
         }

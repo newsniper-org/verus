@@ -45,6 +45,9 @@ pub struct ErasureInfo {
     /// mode-checking.
     pub(crate) extra_erase_ast_ids: Vec<vir::messages::Span>,
     pub(crate) local_invariant_bodies: Vec<rustc_mir_build_verus::verus::LocalInvariantBody>,
+    /// Binders (PatKind::Binding HirIds) of function parameters (including the inner binders
+    /// of unwrapped `Tracked(x)`/`Ghost(x)` parameters) that are not exec-mode
+    pub(crate) ghost_param_binders: Vec<HirId>,
 }
 
 type ErasureInfoRef = std::rc::Rc<std::cell::RefCell<ErasureInfo>>;
@@ -69,6 +72,10 @@ pub struct ContextX<'tcx> {
     /// `fip_mir::closure_key`), and whether it is `fip(strict)`; VIR records only that a closure
     /// is fip, and the compiled program must have the same attribute on it (`fip_mir`)
     pub(crate) fip_closures: RefCell<HashMap<crate::fip_mir::ClosureKey, bool>>,
+    /// For verifier::external_trait_extension(TSpec via TSpecImpl), map TSpec's path to TSpecImpl's path
+    pub(crate) external_trait_extension_spec_to_impl: RefCell<HashMap<Path, Path>>,
+    /// Cache of TSpec DefId -> TSpecImpl DefId (None if TSpec is not an extension trait)
+    pub(crate) external_trait_extension_impl_def_ids: RefCell<HashMap<DefId, Option<DefId>>>,
 }
 
 /// Warnings and notes collected while translating HIR to VIR, waiting to be reported.
@@ -211,6 +218,8 @@ impl<'tcx> ContextX<'tcx> {
             next_read_kind_id: AtomicU64::new(0),
             edition_2024_scopes: RefCell::new(std::collections::HashSet::new()),
             fip_closures: RefCell::new(HashMap::new()),
+            external_trait_extension_spec_to_impl: RefCell::new(HashMap::new()),
+            external_trait_extension_impl_def_ids: RefCell::new(HashMap::new()),
         }
     }
 
@@ -393,6 +402,7 @@ impl ErasureInfo {
             shadow_check: vec![],
             extra_erase_ast_ids: vec![],
             local_invariant_bodies: vec![],
+            ghost_param_binders: vec![],
         }
     }
 }

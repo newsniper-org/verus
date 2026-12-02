@@ -56,6 +56,8 @@ mod fn_call_to_vir;
 mod hints;
 mod hir_hide_reveal_rewrite;
 mod import_export;
+mod mir_drops;
+mod no_cheating;
 mod observers;
 mod pre_header;
 pub mod profiler;

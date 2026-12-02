@@ -5,6 +5,7 @@ use rustc_hir::attrs::AttributeKind;
 use rustc_hir::{Attribute, AttributeMap};
 use rustc_hir::{HirId, ItemKind, OwnerId, OwnerNode};
 use rustc_middle::ty::TyCtxt;
+use rustc_session::config::{OutFileName, OutputType};
 use rustc_span::{Span, sym};
 use std::time::{Duration, Instant};
 
@@ -145,6 +146,8 @@ struct CompilerCallbacksEraseMacro {
     pub exec_types: Option<crate::exec_types::ExecTypes>,
     /// what this compilation's file loader read, when compared with the verification's
     pub alloc_file_reads: Option<crate::file_loader::FileReads>,
+    /// where this pass writes its dep-info (combined with the first pass's: see `combine_dep_info`)
+    pub second_pass_dep_info: Option<std::path::PathBuf>,
 }
 
 impl rustc_driver::Callbacks for CompilerCallbacksEraseMacro {
@@ -170,6 +173,19 @@ impl rustc_driver::Callbacks for CompilerCallbacksEraseMacro {
                 };
             });
         }
+    }
+
+    fn after_expansion<'tcx>(
+        &mut self,
+        _compiler: &rustc_interface::interface::Compiler,
+        tcx: TyCtxt<'tcx>,
+    ) -> rustc_driver::Compilation {
+        if tcx.sess.opts.output_types.contains_key(&OutputType::DepInfo) {
+            if let OutFileName::Real(path) = tcx.output_filenames(()).path(OutputType::DepInfo) {
+                self.second_pass_dep_info = Some(path);
+            }
+        }
+        rustc_driver::Compilation::Continue
     }
 
     fn after_analysis<'tcx>(
@@ -251,6 +267,15 @@ pub struct Stats {
     pub time_compile: Duration,
 }
 
+/// What the second rustc pass (the one that erases ghost code and compiles) leaves for `run`
+#[derive(Default)]
+pub(crate) struct SecondPassOutput {
+    /// the SVH of the compiled crate (-V alloc-check: see `Verifier::finish_alloc_checked_export`)
+    pub crate_hash: Option<u128>,
+    /// where the pass wrote its dep-info, to be combined with the first pass's
+    pub dep_info: Option<std::path::PathBuf>,
+}
+
 pub(crate) fn run_with_erase_macro_compile(
     mut rustc_args: Vec<String>,
     do_compile: bool,
@@ -269,7 +294,7 @@ pub(crate) fn run_with_erase_macro_compile(
     alloc_local_fip_fns: Vec<(crate::fip_mir::CountedBodyKey, bool, String)>,
     alloc_verified_inputs: Option<crate::verifier::VerifiedInputs>,
     exec_types: Option<crate::exec_types::ExecTypes>,
-) -> Result<Option<u128>, ()> {
+) -> Result<SecondPassOutput, ()> {
     let mut callbacks = CompilerCallbacksEraseMacro {
         do_compile,
         fip_lint,
@@ -286,6 +311,7 @@ pub(crate) fn run_with_erase_macro_compile(
         alloc_verified_inputs,
         exec_types,
         alloc_file_reads: None,
+        second_pass_dep_info: None,
     };
     rustc_args.extend(["--cfg", "verus_only", "--cfg", "verus_keep_ghost"].map(|s| s.to_string()));
     if matches!(vstd, Vstd::IsCore | Vstd::ImportedViaCore) {
@@ -312,7 +338,10 @@ pub(crate) fn run_with_erase_macro_compile(
         rustc_args.extend(["-A", a].map(|s| s.to_string()));
     }
     run_compiler(rustc_args, true, true, &mut callbacks)?;
-    Ok(callbacks.crate_hash)
+    Ok(SecondPassOutput {
+        crate_hash: callbacks.crate_hash,
+        dep_info: callbacks.second_pass_dep_info,
+    })
 }
 
 pub struct VerusRoot {
@@ -415,6 +444,7 @@ pub fn run(
     }
     // Build VIR and run verification
     let mut verifier_callbacks = VerifierCallbacksEraseMacro {
+        first_pass_dep_info: None,
         verifier,
         rust_start_time: Instant::now(),
         rust_end_time: None,
@@ -424,13 +454,15 @@ pub fn run(
         spans: None,
         unresolved_import_deps: std::collections::HashSet::new(),
     };
-    let status = run_compiler(rustc_args_verify.clone(), true, false, &mut verifier_callbacks);
+    let first_pass_result =
+        run_compiler(rustc_args_verify.clone(), true, false, &mut verifier_callbacks);
     let VerifierCallbacksEraseMacro {
         verifier,
         rust_start_time,
         rust_end_time,
         tc_start_time,
         tc_end_time,
+        first_pass_dep_info,
         ..
     } = verifier_callbacks;
     let time1 = Instant::now();
@@ -444,45 +476,12 @@ pub fn run(
         _ => Duration::new(0, 0),
     };
 
-    if status.is_err() || verifier.encountered_vir_error {
-        return (
-            verifier,
-            Stats {
-                time_rustc,
-                time_verify: (time1 - time0) - time_trait_conflicts,
-                time_trait_conflicts,
-                time_compile: Duration::new(0, 0),
-            },
-            Err(()),
-        );
-    }
-
+    let first_pass_failed = first_pass_result.is_err() || verifier.encountered_vir_error;
     let mut verifier = verifier;
     let do_compile = verifier.compile || verifier.via_cargo_args.is_some();
-    let compile_status = if !verifier.compile
-        && (verifier.args.no_erasure_check || verifier.args.no_lifetime)
-    {
-        // -V alloc-check: the drops of `#[verifier::fip]` functions and closures are only
-        // checked on the compiled program's MIR, by the run that is skipped here
-        // (this crate's fip bodies, as the compiled program's check would see them: not the
-        // allocator runtime's, nor other crates')
-        let has_fip = !verifier.alloc_local_fip_fns.is_empty();
-        if has_fip {
-            eprintln!(
-                "error: `#[verifier::fip]` functions and closures are checked on the compiled program, which --no-lifetime and --no-erasure-check skip"
-            );
-            Err(())
-        } else if verifier.args.alloc_check && !verifier.alloc_local_dealloc_bounded_fns.is_empty()
-        {
-            // (the counted drops are checked against those of the compiled program)
-            eprintln!(
-                "error: the implicit drops of functions with a `deallocates` bound are checked on the compiled program, which --no-lifetime and --no-erasure-check skip"
-            );
-            Err(())
-        } else {
-            Ok(None)
-        }
-    } else {
+    let second_pass_result = if first_pass_failed {
+        Err(())
+    } else if verifier.has_second_compile_pass() {
         let mut rustc_args = rustc_args;
         if verifier.args.alloc_check {
             // -V alloc-check records the SVH of the compiled crate in the exported .vir
@@ -507,19 +506,40 @@ pub fn run(
             verifier.alloc_verified_inputs.clone(),
             verifier.exec_types.clone(),
         )
-    };
-    // -V alloc-check: the .vir is marked as checked only once the crate it describes was built
-    let compile_status = match compile_status {
-        Ok(Some(crate_hash)) if do_compile => {
-            verifier.finish_alloc_checked_export(crate_hash).map_err(|err| {
-                eprintln!("error: {}", err.note);
-            })
+    } else {
+        // (no second pass: `!compile && (no_erasure_check || no_lifetime)`)
+        // -V alloc-check: the drops of `#[verifier::fip]` functions and closures are only
+        // checked on the compiled program's MIR, by the run that is skipped here
+        // (this crate's fip bodies, as the compiled program's check would see them: not the
+        // allocator runtime's, nor other crates')
+        let has_fip = !verifier.alloc_local_fip_fns.is_empty();
+        if has_fip {
+            eprintln!(
+                "error: `#[verifier::fip]` functions and closures are checked on the compiled program, which --no-lifetime and --no-erasure-check skip"
+            );
+            Err(())
+        } else if verifier.args.alloc_check && !verifier.alloc_local_dealloc_bounded_fns.is_empty()
+        {
+            // (the counted drops are checked against those of the compiled program)
+            eprintln!(
+                "error: the implicit drops of functions with a `deallocates` bound are checked on the compiled program, which --no-lifetime and --no-erasure-check skip"
+            );
+            Err(())
+        } else {
+            Ok(SecondPassOutput::default())
         }
-        Ok(_) => Ok(()),
-        Err(()) => Err(()),
     };
 
-    let time2 = Instant::now();
+    let time2 = if first_pass_failed { time1 } else { Instant::now() };
+
+    // Rustc writes dep-info after after_expansion, so combine files after the passes return.
+    // (also when a pass failed: the first pass's dep-info, renamed, is put back)
+    let second_pass_dep_info =
+        second_pass_result.as_ref().ok().and_then(|output| output.dep_info.as_ref());
+    let dep_info_result = combine_dep_info(
+        first_pass_dep_info.as_deref(),
+        second_pass_dep_info.map(|path| path.as_path()),
+    );
 
     let stats = Stats {
         time_rustc,
@@ -528,12 +548,97 @@ pub fn run(
         time_compile: time2 - time1,
     };
 
-    // Run borrow checker and compiler with #[exec] (not #[proof])
-    if let Err(_) = compile_status {
+    if let Err(err) = dep_info_result {
+        eprintln!("error: {err}");
         return (verifier, stats, Err(()));
     }
 
+    // Run borrow checker and compiler with #[exec] (not #[proof])
+    let Ok(second_pass_output) = second_pass_result else {
+        return (verifier, stats, Err(()));
+    };
+
+    // -V alloc-check: the .vir is marked as checked only once the crate it describes was built
+    // (and only after everything else succeeded, including the dep-info check above)
+    if let Some(crate_hash) = second_pass_output.crate_hash {
+        if do_compile {
+            if let Err(err) = verifier.finish_alloc_checked_export(crate_hash) {
+                eprintln!("error: {}", err.note);
+                return (verifier, stats, Err(()));
+            }
+        }
+    }
+
     (verifier, stats, Ok(()))
+}
+
+fn combine_dep_info(
+    first_pass_dep_info: Option<&std::path::Path>,
+    second_pass_dep_info: Option<&std::path::Path>,
+) -> Result<(), String> {
+    use crate::verifier::rename_first_pass_dep_info;
+
+    match (first_pass_dep_info, second_pass_dep_info) {
+        (Some(original_first), Some(second)) => {
+            let renamed_first = rename_first_pass_dep_info(original_first);
+            let info_1 = rustc_dep_info::Contents::read_file(&renamed_first).map_err(|err| {
+                format!(
+                    "failed to read first-pass dep-info from `{}`: {err}",
+                    renamed_first.display()
+                )
+            })?;
+            let info_2 = rustc_dep_info::Contents::read_file(&second).map_err(|err| {
+                format!("failed to read second-pass dep-info from `{}`: {err}", second.display())
+            })?;
+            // Shared dependencies must not change between verification and compilation.
+            let mut checksums_changed = false;
+            let mut env_vars_changed = false;
+            let merged = info_1.merge(
+                info_2,
+                |source, meta_1, meta_2| {
+                    if meta_1 != meta_2 {
+                        checksums_changed = true;
+                        eprintln!("dep-info checksum changed between `rustc` passes: {source}");
+                    }
+                    meta_1
+                },
+                |key, val_1, val_2| {
+                    if val_1 != val_2 {
+                        env_vars_changed = true;
+                        eprintln!("dep-info env var changed between `rustc` passes: {key}");
+                    }
+                    val_1
+                },
+            );
+            if checksums_changed || env_vars_changed {
+                return Err(format!(
+                    "dep-info changes were detected between `rustc` passes, for details compare {} and {}",
+                    renamed_first.display(),
+                    second.display()
+                ));
+            }
+            merged.write_file(&second).map_err(|err| {
+                format!("failed to write combined dep-info to `{}`: {err}", second.display())
+            })?;
+            std::fs::remove_file(&renamed_first).unwrap_or_else(|err| {
+                eprintln!("warning: failed to remove `{}`: {err}", renamed_first.display())
+            });
+        }
+        (Some(original_first), None) => {
+            let renamed_first = rename_first_pass_dep_info(original_first);
+            std::fs::rename(renamed_first, original_first).map_err(|err| {
+                format!("failed to restore dep-info `{}`: {err}", original_first.display())
+            })?;
+        }
+        (None, Some(second)) => {
+            return Err(format!(
+                "second-pass dep-info `{}` has no corresponding first-pass dep-info",
+                second.display()
+            ));
+        }
+        (None, None) => {}
+    }
+    Ok(())
 }
 
 fn stable_attr(span: Span) -> Attribute {
@@ -541,7 +646,7 @@ fn stable_attr(span: Span) -> Attribute {
     Attribute::Parsed(AttributeKind::Stability {
         stability: Stability {
             level: StabilityLevel::Unstable {
-                reason: rustc_attr_ir::UnstableReason::Default,
+                reason: rustc_hir::attrs::UnstableReason::Default,
                 issue: None,
                 implied_by: None,
                 old_name: None,
