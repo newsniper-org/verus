@@ -567,40 +567,48 @@ pub(crate) fn translate_impl<'tcx>(
                     if phantom {
                         continue;
                     }
-                    // (the same inside the field's type: `Option<Box<Node>>` is checked as
-                    // `Option<Node>`, and a `PhantomData` inside it as `()`. Sound because the
-                    // inner type's `PartialEq` is then the derived one, and a hand-written impl
-                    // on `Box<Node>` would overlap core's.)
-                    let fty = {
-                        use rustc_middle::ty::TypeFoldable;
-                        let phantom_data = tcx.lang_items().phantom_data();
-                        fty.fold_with(&mut rustc_middle::ty::BottomUpFolder {
-                            tcx,
-                            ty_op: |t: rustc_middle::ty::Ty<'tcx>| match t.kind() {
-                                rustc_middle::ty::TyKind::Adt(a, a_args)
-                                    if a.is_box()
-                                        || tcx.is_diagnostic_item(rustc_span::sym::Rc, a.did())
-                                        || tcx
-                                            .is_diagnostic_item(rustc_span::sym::Arc, a.did()) =>
-                                {
-                                    a_args.type_at(0)
-                                }
-                                rustc_middle::ty::TyKind::Adt(a, _)
-                                    if Some(a.did()) == phantom_data =>
-                                {
-                                    tcx.types.unit
-                                }
-                                _ => t,
-                            },
-                            lt_op: |r| r,
-                            ct_op: |c| c,
-                        })
-                    };
+                    // (`Box`, `Rc` and `Arc` inside the field's type are checked by their contents
+                    // too, but without rewriting the type: under core's `Option`, `Result`,
+                    // tuples, arrays and `&`, whose `PartialEq` compares the components, the walk
+                    // goes on; any other type must be `Structural` as it is. An earlier version
+                    // rewrote `W<Box<L>>` to `W<L>` before asking, and with a field `x: T::A` of
+                    // `W` the two picked different impls of `A`: `ensures false` verified.)
+                    fn walk<'tcx>(
+                        tcx: rustc_middle::ty::TyCtxt<'tcx>,
+                        ty: rustc_middle::ty::Ty<'tcx>,
+                        leaf_ok: &dyn Fn(rustc_middle::ty::Ty<'tcx>) -> bool,
+                    ) -> bool {
+                        use rustc_middle::ty::TyKind;
+                        match ty.kind() {
+                            TyKind::Adt(a, args)
+                                if a.is_box()
+                                    || tcx.is_diagnostic_item(rustc_span::sym::Rc, a.did())
+                                    || tcx.is_diagnostic_item(rustc_span::sym::Arc, a.did()) =>
+                            {
+                                walk(tcx, args.type_at(0), leaf_ok)
+                            }
+                            TyKind::Adt(a, args)
+                                if tcx.is_diagnostic_item(rustc_span::sym::Option, a.did())
+                                    || tcx.is_diagnostic_item(rustc_span::sym::Result, a.did()) =>
+                            {
+                                args.types().all(|t| walk(tcx, t, leaf_ok))
+                            }
+                            TyKind::Tuple(ts) => ts.iter().all(|t| walk(tcx, t, leaf_ok)),
+                            TyKind::Array(t, _) => walk(tcx, *t, leaf_ok),
+                            TyKind::Ref(_, t, rustc_middle::ty::Mutability::Not) => {
+                                walk(tcx, *t, leaf_ok)
+                            }
+                            _ => leaf_ok(ty),
+                        }
+                    }
                     let infcx =
                         tcx.infer_ctxt().build(rustc_middle::ty::TypingMode::non_body_analysis());
-                    let ok = infcx
-                        .type_implements_trait(structural, [fty], param_env)
-                        .must_apply_modulo_regions();
+                    let leaf_ok = |t: rustc_middle::ty::Ty<'tcx>| {
+                        infcx
+                            .type_implements_trait(structural, [t], param_env)
+                            .must_apply_modulo_regions()
+                    };
+                    let ok = walk(tcx, fty, &leaf_ok);
                     if !ok {
                         return err_span_vec(
                             tcx.def_span(field.did),

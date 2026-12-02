@@ -149,8 +149,9 @@ The new checks run only when their option is given (`-V alloc-check`, `-V alloc-
   `dyn Tr: Structural` with no impl to check, and a hand-written `impl PartialEq for dyn Tr` let
   `ensures false` verify, also through a `&dyn Tr` field and across crates.
 * An impl of `Structural` requires each field to be `Structural`, at the impl's own type
-  (`Box<T>`, `Rc<T>` and `Arc<T>` by their `T`, also inside the field's type, as in
-  `Option<Box<Node>>`; `PhantomData` is fine) (a
+  (`Box<T>`, `Rc<T>` and `Arc<T>` by their `T`, also under `Option`, `Result`, tuples, arrays and
+  `&`, as in `Option<Box<Node>>`; `PhantomData` is fine; any other type is checked as it is, so
+  `W<Box<L>>` needs `W<Box<L>>: Structural`) (a
   hand-written `unsafe impl Structural` inside `verus!` with a field whose `PartialEq` returns
   `false`, or for `S<NotEq>` next to a hand-written `impl PartialEq for S<NotEq>`, made exec `==`
   SMT equality, and `ensures false` verified, on upstream too). Such an

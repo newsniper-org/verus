@@ -132,7 +132,8 @@ tactic 관련 기능을 예제를 따라 한 단계씩 익히려면 [따라 하�
   `dyn Tr: Structural`이 되어, 손으로 쓴 `impl PartialEq for dyn Tr`로 `ensures false`가 검증되었습니다(`&dyn Tr`
   필드나 다른 crate를 거쳐서도).
 * `Structural` impl은 각 필드가 impl 자신의 타입에서 `Structural`이어야 합니다(`Box<T>`, `Rc<T>`, `Arc<T>`는
-  `Option<Box<Node>>`처럼 필드 타입 안에 있어도 `T`로 보고, `PhantomData`는 괜찮습니다)(`verus!` 안에 손으로 쓴
+  `Option<Box<Node>>`처럼 `Option`, `Result`, 튜플, 배열, `&` 아래에 있어도 `T`로 보고(그 밖의 타입은 그대로 검사하므로
+  `W<Box<L>>`에는 `W<Box<L>>: Structural`이 필요합니다), `PhantomData`는 괜찮습니다)(`verus!` 안에 손으로 쓴
   `unsafe impl Structural`이, `PartialEq`가 `false`를 돌려주는 필드를 가지거나, 손으로 쓴
   `impl PartialEq for S<NotEq>` 옆의 `S<NotEq>`에 대한 것이면, exec `==`가 SMT 등식이 되어 `ensures false`가
   검증됐습니다. upstream에서도). 이런

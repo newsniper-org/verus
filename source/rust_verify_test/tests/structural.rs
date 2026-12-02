@@ -312,3 +312,29 @@ test_verify_one_file! {
         fn same(c: C<3>, g: G<u8>) -> (r: bool) ensures r { c == c && g == g }
     } => Ok(())
 }
+
+test_verify_one_file! {
+    // a `Box` inside a field's type is walked through on the field's real type: an earlier version
+    // checked `W<Box<L>>` as `W<L>`, and with `W`'s field `T::Output` the two picked different
+    // impls of `Not`, so `*s == *s` was SMT equality while the compiled `==` called `Bad::eq`
+    #[test] test_structural_box_under_projection_field code! {
+        use vstd::prelude::*;
+        use core::ops::Not;
+        verus! {
+        #[derive(PartialEq)]
+        pub struct L(pub u8);
+        unsafe impl Structural for L {}
+        pub struct Bad(pub u8);
+        #[derive(PartialEq)]
+        pub struct W<T: Not> { pub x: T::Output }
+        unsafe impl Structural for W<L> {}
+        #[derive(PartialEq)]
+        pub struct S { pub w: W<Box<L>> }
+        unsafe impl Structural for S {}
+        pub fn claims_eq(s: &S) -> (r: bool) ensures r { *s == *s }
+        }
+        impl Not for L { type Output = u8; fn not(self) -> u8 { 0 } }
+        impl Not for Box<L> { type Output = Bad; fn not(self) -> Bad { Bad(0) } }
+        impl PartialEq for Bad { fn eq(&self, _o: &Bad) -> bool { false } }
+    } => Err(err) => assert_vir_error_msg(err, "`Structural` requires each field to be `Structural`")
+}
