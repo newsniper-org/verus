@@ -355,6 +355,9 @@ fn place_var(place: &crate::ast::Place) -> Option<String> {
     match &place.x {
         PlaceX::Local(x) => Some(x.0.to_string()),
         PlaceX::ModeUnwrap(p, _) | PlaceX::UserDefinedTypInvariantObligation(p, _) => place_var(p),
+        // `&x` in spec code is a read of a temporary holding a read of `x`: in spec code a shared
+        // reference is its referent (`typ` is only decorated with `Ref`)
+        PlaceX::Temporary(e) => var_name(e),
         _ => None,
     }
 }

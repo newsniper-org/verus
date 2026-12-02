@@ -149,6 +149,8 @@ fn cnt_export_contents_and_roundtrip() {
     let open = &apply.row.open_additive[0];
     assert_eq!(open.label, "alloc");
     assert_eq!(open.var.param, "f");
+    // the tuple argument `(&x,)` is the term `x` (a shared reference is its referent in spec code)
+    assert_eq!(open.var.args, vec![Term::Var("x".into())]);
     assert_eq!(open.coeff.hi, Some(Term::Int("2".into())));
     let f = apply.params.iter().find(|p| p.name == "f").unwrap();
     assert!(f.callable);
