@@ -111,7 +111,9 @@ tactic 관련 기능을 예제를 따라 한 단계씩 익히려면 [따라 하�
   `S<NotEq>`, `&S<NotEq>`, `Box<S<NotEq>>`(`Box<S<NotEq>>` 필드를 가진 `Structural` 구조체를 거쳐서), projection
   `<u8 as Tr>::A`에 손으로 쓴 `PartialEq`를 두어 `ensures false`가 `--no-cheating`에서도 검증되었고, 그 `eq`의 할당이
   `-V alloc-check`에 보이지 않았습니다. 서로 다른 인스턴스 사이의 impl(`impl PartialEq<S<u16>> for S<u8>`)이나
-  `Structural` impl이 덮지 않는 인스턴스의 impl은 괜찮습니다.
+  `Structural` impl이 덮지 않는 인스턴스의 impl은 괜찮습니다. upstream이 `S<!>`에서 하던 `StructuralPartialEq` marker
+  검사는 뺐습니다(위 규칙이 같은 것을 확인합니다). 그 검사는 const generic 타입에서 rustc ICE를 냈고, `!`가 만족하지
+  않는 bound를 가진 타입을 거부했습니다.
 * `specialization`이나 `min_specialization`을 켠 crate에서는 `Structural`을 구현할 수 없습니다. 손으로 쓴
   `default impl<T> PartialEq for S<T>`가 derive된 impl의 부모가 되어 다른 `ne`를 줄 수 있었고, `!=`로 `ensures false`가
   검증되었습니다.

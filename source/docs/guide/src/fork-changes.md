@@ -124,7 +124,9 @@ The new checks run only when their option is given (`-V alloc-check`, `-V alloc-
   `ensures false`, also with `--no-cheating`, and hid the allocations of that `eq` from
   `-V alloc-check`. Hand-written impls between different instances
   (`impl PartialEq<S<u16>> for S<u8>`) or for an instance the `Structural` impl does not cover are
-  fine.
+  fine. Upstream's check of the `StructuralPartialEq` marker at `S<!>` is left out (the rule above
+  covers it): it made rustc ICE for a const-generic type and rejected types whose parameters have
+  bounds `!` does not meet.
 * `Structural` cannot be implemented in a crate that enables `specialization` or
   `min_specialization`: a hand-written `default impl<T> PartialEq for S<T>` could be the parent of
   the derived impl and give it another `ne`, and `!=` verified `ensures false`.

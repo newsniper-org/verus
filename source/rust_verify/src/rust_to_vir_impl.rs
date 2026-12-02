@@ -374,46 +374,34 @@ pub(crate) fn translate_impl<'tcx>(
                 };
                 ctxt.tcx.type_of(def_id).skip_binder()
             };
-            // TODO: this may be a bit of a hack: to query the TyCtxt for the StructuralEq impl it seems we need
-            // a concrete type, so apply ! to all type parameters
-            let ty_kind_applied_never = if let rustc_middle::ty::TyKind::Adt(def, substs) =
-                ty.kind()
-            {
-                // SMT equality includes ghost and tracked fields, whereas executable
-                // equality cannot observe their erased updates.
-                for field in def.all_fields() {
-                    if let Some(field_id) = field.did.as_local() {
-                        let attrs = ctxt.tcx.hir_attrs(ctxt.tcx.local_def_id_to_hir_id(field_id));
-                        if crate::attributes::get_mode(Mode::Exec, attrs) != Mode::Exec {
-                            return err_span_vec(
-                                ctxt.tcx.def_span(field.did),
-                                "`Structural` types cannot have ghost or tracked fields",
-                            );
-                        }
-                    }
-                }
-                rustc_middle::ty::TyKind::Adt(
-                    def.to_owned(),
-                    ctxt.tcx.mk_args_from_iter(substs.iter().map(|g| match g.kind() {
-                        rustc_middle::ty::GenericArgKind::Type(_) => (*ctxt.tcx).types.never.into(),
-                        _ => g,
-                    })),
-                )
-            } else {
+            // (fork) The check that upstream did here, `is_structural_eq_shallow` with `!` for every
+            // type parameter, is left out: the derive check below does the same at the impl's own
+            // type, and the `!` instance made rustc ICE for a const-generic type and rejected
+            // types whose parameters have bounds `!` does not meet (`T: Tr`).
+            let rustc_middle::ty::TyKind::Adt(def, _) = ty.kind() else {
                 return err_span_vec(
                     item.span,
                     "`Structural` can only be implemented for struct or enum types",
                 );
             };
-            let ty_applied_never = ctxt.tcx.mk_ty_from_kind(ty_kind_applied_never);
-            if !ty_applied_never.is_structural_eq_shallow(ctxt.tcx) {
-                return Err(vec![
-                    vir_err_span_str(
-                        item.span,
-                        &format!("structural impl for non-structural type {:?}", ty),
-                    )
-                    .help("make sure `PartialEq` is also auto-derived for this type"),
-                ]);
+            if def.is_union() {
+                return err_span_vec(
+                    item.span,
+                    "`Structural` can only be implemented for struct or enum types",
+                );
+            }
+            // SMT equality includes ghost and tracked fields, whereas executable
+            // equality cannot observe their erased updates.
+            for field in def.all_fields() {
+                if let Some(field_id) = field.did.as_local() {
+                    let attrs = ctxt.tcx.hir_attrs(ctxt.tcx.local_def_id_to_hir_id(field_id));
+                    if crate::attributes::get_mode(Mode::Exec, attrs) != Mode::Exec {
+                        return err_span_vec(
+                            ctxt.tcx.def_span(field.did),
+                            "`Structural` types cannot have ghost or tracked fields",
+                        );
+                    }
+                }
             }
             // Exec `==` on a `Structural` type is SMT equality, while the compiled `==` calls the
             // type's `PartialEq`. So at the impl's own type, `Self: PartialEq<Self>` must hold and

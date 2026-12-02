@@ -55,7 +55,7 @@ test_verify_one_file! {
             let v2 = Thing { v: true };
             assert(v1 == v2);
         }
-    } => Err(err) => assert_vir_error_msg(err, "structural impl for non-structural type Other")
+    } => Err(err) => assert_vir_error_msg(err, "`Structural` requires a built-in derived `PartialEq` implementation")
 }
 
 test_verify_one_file! {
@@ -295,4 +295,20 @@ test_verify_one_file! {
         }
         impl PartialEq for Wrap { fn eq(&self, _o: &Wrap) -> bool { false } }
     } => Err(err) => assert_vir_error_msg(err, "`Structural` requires each field to be `Structural`")
+}
+
+test_verify_one_file! {
+    // (fork) without upstream's check at `S<!>`: a const-generic type (which made rustc ICE) and a
+    // type parameter with a bound that `!` does not meet (which was rejected) are fine
+    #[test] test_structural_const_generic_and_bounded_param_ok verus_code! {
+        use vstd::prelude::*;
+        #[derive(PartialEq, Eq, Structural)]
+        pub struct C<const N: usize> { pub b: u8 }
+        pub trait Tr {}
+        impl Tr for u8 {}
+        #[derive(PartialEq, Eq)]
+        pub struct G<T: Tr> { pub x: T }
+        unsafe impl<T: Tr + Structural> Structural for G<T> {}
+        fn same(c: C<3>, g: G<u8>) -> (r: bool) ensures r { c == c && g == g }
+    } => Ok(())
 }
