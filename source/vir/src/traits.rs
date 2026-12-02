@@ -265,6 +265,7 @@ pub fn remove_undeclared_assoc_typ_bounds(krate: &Krate) -> Krate {
         if let Some(typ_bounds) = strip(&f.x.typ_bounds) {
             let attrs = Arc::new(crate::ast::FunctionAttrsX {
                 alloc_unmodeled_bounds: true,
+                impl_unmodeled_bounds: true,
                 ..(*f.x.attrs).clone()
             });
             *f = f.new_x(FunctionX { typ_bounds, attrs, ..f.x.clone() });
@@ -925,6 +926,7 @@ pub fn inherit_default_bodies(
                         // that VIR drops; for a generic impl, assume so
                         alloc_unmodeled_bounds: !trait_impl.x.typ_params.is_empty()
                             || default_function.x.attrs.alloc_unmodeled_bounds,
+                        impl_unmodeled_bounds: trait_impl.x.has_auto_trait_bounds,
                         // the copy runs the default method's body, which is checked as fip (or
                         // strict) where it is declared
                         fip: default_function.x.attrs.fip,

@@ -134,6 +134,12 @@ The new checks run only when their option is given (`-V alloc-check`, `-V alloc-
   `spec_eq(self, other)`) is accepted for an unverified `PartialEq` only when its `Rhs` is `Self`:
   `impl PartialEqSpecImpl<&S> for S` next to a hand-written `impl PartialEq<&S> for S` verified
   `ensures false`.
+* The requires/ensures axioms that Verus emits for a trait method impl used as a function value
+  (`FnDef`) are guarded by the impl's bounds, and not emitted when a bound of the impl cannot be
+  expressed (an auto trait; the method's own bounds do not count, since every impl has them). Upstream emits them unguarded: with
+  `impl<T: Copy> Tr for T { fn m(..) ensures r == 1 }` and `impl Tr for S { fn m(..) ensures r == 2 }`
+  (`S` is not `Copy`), the blanket impl's axiom also described `<S as Tr>::m`, and passing it as a
+  function value verified `ensures false`, also with `--no-cheating`.
 * A type alias inside `verus!` is a Verus item, so the anonymous constants in it (an array length,
   ..) are mode-checked like those of other items. `verus!` erases their ghost code in the
   compilation, so `type F = <[(); { let mut n = 1; proof { n = 2; } n }] as Pick>::T;` was one type

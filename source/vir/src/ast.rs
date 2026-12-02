@@ -1768,6 +1768,12 @@ pub struct FunctionAttrsX {
     /// not know, `traits::remove_undeclared_assoc_typ_bounds`), so its `call_allocates`
     /// axiom cannot be guarded by them and is not emitted
     pub alloc_unmodeled_bounds: bool,
+    /// (fork) The trait impl that this method belongs to has a bound VIR does not model (an
+    /// auto trait, or a bound dropped with an undeclared associated type), so the guard of its
+    /// requires/ensures FnDef axioms would be weaker than the impl's bounds, and they are not
+    /// emitted. Unlike `alloc_unmodeled_bounds`, the method's own bounds do not count: every impl
+    /// of the method has them, so they cannot tell two impls apart.
+    pub impl_unmodeled_bounds: bool,
     /// Is this function `tracked_swap`, which requires special handling
     pub tracked_swap: bool,
     /// Is this function `Option::tracked_take`, which requires special handling

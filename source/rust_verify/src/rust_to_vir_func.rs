@@ -311,6 +311,7 @@ fn handle_autospec<'tcx>(
                     trusted_only: false,
                     alloc_checked_crate: ctxt.cmd_line_args.alloc_check,
                     alloc_unmodeled_bounds: false,
+                    impl_unmodeled_bounds: false,
                     tracked_swap: false,
                     tracked_take_option: false,
                     is_async: false,
@@ -1652,6 +1653,10 @@ fn make_attributes<'tcx>(
         trusted_only: vattrs.trusted_only,
         alloc_checked_crate: ctxt.cmd_line_args.alloc_check,
         alloc_unmodeled_bounds: has_auto_trait_bounds(ctxt.tcx, def_id),
+        impl_unmodeled_bounds: ctxt
+            .tcx
+            .impl_of_assoc(def_id)
+            .is_some_and(|impl_id| has_auto_trait_bounds(ctxt.tcx, impl_id)),
         tracked_swap: vattrs.tracked_swap,
         tracked_take_option: vattrs.tracked_take_option,
         is_async: is_async,

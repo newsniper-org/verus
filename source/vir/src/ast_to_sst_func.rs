@@ -478,21 +478,36 @@ pub fn func_decl_to_sst(
         // type parameters are `AllocFreeDrop` (and is dropped if that trait is not available).
         let (drop_guards, drop_guards_ok) =
             crate::alloc_check::proxy_mut_ref_drop_guards(ctx, function);
+        // (the same for the requires/ensures axioms, but only the impl's own bounds count)
+        let req_ens_guardable = is_decl
+            || !is_trait_impl
+            || !function.x.attrs.impl_unmodeled_bounds
+                && function.x.typ_bounds.iter().all(|b| match &**b {
+                    crate::ast::GenericBoundX::Trait(crate::ast::TraitId::Path(path), _) => {
+                        ctx.trait_map.contains_key(path)
+                    }
+                    _ => true,
+                });
         for fndef_axiom in fndef_axioms.iter() {
-            if !all_bounds_guarded && crate::alloc_check::mentions_call_allocates(fndef_axiom) {
+            let is_alloc_axiom = crate::alloc_check::mentions_call_allocates(fndef_axiom);
+            // (fork) The requires/ensures axioms of a trait method impl are guarded by the impl's
+            // bounds too, and not emitted when some bound cannot be expressed: upstream emits
+            // them unguarded, so with `impl<T: Copy> Tr for T { fn m(..) ensures r == 1 }` and
+            // `impl Tr for S { fn m(..) ensures r == 2 }` (S not Copy), the blanket impl's axiom
+            // also described `<S as Tr>::m`, and calling it as a function value verified
+            // `ensures false`, also with --no-cheating.
+            if is_alloc_axiom && !all_bounds_guarded || !is_alloc_axiom && !req_ens_guardable {
                 continue;
             }
-            if !drop_guards_ok && crate::alloc_check::mentions_call_allocates(fndef_axiom) {
+            if !drop_guards_ok && is_alloc_axiom {
                 continue;
             }
-            // (only the alloc-check axioms are guarded; the requires/ensures FnDef axioms are as
-            // upstream has them)
-            let fndef_axiom = &if ctx.global.alloc_check
-                && crate::alloc_check::mentions_call_allocates(fndef_axiom)
-            {
+            let fndef_axiom = &if ctx.global.alloc_check && is_alloc_axiom {
                 let mut guards = bound_guards.clone();
                 guards.extend(drop_guards.iter().cloned());
                 crate::alloc_check::guard_forall_body(fndef_axiom, &guards)
+            } else if is_trait_impl && !is_alloc_axiom {
+                crate::alloc_check::guard_forall_body(fndef_axiom, &bound_guards)
             } else {
                 fndef_axiom.clone()
             };

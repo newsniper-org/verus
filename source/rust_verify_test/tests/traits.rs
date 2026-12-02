@@ -6530,3 +6530,70 @@ test_verify_one_file_with_options! {
         fn t() -> (r: bool) ensures r { S(1).eq(&S(1)) }
     } => Ok(())
 }
+
+test_verify_one_file! {
+    // (fork) the requires/ensures FnDef axioms of a blanket impl are guarded by its bounds:
+    // otherwise `impl<T: Copy> Tr for T`'s axiom also described `<S as Tr>::m` (S is not Copy),
+    // and calling it as a function value verified `ensures false`
+    #[test] fndef_axiom_blanket_impl_guarded verus_code! {
+        use vstd::prelude::*;
+        pub trait Tr { fn m(&self) -> (r: u8); }
+        impl<T: Copy> Tr for T { fn m(&self) -> (r: u8) ensures r == 1 { 1 } }
+        pub struct S;
+        impl Tr for S { fn m(&self) -> (r: u8) ensures r == 2 { 2 } }
+        fn call_it<F: Fn(&S) -> u8>(f: F, s: &S) -> (r: u8) requires f.requires((s,)) ensures f.ensures((s,), r) { f(s) }
+        pub fn bad() ensures false { // FAILS
+            let s = S;
+            let r = call_it(<S as Tr>::m, &s);
+            assert(r == 2);
+        }
+    } => Err(err) => assert_one_fails(err)
+}
+
+test_verify_one_file! {
+    // a guarded axiom still applies where the bounds hold
+    #[test] fndef_axiom_blanket_impl_guarded_ok verus_code! {
+        use vstd::prelude::*;
+        pub trait Tr { fn m(&self) -> (r: u8); }
+        impl<T: Copy> Tr for T { fn m(&self) -> (r: u8) ensures r == 1 { 1 } }
+        pub struct S;
+        impl Tr for S { fn m(&self) -> (r: u8) ensures r == 2 { 2 } }
+        fn call_it<A, F: Fn(&A) -> u8>(f: F, a: &A) -> (r: u8) requires f.requires((a,)) ensures f.ensures((a,), r) { f(a) }
+        fn good() {
+            let x: u16 = 7;
+            let r = call_it(<u16 as Tr>::m, &x);
+            assert(r == 1);
+            let s = S;
+            let q = call_it(<S as Tr>::m, &s);
+            assert(q == 2);
+        }
+    } => Ok(())
+}
+
+test_verify_one_file! {
+    // the guarded FnDef axioms are kept for an inherited default method of a generic impl, and for
+    // an impl whose method (not the impl) has an auto-trait bound
+    #[test] fndef_axiom_guard_keeps_inherited_and_method_bounds verus_code! {
+        use vstd::prelude::*;
+        pub trait Tr {
+            fn m(&self) -> (r: u8)
+                default_ensures r == 1
+            { 1 }
+        }
+        pub struct W<T>(pub T);
+        impl<T> Tr for W<T> {}
+        pub trait Tr2 { fn n<G: Send>(&self, g: G) -> (r: u8); }
+        pub struct S;
+        impl Tr2 for S { fn n<G: Send>(&self, g: G) -> (r: u8) ensures r == 2 { 2 } }
+        fn call_it<A, F: Fn(&A) -> u8>(f: F, a: &A) -> (r: u8) requires f.requires((a,)) ensures f.ensures((a,), r) { f(a) }
+        fn call_it2<F: Fn(&S, u8) -> u8>(f: F, s: &S) -> (r: u8) requires f.requires((s, 0u8)) ensures f.ensures((s, 0u8), r) { f(s, 0) }
+        fn good() {
+            let w = W(3u8);
+            let r = call_it(<W<u8> as Tr>::m, &w);
+            assert(r == 1);
+            let s = S;
+            let q = call_it2(<S as Tr2>::n::<u8>, &s);
+            assert(q == 2);
+        }
+    } => Ok(())
+}
