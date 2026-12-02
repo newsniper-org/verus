@@ -3632,6 +3632,9 @@ impl Verifier {
         .map_err(map_err_diagnostics)?;
         // (the log shows the crate as verified, with the hints)
         self.maybe_log_vir_crate(&merged_crate).map_err(map_err_diagnostics)?;
+        let crate_name = tcx.crate_name(rustc_hir::def_id::LOCAL_CRATE).to_string();
+        self.maybe_emit_cnt(&merged_crate, &local_crate, &crate_name)
+            .map_err(map_err_diagnostics)?;
 
         self.vir_crate = Some(merged_crate.clone());
         if self.args.output_json {
@@ -3740,6 +3743,28 @@ impl Verifier {
             }
         }
         Ok(())
+    }
+
+    /// `-V emit-cnt=<path>`: write the `verus-cnt-exchange` export of the crate
+    fn maybe_emit_cnt(
+        &mut self,
+        merged_crate: &Krate,
+        local_crate: &Krate,
+        crate_name: &str,
+    ) -> Result<(), VirErr> {
+        let Some(path) = &self.args.emit_cnt else { return Ok(()) };
+        if !self.args.alloc_check {
+            return Err(error("-V emit-cnt needs -V alloc-check (or -V alloc-check-strict)"));
+        }
+        let mut flags = vec!["alloc-check".to_string()];
+        if self.args.alloc_check_strict {
+            flags.push("alloc-check-strict".to_string());
+        }
+        let exchange = vir::cnt_export::export(merged_crate, local_crate, crate_name, flags);
+        let mut json = serde_json::to_string_pretty(&exchange)
+            .map_err(|e| error(format!("-V emit-cnt: could not serialize: {}", e)))?;
+        json.push('\n');
+        std::fs::write(path, json).map_err(|e| io_vir_err(format!("could not write {}", path), e))
     }
 
     fn maybe_log_vir_crate(&mut self, krate: &Krate) -> Result<(), VirErr> {

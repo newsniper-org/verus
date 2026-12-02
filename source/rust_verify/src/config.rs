@@ -124,6 +124,7 @@ const EXTENDED_CHECK_API_SAFETY: &str = "check-api-safety";
 const EXTENDED_ALLOC_CHECK: &str = "alloc-check";
 const EXTENDED_ALLOC_CHECK_STRICT: &str = "alloc-check-strict";
 const EXTENDED_FIP_LINT: &str = "fip-lint";
+const EXTENDED_EMIT_CNT: &str = "emit-cnt";
 const EXTENDED_NO_BV_SIMPLIFY: &str = "no-bv-simplify";
 const EXTENDED_TRIAGE: &str = "triage";
 const EXTENDED_OBSERVER: &str = "observer";
@@ -160,6 +161,10 @@ const EXTENDED_KEYS: &[(&str, &str)] = &[
     (
         EXTENDED_ALLOC_CHECK_STRICT,
         "Like alloc-check, and also require every function with an `allocates` bound to be `no_unwind`, so that no panic path exists. Experimental.",
+    ),
+    (
+        EXTENDED_EMIT_CNT,
+        "=<path>: with -V alloc-check, write the crate's allocation and deallocation bounds and the control structure of its exec bodies to <path> in the `verus-cnt-exchange` format (JSON), for an external bound inference tool. Does not change what is verified. Experimental.",
     ),
     (
         EXTENDED_FIP_LINT,
@@ -270,6 +275,8 @@ pub struct ArgsX {
     pub alloc_check: bool,
     pub alloc_check_strict: bool,
     pub fip_lint: bool,
+    /// `-V emit-cnt=<path>`
+    pub emit_cnt: Option<String>,
     pub fip_lint_fix: bool,
     pub no_bv_simplify: bool,
     pub triage: bool,
@@ -333,6 +340,7 @@ impl ArgsX {
             alloc_check: Default::default(),
             alloc_check_strict: Default::default(),
             fip_lint: Default::default(),
+            emit_cnt: None,
             fip_lint_fix: Default::default(),
             no_bv_simplify: Default::default(),
             triage: Default::default(),
@@ -947,6 +955,14 @@ pub fn parse_args_with_imports(
             || extended.contains_key(EXTENDED_ALLOC_CHECK_STRICT),
         alloc_check_strict: extended.contains_key(EXTENDED_ALLOC_CHECK_STRICT),
         fip_lint: extended.contains_key(EXTENDED_FIP_LINT),
+        emit_cnt: match extended.get(EXTENDED_EMIT_CNT) {
+            None => None,
+            Some(Some(path)) => Some(path.clone()),
+            Some(None) => error(format!(
+                "-V {} needs the path of the file to write, e.g. -V {}=cnt.json",
+                EXTENDED_EMIT_CNT, EXTENDED_EMIT_CNT
+            )),
+        },
         fip_lint_fix: match extended.get(EXTENDED_FIP_LINT) {
             None | Some(None) => false,
             Some(Some(v)) if v == "fix" => true,

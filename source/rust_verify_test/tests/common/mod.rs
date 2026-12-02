@@ -512,6 +512,7 @@ pub fn run_verus_with_crate_args(
             || option.starts_with("hints=")
             || *option == "hints-locked"
             || option.starts_with("float-target-test=")
+            || option.starts_with("emit-cnt=")
         {
             verus_args.push("-V".to_string());
             verus_args.push(option.to_string());

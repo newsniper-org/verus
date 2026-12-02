@@ -1,0 +1,188 @@
+#![feature(rustc_private)]
+#[macro_use]
+mod common;
+use common::*;
+
+// `-V emit-cnt=<path>`: the `verus-cnt-exchange` export of a crate's allocation and deallocation
+// bounds and of the control structure of its exec bodies (vir/src/cnt_export.rs)
+
+use vir::cnt_export::{Arg, Body, Callee, Exchange, FunctionRec, Term};
+
+const CODE: &str = verus_code_str! {
+    use vstd::prelude::*;
+
+    pub struct Node { pub val: u64, pub next: Option<Box<Node>> }
+
+    #[verifier::fip]
+    fn halve(mut b: Box<Node>) -> (r: Box<Node>) {
+        b.val = b.val / 2;
+        b
+    }
+
+    #[verifier::fip]
+    fn make() -> (r: Box<u64>)
+        allocates 1
+    {
+        Box::new(3)
+    }
+
+    fn make_two(n: u64) -> (r: (Box<u64>, Box<u64>))
+        allocates 2
+    {
+        if n > 3 {
+            (make(), make())
+        } else {
+            (Box::new(1), make())
+        }
+    }
+
+    pub fn apply<F: Fn(&u8) -> bool>(x: u8, f: F) -> (r: bool)
+        requires
+            vstd::alloc_check::bound_drop_alloc_free::<F>(),
+            f.requires((&x,)),
+        allocates 1 + 2 * call_allocations(f, (&x,))
+    {
+        let b = Box::new(x);
+        f(&x) && f(&*b)
+    }
+
+    fn count(n: u64) -> (r: u64)
+        allocates 0
+    {
+        let mut i: u64 = 0;
+        while i < n
+            invariant i <= n, allocated() == 0,
+            decreases n - i,
+        {
+            i = i + 1;
+        }
+        i
+    }
+};
+
+fn find<'a>(ex: &'a Exchange, id: &str) -> &'a FunctionRec {
+    ex.functions
+        .iter()
+        .find(|f| f.id.ends_with(id))
+        .unwrap_or_else(|| panic!("no function {} in {:?}", id, ex.functions.iter().map(|f| &f.id).collect::<Vec<_>>()))
+}
+
+fn calls(b: &Body, out: &mut Vec<String>) {
+    match b {
+        Body::Seq(bs) => bs.iter().for_each(|b| calls(b, out)),
+        Body::If { then, els, .. } => {
+            calls(then, out);
+            if let Some(e) = els {
+                calls(e, out);
+            }
+        }
+        Body::Match { arms } => arms.iter().for_each(|a| calls(&a.body, out)),
+        Body::Loop(l) => calls(&l.body, out),
+        Body::Call(c) => out.push(match &c.callee {
+            Callee::Fun { id, .. } => id.clone(),
+            Callee::Param(p) => format!("param:{}", p),
+            Callee::Local(l) => format!("local:{}", l),
+            Callee::Unknown => "?".to_string(),
+        }),
+        _ => {}
+    }
+}
+
+fn emit(name: &str, dir: &std::path::Path) -> (String, Exchange) {
+    let path = dir.join(format!("{}.json", name));
+    let opt = format!("emit-cnt={}", path.display());
+    let result = verify_one_file(name, CODE.to_string(), &["-V alloc-check", &opt]);
+    assert!(result.is_ok(), "verification failed: {:?}", result.err().map(|e| e.errors));
+    let text = std::fs::read_to_string(&path).expect("the export was not written");
+    let ex: Exchange = serde_json::from_str(&text).expect("the export does not parse");
+    (text, ex)
+}
+
+#[test]
+fn cnt_export_contents_and_roundtrip() {
+    let dir = tempfile::tempdir().unwrap();
+    let (text, ex) = emit("cnt_export_contents", dir.path());
+
+    // round trip: parsing and printing again gives the same bytes
+    let again = serde_json::to_string_pretty(&ex).unwrap() + "\n";
+    assert_eq!(text, again);
+
+    assert_eq!(ex.format, "verus-cnt-exchange");
+    assert_eq!(ex.version, "1.0");
+    assert_eq!(ex.labels.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(), [
+        "alloc", "dealloc", "stack"
+    ]);
+
+    // fip: deallocations bounded by 0
+    let halve = find(&ex, "halve");
+    assert!(halve.attrs.fip);
+    assert_eq!(halve.row.closed.dealloc.hi, Some(Term::Int("0".into())));
+    assert_eq!(halve.row.closed.alloc.hi, None);
+
+    let make = find(&ex, "make");
+    assert_eq!(make.row.closed.alloc.hi, Some(Term::Int("1".into())));
+
+    // a branch with calls in both arms
+    let make_two = find(&ex, "make_two");
+    let body = make_two.body.as_ref().unwrap();
+    let mut cs = vec![];
+    calls(body, &mut cs);
+    assert!(cs.iter().filter(|c| c.ends_with("make")).count() == 3, "{:?}", cs);
+    fn has_if(b: &Body) -> bool {
+        match b {
+            Body::If { .. } => true,
+            Body::Seq(bs) => bs.iter().any(has_if),
+            _ => false,
+        }
+    }
+    assert!(has_if(body), "{:?}", body);
+
+    // `1 + 2 * call_allocations(f, (&x,))` splits into a closed part and a row variable
+    let apply = find(&ex, "apply");
+    assert_eq!(apply.row.closed.alloc.hi, Some(Term::Int("1".into())));
+    assert!(apply.row.residual.is_empty(), "{:?}", apply.row.residual);
+    assert_eq!(apply.row.open_additive.len(), 1);
+    let open = &apply.row.open_additive[0];
+    assert_eq!(open.label, "alloc");
+    assert_eq!(open.var.param, "f");
+    assert_eq!(open.coeff.hi, Some(Term::Int("2".into())));
+    let f = apply.params.iter().find(|p| p.name == "f").unwrap();
+    assert!(f.callable);
+    assert!(f.grade.is_none());
+    let mut cs = vec![];
+    calls(apply.body.as_ref().unwrap(), &mut cs);
+    assert_eq!(cs.iter().filter(|c| *c == "param:f").count(), 2, "{:?}", cs);
+
+    // a loop whose invariant mentions the counter
+    let count = find(&ex, "count");
+    fn find_loop(b: &Body) -> Option<&vir::cnt_export::LoopRec> {
+        match b {
+            Body::Loop(l) => Some(l),
+            Body::Seq(bs) => bs.iter().find_map(find_loop),
+            _ => None,
+        }
+    }
+    let l = find_loop(count.body.as_ref().unwrap()).expect("no loop");
+    assert_eq!(l.source, "while");
+    assert!(l.decreases);
+    assert!(l.inv_mentions_counter);
+
+    // only exec functions of this crate
+    assert!(ex.functions.iter().all(|f| f.mode == "exec"));
+    assert!(ex.drop_types.iter().any(|d| d.datatype.ends_with("Node")));
+    let _ = Arg::Graded(String::new());
+}
+
+#[test]
+fn cnt_export_is_deterministic() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, _) = emit("cnt_export_det", dir.path());
+    let (b, _) = emit("cnt_export_det", dir.path());
+    assert_eq!(a, b);
+}
+
+test_verify_one_file_with_options! {
+    #[test] cnt_export_needs_alloc_check ["emit-cnt=/dev/null"] => verus_code! {
+        fn f() {}
+    } => Err(err) => assert_vir_error_msg(err, "-V emit-cnt needs -V alloc-check")
+}
