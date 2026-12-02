@@ -199,3 +199,44 @@ test_verify_one_file_with_options! {
         fn f() {}
     } => Err(err) => assert_vir_error_msg(err, "-V emit-cnt needs -V alloc-check")
 }
+
+// a trait method impl takes its unwind spec from the declaration (exporting it used to panic in
+// `unwind_spec_or_default`); the impl links to the declaration
+#[test]
+fn cnt_export_trait_method_impl() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.json");
+    let opt = format!("emit-cnt={}", path.display());
+    let code = verus_code_str! {
+        use vstd::prelude::*;
+        pub trait Make {
+            fn make(&self) -> (r: u64)
+                no_unwind
+                allocates 0;
+        }
+        pub struct S;
+        impl Make for S {
+            fn make(&self) -> (r: u64) {
+                1
+            }
+        }
+    };
+    let result = verify_one_file("cnt_export_trait", code.to_string(), &["-V alloc-check", &opt]);
+    assert!(result.is_ok(), "verification failed: {:?}", result.err().map(|e| e.errors));
+    let text = std::fs::read_to_string(&path).expect("the export was not written");
+    let ex: Exchange = serde_json::from_str(&text).unwrap();
+    let decl = ex
+        .functions
+        .iter()
+        .find(|f| f.kind == "trait_method_decl" && f.id.ends_with("make"))
+        .unwrap_or_else(|| panic!("{}", text));
+    assert!(decl.body.is_none());
+    assert_eq!(decl.row.closed.alloc.hi, Some(Term::Int("0".into())));
+    let imp = ex
+        .functions
+        .iter()
+        .find(|f| f.trait_method.as_deref() == Some(decl.id.as_str()))
+        .unwrap_or_else(|| panic!("{}", text));
+    assert_eq!(imp.unwind.kind, "no_unwind");
+    assert!(imp.body.is_some());
+}

@@ -952,7 +952,17 @@ impl<'a> Exporter<'a> {
             alloc: x.allocates_cond.as_ref().map(|e| self.term(e)),
             dealloc: x.deallocates.as_ref().map(|e| self.term(e)),
         };
-        let unwind = match x.unwind_spec_or_default() {
+        // a trait method impl takes its unwind spec from the trait's declaration
+        let unwind_spec = match &x.kind {
+            FunctionKind::TraitMethodImpl { method, .. } => match self.funs.get(method) {
+                Some(decl) if !matches!(decl.x.kind, FunctionKind::TraitMethodImpl { .. }) => {
+                    decl.x.unwind_spec_or_default()
+                }
+                _ => UnwindSpec::MayUnwind,
+            },
+            _ => x.unwind_spec_or_default(),
+        };
+        let unwind = match unwind_spec {
             UnwindSpec::MayUnwind => Unwind { kind: "may".to_string(), cond: None },
             UnwindSpec::NoUnwind => Unwind { kind: "no_unwind".to_string(), cond: None },
             UnwindSpec::NoUnwindWhen(c) => {
