@@ -729,9 +729,12 @@ fn fip_trmc_fix_files() {
     // a read-only file is left alone
     std::fs::write(dir.join("ro.rs"), &src).unwrap();
     std::fs::set_permissions(dir.join("ro.rs"), std::fs::Permissions::from_mode(0o440)).unwrap();
-    let e = fix("ro.rs");
-    assert!(e.contains("cannot be written"), "{}", e);
-    assert!(!rewritten(&dir.join("ro.rs")));
+    // (a process that may write anyway, like root, has no read-only file to test with)
+    if std::fs::OpenOptions::new().write(true).open(dir.join("ro.rs")).is_err() {
+        let e = fix("ro.rs");
+        assert!(e.contains("cannot be written"), "{}", e);
+        assert!(!rewritten(&dir.join("ro.rs")));
+    }
     // CRLF line endings
     std::fs::write(dir.join("crlf.rs"), src.replace('\n', "\r\n")).unwrap();
     let e = fix("crlf.rs");
