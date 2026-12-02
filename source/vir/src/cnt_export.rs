@@ -343,7 +343,47 @@ fn is_nonstatic_call(fun: &Fun) -> bool {
     *fun.path == *crate::def::nonstatic_call_path(false)
 }
 
+/// The local variable a place is rooted at, if the place is that variable itself (seen through
+/// `Ghost`/`Tracked` unwrapping)
+fn place_var(place: &crate::ast::Place) -> Option<String> {
+    use crate::ast::PlaceX;
+    match &place.x {
+        PlaceX::Local(x) => Some(x.0.to_string()),
+        PlaceX::ModeUnwrap(p, _) | PlaceX::UserDefinedTypInvariantObligation(p, _) => place_var(p),
+        _ => None,
+    }
+}
+
+/// The local variable a place is rooted at
+fn place_root(place: &crate::ast::Place) -> Option<String> {
+    use crate::ast::PlaceX;
+    match &place.x {
+        PlaceX::Local(x) => Some(x.0.to_string()),
+        PlaceX::Field(_, p)
+        | PlaceX::DerefMut(p)
+        | PlaceX::ModeUnwrap(p, _)
+        | PlaceX::Index(p, ..)
+        | PlaceX::WithExpr(_, p)
+        | PlaceX::UserDefinedTypInvariantObligation(p, _) => place_root(p),
+        PlaceX::Temporary(_) => None,
+    }
+}
+
+fn expr_place(e: &Expr) -> Option<&crate::ast::Place> {
+    match &e.x {
+        ExprX::ReadPlace(p, _)
+        | ExprX::ImplicitReborrowOrSpecRead(p, _, _)
+        | ExprX::BorrowMut(p)
+        | ExprX::TwoPhaseBorrowMut(p)
+        | ExprX::BorrowMutTracked(p) => Some(p),
+        _ => None,
+    }
+}
+
 fn var_name(e: &Expr) -> Option<String> {
+    if let Some(p) = expr_place(e) {
+        return place_var(p);
+    }
     match &e.x {
         ExprX::Var(x) | ExprX::VarAt(x, _) => Some(x.0.to_string()),
         ExprX::Unary(UnaryOp::CoerceMode { .. }, e1)
@@ -359,6 +399,9 @@ fn vars_of(e: &Expr) -> Vec<String> {
     crate::ast_visitor::expr_visitor_walk(e, &mut |e: &Expr| {
         if let ExprX::Var(x) | ExprX::VarAt(x, _) = &e.x {
             vars.push(x.0.to_string());
+        }
+        if let Some(x) = expr_place(e).and_then(place_root) {
+            vars.push(x);
         }
         VisitorControlFlow::Recurse
     });
@@ -447,6 +490,7 @@ impl<'a> Exporter<'a> {
             ExprX::Const(Constant::Int(i)) => Term::Int(i.to_string()),
             ExprX::Const(Constant::Bool(b)) => Term::Bool(*b),
             ExprX::Var(x) | ExprX::VarAt(x, _) => Term::Var(x.0.to_string()),
+            _ if var_name(e).is_some() => Term::Var(var_name(e).unwrap()),
             ExprX::Unary(UnaryOp::Clip { .. } | UnaryOp::CoerceMode { .. }, e1)
             | ExprX::UnaryOpr(UnaryOpr::Box(_) | UnaryOpr::Unbox(_), e1) => self.term(e1),
             ExprX::Unary(UnaryOp::Not, e1) => Term::Not(Box::new(self.term(e1))),

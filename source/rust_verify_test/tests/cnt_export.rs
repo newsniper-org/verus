@@ -102,6 +102,9 @@ fn emit(name: &str, dir: &std::path::Path) -> (String, Exchange) {
 fn cnt_export_contents_and_roundtrip() {
     let dir = tempfile::tempdir().unwrap();
     let (text, ex) = emit("cnt_export_contents", dir.path());
+    if let Ok(p) = std::env::var("CNT_EXPORT_DUMP") {
+        std::fs::write(p, &text).unwrap();
+    }
 
     // round trip: parsing and printing again gives the same bytes
     let again = serde_json::to_string_pretty(&ex).unwrap() + "\n";
@@ -117,7 +120,8 @@ fn cnt_export_contents_and_roundtrip() {
     let halve = find(&ex, "halve");
     assert!(halve.attrs.fip);
     assert_eq!(halve.row.closed.dealloc.hi, Some(Term::Int("0".into())));
-    assert_eq!(halve.row.closed.alloc.hi, None);
+    // (`#[verifier::fip]` without `allocates` is `allocates 0`)
+    assert_eq!(halve.row.closed.alloc.hi, Some(Term::Int("0".into())));
 
     let make = find(&ex, "make");
     assert_eq!(make.row.closed.alloc.hi, Some(Term::Int("1".into())));
