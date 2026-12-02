@@ -19,11 +19,13 @@
 //! Exporting does not change what is verified.
 
 use crate::ast::{
-    ArithOp, BinaryOp, BuiltinSpecFun, CallTarget, CallTargetKind, Constant, Dt, Expr, ExprX,
-    Fun, Function, FunctionKind, InequalityOp, Krate, LogicalOp, Mode, Typ, TypX,
-    UnaryOp, UnaryOpr, UnwindSpec,
+    ArithOp, BinaryOp, BuiltinSpecFun, CallTarget, CallTargetKind, Constant, Dt, Expr, ExprX, Fun,
+    Function, FunctionKind, InequalityOp, Krate, LogicalOp, Mode, Typ, TypX, UnaryOp, UnaryOpr,
+    UnwindSpec,
 };
-use crate::ast_util::{fun_as_friendly_rust_name, path_as_friendly_rust_name, typ_to_diagnostic_str};
+use crate::ast_util::{
+    fun_as_friendly_rust_name, path_as_friendly_rust_name, typ_to_diagnostic_str,
+};
 use crate::visitor::VisitorControlFlow;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -41,6 +43,9 @@ pub struct Exchange {
     pub crate_name: String,
     pub labels: Vec<Label>,
     pub functions: Vec<FunctionRec>,
+    /// Functions of other crates (vstd, std specs, ..) that the exported bodies call, with
+    /// their bounds only (`body` is always None)
+    pub external_functions: Vec<FunctionRec>,
     pub closures: Vec<ClosureRec>,
     pub drop_types: Vec<DropType>,
 }
@@ -387,8 +392,7 @@ fn var_name(e: &Expr) -> Option<String> {
     match &e.x {
         ExprX::Var(x) | ExprX::VarAt(x, _) => Some(x.0.to_string()),
         ExprX::Unary(UnaryOp::CoerceMode { .. }, e1)
-        | ExprX::UnaryOpr(UnaryOpr::Box(_) | UnaryOpr::Unbox(_), e1)
-        => var_name(e1),
+        | ExprX::UnaryOpr(UnaryOpr::Box(_) | UnaryOpr::Unbox(_), e1) => var_name(e1),
         _ => None,
     }
 }
@@ -452,6 +456,8 @@ struct Exporter<'a> {
     /// callable parameters and locals in scope (an over-approximation by name)
     callable: HashSet<String>,
     params: HashSet<String>,
+    /// functions called from exported bodies
+    called: HashSet<Fun>,
 }
 
 impl<'a> Exporter<'a> {
@@ -550,11 +556,9 @@ impl<'a> Exporter<'a> {
                     LogicalOp::Implies => Term::Implies(Box::new(t1), Box::new(t2)),
                 }
             }
-            ExprX::If(c, t, Some(f)) => Term::Ite(
-                Box::new(self.term(c)),
-                Box::new(self.term(t)),
-                Box::new(self.term(f)),
-            ),
+            ExprX::If(c, t, Some(f)) => {
+                Term::Ite(Box::new(self.term(c)), Box::new(self.term(t)), Box::new(self.term(f)))
+            }
             ExprX::Block(stmts, Some(tail)) if stmts.is_empty() => self.term(tail),
             ExprX::Call { target: CallTarget::BuiltinSpecFun(f, _, _), args, .. } => {
                 let rv = match f {
@@ -742,8 +746,7 @@ impl<'a> Exporter<'a> {
                 out.push(Body::If { cond, then, els });
             }
             ExprX::Match(_, arms, _) => {
-                let skip: Vec<&Expr> =
-                    arms.iter().flat_map(|a| [&a.x.guard, &a.x.body]).collect();
+                let skip: Vec<&Expr> = arms.iter().flat_map(|a| [&a.x.guard, &a.x.body]).collect();
                 self.children(e, &skip, out);
                 let arms = arms
                     .iter()
@@ -802,6 +805,10 @@ impl<'a> Exporter<'a> {
                             let is_alloc_source = self.funs.get(fun).map_or(false, |f| {
                                 f.x.attrs.allocator_runtime || f.x.attrs.encapsulates_alloc
                             });
+                            self.called.insert(fun.clone());
+                            if let CallTargetKind::DynamicResolved { resolved, .. } = kind {
+                                self.called.insert(resolved.clone());
+                            }
                             let args = args.iter().map(|a| self.arg(a)).collect();
                             out.push(Body::Call(CallRec {
                                 callee: Callee::Fun { id: self.fun_id(fun), resolved },
@@ -904,7 +911,7 @@ impl<'a> Exporter<'a> {
         }
     }
 
-    fn function(&mut self, f: &Function) -> FunctionRec {
+    fn function(&mut self, f: &Function, with_body: bool) -> FunctionRec {
         let x = &f.x;
         let id = self.fun_id(&x.name);
         let (kind, trait_method) = match &x.kind {
@@ -954,7 +961,7 @@ impl<'a> Exporter<'a> {
         };
         let skip_body = x.attrs.allocator_runtime || x.attrs.encapsulates_alloc;
         let body = match &x.body {
-            Some(b) if !skip_body => Some(self.body(b)),
+            Some(b) if with_body && !skip_body => Some(self.body(b)),
             _ => None,
         };
         FunctionRec {
@@ -1035,12 +1042,7 @@ fn is_structured(e: &Expr) -> bool {
 /// Export the exec functions (and trait method declarations) of `local` (the functions of the
 /// crate being verified), looking them up in `merged` (after resolution inference, which
 /// inserts the deallocation charges).
-pub fn export(
-    merged: &Krate,
-    local: &Krate,
-    crate_name: &str,
-    flags: Vec<String>,
-) -> Exchange {
+pub fn export(merged: &Krate, local: &Krate, crate_name: &str, flags: Vec<String>) -> Exchange {
     let local_funs: HashSet<&Fun> = local.functions.iter().map(|f| &f.x.name).collect();
     let funs: HashMap<Fun, &Function> =
         merged.functions.iter().map(|f| (f.x.name.clone(), f)).collect();
@@ -1066,6 +1068,7 @@ pub fn export(
         cur: String::new(),
         callable: HashSet::new(),
         params: HashSet::new(),
+        called: HashSet::new(),
     };
     let mut selected: Vec<&Function> = merged
         .functions
@@ -1073,7 +1076,16 @@ pub fn export(
         .filter(|f| local_funs.contains(&f.x.name) && f.x.mode == Mode::Exec)
         .collect();
     selected.sort_by_cached_key(|f| ex.fun_id(&f.x.name));
-    let functions: Vec<FunctionRec> = selected.into_iter().map(|f| ex.function(f)).collect();
+    let functions: Vec<FunctionRec> = selected.into_iter().map(|f| ex.function(f, true)).collect();
+    let called = std::mem::take(&mut ex.called);
+    let mut externals: Vec<&Function> = merged
+        .functions
+        .iter()
+        .filter(|f| called.contains(&f.x.name) && !local_funs.contains(&f.x.name))
+        .collect();
+    externals.sort_by_cached_key(|f| ex.fun_id(&f.x.name));
+    let external_functions: Vec<FunctionRec> =
+        externals.into_iter().map(|f| ex.function(f, false)).collect();
 
     let local_dts: HashSet<&Dt> = local.datatypes.iter().map(|d| &d.x.name).collect();
     let mut drop_types: Vec<DropType> = merged
@@ -1115,6 +1127,7 @@ pub fn export(
             label("stack", "MaxPlus", "max", "forbidden"),
         ],
         functions,
+        external_functions,
         closures,
         drop_types,
     }

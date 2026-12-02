@@ -61,10 +61,9 @@ const CODE: &str = verus_code_str! {
 };
 
 fn find<'a>(ex: &'a Exchange, id: &str) -> &'a FunctionRec {
-    ex.functions
-        .iter()
-        .find(|f| f.id.ends_with(id))
-        .unwrap_or_else(|| panic!("no function {} in {:?}", id, ex.functions.iter().map(|f| &f.id).collect::<Vec<_>>()))
+    ex.functions.iter().find(|f| f.id.ends_with(id)).unwrap_or_else(|| {
+        panic!("no function {} in {:?}", id, ex.functions.iter().map(|f| &f.id).collect::<Vec<_>>())
+    })
 }
 
 fn calls(b: &Body, out: &mut Vec<String>) {
@@ -112,9 +111,10 @@ fn cnt_export_contents_and_roundtrip() {
 
     assert_eq!(ex.format, "verus-cnt-exchange");
     assert_eq!(ex.version, "1.0");
-    assert_eq!(ex.labels.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(), [
-        "alloc", "dealloc", "stack"
-    ]);
+    assert_eq!(
+        ex.labels.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(),
+        ["alloc", "dealloc", "stack"]
+    );
 
     // fip: deallocations bounded by 0
     let halve = find(&ex, "halve");
@@ -170,6 +170,15 @@ fn cnt_export_contents_and_roundtrip() {
     assert_eq!(l.source, "while");
     assert!(l.decreases);
     assert!(l.inv_mentions_counter);
+
+    // the bounds of called functions of other crates, without bodies
+    let bnew =
+        ex.external_functions.iter().find(|f| f.id.contains("boxed") && f.id.ends_with("new"));
+    let bnew = bnew.unwrap_or_else(|| {
+        panic!("{:?}", ex.external_functions.iter().map(|f| &f.id).collect::<Vec<_>>())
+    });
+    assert_eq!(bnew.row.closed.alloc.hi, Some(Term::Int("1".into())));
+    assert!(ex.external_functions.iter().all(|f| f.body.is_none()));
 
     // only exec functions of this crate
     assert!(ex.functions.iter().all(|f| f.mode == "exec"));
