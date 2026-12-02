@@ -833,6 +833,9 @@ impl MyHashMap {
 
     /// Insert (or update) the given key to the new value
     /// Bool return value indicates success
+    // (fork, fip+float: with the float axioms in vstd's default group, this function needs a
+    // little more than the default rlimit when run by the test harness: 15 suffices)
+    #[verifier::rlimit(20)]
     pub fn insert(&self, key: Key, new_val: Value) -> (success: bool)
         atomically (au) {
             type InsertPred,
