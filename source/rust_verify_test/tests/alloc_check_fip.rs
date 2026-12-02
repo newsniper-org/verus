@@ -4361,6 +4361,32 @@ test_verify_one_file_with_options! {
 }
 
 test_verify_one_file_with_options! {
+    // the same with the nested attributes written as `cfg_attr`, which rustc does not expand
+    // before the `verus_spec` attribute macro runs
+    #[test] fip_with_verus_spec_with_const_and_nested_cfg_attr ["vstd", "-V alloc-check"] => code! {
+        use vstd::prelude::*;
+
+        #[verus_spec(with Ghost(w): Ghost<u32>)]
+        #[verifier::fip]
+        #[allow(unused_variables, non_snake_case)]
+        pub const fn f(x: u64) -> u64 {
+            let c = #[cfg_attr(verus_keep_ghost, verifier::fip)] |y: u64| -> u64 { y };
+            x
+        }
+
+        #[verus_spec(with Ghost(g): Ghost<u64>)]
+        #[allow(unused_variables)]
+        pub fn g(x: u64) -> u64 {
+            fn helper(x: u64) -> u64 {
+                let c = #[cfg_attr(verus_keep_ghost, verifier::fip)] |y: u64| -> u64 { y };
+                c(x)
+            }
+            helper(x)
+        }
+    } => Ok(())
+}
+
+test_verify_one_file_with_options! {
     #[test] fip_on_const ["vstd"] => verus_code! {
         #[verifier::fip]
         pub const X: u64 = 3;

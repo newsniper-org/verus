@@ -1315,6 +1315,35 @@ fn strip_fip_attrs(attrs: &mut Vec<syn::Attribute>) {
     attrs.retain(|attr| !is_fip_attr_path(attr.path()));
 }
 
+/// For the items nested in a block: also removes the fip paths from `#[cfg_attr(pred, ..)]`,
+/// since rustc does not expand the `cfg_attr`s nested in an item before an attribute macro on the
+/// item runs (only the item's own attributes are expanded)
+fn strip_fip_attrs_nested(attrs: &mut Vec<syn::Attribute>) {
+    attrs.retain_mut(|attr| {
+        if is_fip_attr_path(attr.path()) {
+            return false;
+        }
+        if attr.path().is_ident("cfg_attr") {
+            if let Ok(list) = attr.parse_args_with(
+                syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
+            ) {
+                let mut it = list.into_iter();
+                let Some(pred) = it.next() else { return true };
+                let rest: Vec<syn::Meta> = it.collect();
+                if rest.iter().any(|m| is_fip_attr_path(m.path())) {
+                    let kept: Vec<syn::Meta> =
+                        rest.into_iter().filter(|m| !is_fip_attr_path(m.path())).collect();
+                    if kept.is_empty() {
+                        return false;
+                    }
+                    *attr = syn::parse_quote!(#[cfg_attr(#pred, #(#kept),*)]);
+                }
+            }
+        }
+        true
+    });
+}
+
 /// Removes `#[verifier::fip]` and `#[verifier::fip(strict)]` from the closures and functions
 /// nested in a block: the keep-mode copy of a `const fn` made by `rewrite_unverified_func` keeps
 /// its executable code, which Verus does not verify (`external_body`); its closures and nested
@@ -1326,22 +1355,22 @@ struct StripNestedFipAttrs;
 
 impl VisitMut for StripNestedFipAttrs {
     fn visit_expr_closure_mut(&mut self, closure: &mut syn::ExprClosure) {
-        strip_fip_attrs(&mut closure.attrs);
+        strip_fip_attrs_nested(&mut closure.attrs);
         syn::visit_mut::visit_expr_closure_mut(self, closure);
     }
 
     fn visit_item_fn_mut(&mut self, f: &mut syn::ItemFn) {
-        strip_fip_attrs(&mut f.attrs);
+        strip_fip_attrs_nested(&mut f.attrs);
         syn::visit_mut::visit_item_fn_mut(self, f);
     }
 
     fn visit_impl_item_fn_mut(&mut self, f: &mut syn::ImplItemFn) {
-        strip_fip_attrs(&mut f.attrs);
+        strip_fip_attrs_nested(&mut f.attrs);
         syn::visit_mut::visit_impl_item_fn_mut(self, f);
     }
 
     fn visit_trait_item_fn_mut(&mut self, f: &mut syn::TraitItemFn) {
-        strip_fip_attrs(&mut f.attrs);
+        strip_fip_attrs_nested(&mut f.attrs);
         syn::visit_mut::visit_trait_item_fn_mut(self, f);
     }
 }
