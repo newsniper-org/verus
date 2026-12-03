@@ -242,3 +242,58 @@ fn cnt_export_trait_method_impl() {
     assert_eq!(imp.unwind.kind, "no_unwind");
     assert!(imp.body.is_some());
 }
+
+// a `var` in a body term is a parameter that keeps its entry value; a `mut` or `&mut` parameter,
+// a local, and a local that shadows a parameter are `opaque`
+#[test]
+fn cnt_export_body_vars_are_entry_values() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.json");
+    let opt = format!("emit-cnt={}", path.display());
+    let code = verus_code_str! {
+        fn take(n: u64)
+            allocates 0
+        {
+        }
+        fn f(a: u64, mut b: u64, c: &mut u64)
+            allocates 0
+        {
+            b = 1;
+            let d = a;
+            take(a);
+            take(b);
+            take(*c);
+            take(d);
+            {
+                let a = 7u64;
+                take(a);
+            }
+        }
+    };
+    let result = verify_one_file("cnt_export_vars", code.to_string(), &["-V alloc-check", &opt]);
+    assert!(result.is_ok(), "verification failed: {:?}", result.err().map(|e| e.errors));
+    let text = std::fs::read_to_string(&path).expect("the export was not written");
+    let ex: Exchange = serde_json::from_str(&text).unwrap();
+    let f = find(&ex, "::f");
+    fn args(b: &Body, out: &mut Vec<Term>) {
+        match b {
+            Body::Seq(bs) => bs.iter().for_each(|b| args(b, out)),
+            Body::Call(c) => {
+                for a in c.args.iter() {
+                    match a {
+                        Arg::Term(t) => out.push(t.clone()),
+                        Arg::Graded(g) => panic!("graded {g}"),
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut ts = Vec::new();
+    args(f.body.as_ref().unwrap(), &mut ts);
+    assert_eq!(ts.len(), 5, "{}", text);
+    assert_eq!(ts[0], Term::Var("a".into()), "{}", text);
+    for t in &ts[1..] {
+        assert!(matches!(t, Term::Opaque { .. }), "{:?} in {}", t, text);
+    }
+}
