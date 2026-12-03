@@ -20,8 +20,9 @@
 
 use crate::ast::{
     ArithOp, BinaryOp, BuiltinSpecFun, CallTarget, CallTargetKind, Constant, Dt, Expr, ExprX, Fun,
-    Function, FunctionKind, InequalityOp, Krate, LogicalOp, Mode, Typ, TypX, UnaryOp, UnaryOpr,
-    UnwindSpec, VarIdent,
+    Function, FunctionKind, GenericBoundX, GenericBounds, Ident, Idents, InequalityOp, Krate,
+    LogicalOp, Mode, Path, Primitive, TraitId, Typ, TypDecoration, TypDecorationArg, TypX, Typs,
+    UnaryOp, UnaryOpr, UnwindSpec, VarIdent,
 };
 use crate::ast_util::{
     fun_as_friendly_rust_name, path_as_friendly_rust_name, typ_to_diagnostic_str,
@@ -32,7 +33,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 pub const FORMAT: &str = "verus-cnt-exchange";
-pub const VERSION: &str = "1.0";
+pub const VERSION: &str = "1.1";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Exchange {
@@ -48,6 +49,18 @@ pub struct Exchange {
     pub external_functions: Vec<FunctionRec>,
     pub closures: Vec<ClosureRec>,
     pub drop_types: Vec<DropType>,
+    /// The definitions of the spec functions that terms apply (`app`), where they have a body
+    /// that does not call itself (format 1.1)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub spec_functions: Vec<SpecFunRec>,
+}
+
+/// A spec function's definition: `fun(params) = body`
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpecFunRec {
+    pub id: String,
+    pub params: Vec<String>,
+    pub body: Term,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -86,6 +99,9 @@ pub struct FunctionRec {
     /// bound holds on every terminating run that returns normally
     pub terminates: bool,
     pub unwind: Unwind,
+    /// The `requires` clauses, over the parameters' entry values (format 1.1)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub requires: Vec<Term>,
     pub site: Site,
     /// None: no body to look into (trait method without a default, external, the allocator
     /// runtime's code, `encapsulates`)
@@ -301,8 +317,31 @@ pub enum Term {
     CallDeallocations(RowVar),
     CallAllocates(RowVar),
     CallDeallocates(RowVar),
-    App { fun: String, args: Vec<Term> },
-    Opaque { id: u64, free_vars: Vec<String>, site: Site },
+    /// A spec function applied to terms. `bound`: an interval that the value is known to lie in,
+    /// from vstd's axioms on the types of the arguments (only for `drop_deallocations` for now;
+    /// format 1.1)
+    App {
+        fun: String,
+        args: Vec<Term>,
+        /// The type arguments, printed (for reading, and so that `f::<A>()` and `f::<B>()` are
+        /// different terms; format 1.1)
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        typ_args: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bound: Option<ValueBound>,
+    },
+    Opaque {
+        id: u64,
+        free_vars: Vec<String>,
+        site: Site,
+    },
+}
+
+/// Integer bounds on a value (integers as strings, like `int`); None: no bound on that side
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ValueBound {
+    pub lo: Option<String>,
+    pub hi: Option<String>,
 }
 
 fn zero() -> Term {
@@ -481,8 +520,183 @@ fn mentions_counter(e: &Expr) -> bool {
     found
 }
 
+const DROP_DEALLOCATIONS: &str = "vstd::alloc_check::drop_deallocations";
+
+/// A fact that a broadcast axiom states about a spec function, for arguments of a type: an
+/// integer `g(x) == c` (or `<=`, `>=`) for a one-parameter axiom, or a boolean `g::<..>()` (or
+/// its negation) for one without parameters. Only axioms whose `requires` are such booleans.
+struct AxiomFact {
+    name: Fun,
+    typ_params: Idents,
+    typ_bounds: GenericBounds,
+    /// `(g, type arguments, holds)` that the axiom requires
+    requires: Vec<(Fun, Typs, bool)>,
+    kind: FactKind,
+}
+
+enum FactKind {
+    /// `g(x: param_typ)` lies in `[lo, hi]`
+    Value { fun: Fun, param_typ: Typ, lo: Option<i128>, hi: Option<i128> },
+    /// `g::<typ_args>()` is `holds`
+    Prop { fun: Fun, typ_args: Typs, holds: bool },
+}
+
+fn strip_wrappers(e: &Expr) -> &Expr {
+    match &e.x {
+        ExprX::Unary(
+            UnaryOp::Trigger(_) | UnaryOp::Clip { .. } | UnaryOp::CoerceMode { .. },
+            e1,
+        )
+        | ExprX::UnaryOpr(UnaryOpr::Box(_) | UnaryOpr::Unbox(_), e1) => strip_wrappers(e1),
+        _ => e,
+    }
+}
+
+/// `g::<typs>()` or `!g::<typs>()`
+fn nullary_prop(e: &Expr) -> Option<(Fun, Typs, bool)> {
+    match &strip_wrappers(e).x {
+        ExprX::Unary(UnaryOp::Not, e1) => nullary_prop(e1).map(|(f, t, b)| (f, t, !b)),
+        ExprX::Call { target: CallTarget::Fun(_, fun, typs, ..), args, .. } if args.is_empty() => {
+            Some((fun.clone(), typs.clone(), true))
+        }
+        _ => None,
+    }
+}
+
+fn const_int_expr(e: &Expr) -> Option<i128> {
+    match &strip_wrappers(e).x {
+        ExprX::Const(Constant::Int(i)) => i.to_string().parse().ok(),
+        _ => None,
+    }
+}
+
+fn axiom_fact(f: &Function) -> Option<AxiomFact> {
+    let x = &f.x;
+    if !x.attrs.broadcast_forall || x.mode != Mode::Proof || x.ensure.0.len() != 1 {
+        return None;
+    }
+    let requires = x.require.iter().map(nullary_prop).collect::<Option<Vec<_>>>()?;
+    let ens = strip_wrappers(&x.ensure.0[0]);
+    let kind = if x.params.is_empty() {
+        let (fun, typ_args, holds) = nullary_prop(ens)?;
+        FactKind::Prop { fun, typ_args, holds }
+    } else if x.params.len() == 1 {
+        let p = &x.params[0].x;
+        let ExprX::Binary(op, lhs, rhs) = &ens.x else { return None };
+        let ExprX::Call { target: CallTarget::Fun(_, fun, ..), args, .. } = &strip_wrappers(lhs).x
+        else {
+            return None;
+        };
+        let is_param =
+            args.len() == 1 && matches!(&strip_wrappers(&args[0]).x, ExprX::Var(v) if *v == p.name);
+        if !is_param {
+            return None;
+        }
+        let c = const_int_expr(rhs)?;
+        let (lo, hi) = match op {
+            BinaryOp::Eq(_) => (Some(c), Some(c)),
+            BinaryOp::Inequality(InequalityOp::Le) => (None, Some(c)),
+            BinaryOp::Inequality(InequalityOp::Lt) => (None, Some(c - 1)),
+            BinaryOp::Inequality(InequalityOp::Ge) => (Some(c), None),
+            BinaryOp::Inequality(InequalityOp::Gt) => (Some(c + 1), None),
+            _ => return None,
+        };
+        FactKind::Value { fun: fun.clone(), param_typ: p.typ.clone(), lo, hi }
+    } else {
+        return None;
+    };
+    Some(AxiomFact {
+        name: x.name.clone(),
+        typ_params: x.typ_params.clone(),
+        typ_bounds: x.typ_bounds.clone(),
+        requires,
+        kind,
+    })
+}
+
+/// Match the type `pat` (whose type parameters are `params`) against `t`, binding the parameters
+fn match_typ(pat: &Typ, t: &Typ, params: &Idents, map: &mut HashMap<Ident, Typ>) -> bool {
+    match (&**pat, &**t) {
+        (TypX::TypParam(x), _) if params.contains(x) => match map.get(x) {
+            Some(b) => crate::ast_util::types_equal(b, t),
+            None => {
+                map.insert(x.clone(), t.clone());
+                true
+            }
+        },
+        (TypX::Datatype(d1, a1, _), TypX::Datatype(d2, a2, _)) => {
+            d1 == d2
+                && a1.len() == a2.len()
+                && a1.iter().zip(a2.iter()).all(|(p, t)| match_typ(p, t, params, map))
+        }
+        (TypX::Decorate(d1, x1, t1), TypX::Decorate(d2, x2, t2)) => {
+            d1 == d2
+                && match (x1, x2) {
+                    (Some(a1), Some(a2)) => {
+                        match_typ(&a1.allocator_typ, &a2.allocator_typ, params, map)
+                    }
+                    (None, None) => true,
+                    _ => false,
+                }
+                && match_typ(t1, t2, params, map)
+        }
+        (TypX::Primitive(p1, a1), TypX::Primitive(p2, a2)) => {
+            p1 == p2
+                && a1.len() == a2.len()
+                && a1.iter().zip(a2.iter()).all(|(p, t)| match_typ(p, t, params, map))
+        }
+        _ => crate::ast_util::types_equal(pat, t),
+    }
+}
+
+fn subst_typ(t: &Typ, map: &HashMap<Ident, Typ>) -> Typ {
+    match &**t {
+        TypX::TypParam(x) => map.get(x).cloned().unwrap_or_else(|| t.clone()),
+        TypX::Datatype(d, args, impls) => Arc::new(TypX::Datatype(
+            d.clone(),
+            Arc::new(args.iter().map(|a| subst_typ(a, map)).collect()),
+            impls.clone(),
+        )),
+        TypX::Decorate(d, a, inner) => Arc::new(TypX::Decorate(
+            d.clone(),
+            a.as_ref()
+                .map(|a| TypDecorationArg { allocator_typ: subst_typ(&a.allocator_typ, map) }),
+            subst_typ(inner, map),
+        )),
+        TypX::Primitive(p, args) => Arc::new(TypX::Primitive(
+            p.clone(),
+            Arc::new(args.iter().map(|a| subst_typ(a, map)).collect()),
+        )),
+        _ => t.clone(),
+    }
+}
+
+fn has_typ_param(t: &Typ) -> bool {
+    match &**t {
+        TypX::TypParam(_) | TypX::Projection { .. } => true,
+        TypX::Datatype(_, args, _) | TypX::Primitive(_, args) => args.iter().any(has_typ_param),
+        TypX::Decorate(_, a, inner) => {
+            has_typ_param(inner) || a.as_ref().is_some_and(|a| has_typ_param(&a.allocator_typ))
+        }
+        _ => false,
+    }
+}
+
 struct Exporter<'a> {
     funs: HashMap<Fun, &'a Function>,
+    /// datatypes with a non-generic impl of `Copy` or `vstd::alloc_check::NoDeallocDrop`
+    no_dealloc_dts: HashSet<Dt>,
+    /// `for` loops over integer ranges in the current body: the iterator variable
+    /// (`VERUS_iter`, which the loop's `match` scrutinizes) to the range's (start, end)
+    for_ranges: HashMap<VarIdent, (Term, Term)>,
+    /// The range of the `for` loop whose `match` is being exported, for its `loop`
+    next_for_range: Option<(Term, Term)>,
+    /// the spec functions that terms apply, by id
+    apps: HashMap<String, Fun>,
+    /// the facts of broadcast axioms (see `AxiomFact`)
+    facts: Vec<AxiomFact>,
+    /// non-generic trait impls: (trait, trait type arguments, the first being the Self type)
+    impls: Vec<(Path, Typs)>,
     ids: HashMap<Fun, String>,
     next_opaque: u64,
     closures: Vec<ClosureRec>,
@@ -504,6 +718,247 @@ impl<'a> Exporter<'a> {
         match self.ids.get(fun) {
             Some(id) => id.clone(),
             None => fun_as_friendly_rust_name(fun),
+        }
+    }
+
+    /// The `for` loops over integer ranges in `body`. The macro desugars
+    /// `for x in e { .. }` into `let VERUS_iter_init = e; let VERUS_iter = ..(VERUS_iter_init);
+    /// .. match VERUS_iter { mut y => loop { .. } }` (builtin_macros/src/syntax.rs,
+    /// `desugar_for_loop`): when `e` is `start..end` of integers, map `VERUS_iter` to the range.
+    fn find_for_ranges(&mut self, body: &Expr) -> HashMap<VarIdent, (Term, Term)> {
+        let mut decls: Vec<(VarIdent, Expr)> = Vec::new();
+        crate::ast_visitor::expr_visitor_walk(body, &mut |e: &Expr| {
+            if let ExprX::Block(stmts, _) = &e.x {
+                for st in stmts.iter() {
+                    if let crate::ast::StmtX::Decl { pattern, init: Some(init), .. } = &st.x {
+                        if let crate::ast::PatternX::Var(b) = &pattern.x {
+                            if let crate::ast::PlaceX::Temporary(ie) = &init.x {
+                                decls.push((b.name.clone(), ie.clone()));
+                            }
+                        }
+                    }
+                }
+            }
+            VisitorControlFlow::Recurse
+        });
+        let mut inits: HashMap<VarIdent, (Expr, Expr)> = HashMap::new();
+        for (x, ie) in decls.iter() {
+            if &*x.0 != "VERUS_iter_init" {
+                continue;
+            }
+            if let ExprX::Ctor(Dt::Path(p), _, binders, None) = &strip_wrappers(ie).x {
+                let is_range = path_as_friendly_rust_name(p) == "core::ops::range::Range";
+                let int_typ = matches!(&*ie.typ, TypX::Datatype(_, args, _)
+                    if args.len() == 1 && matches!(&*args[0], TypX::Int(_)));
+                let field = |n: &str| binders.iter().find(|b| &*b.name == n).map(|b| b.a.clone());
+                if let (true, true, Some(s), Some(e)) =
+                    (is_range, int_typ, field("start"), field("end"))
+                {
+                    inits.insert(x.clone(), (s, e));
+                }
+            }
+        }
+        let mut out = HashMap::new();
+        for (x, ie) in decls.iter() {
+            if &*x.0 != "VERUS_iter" {
+                continue;
+            }
+            // `VERUS_iter`'s initializer reads exactly one `VERUS_iter_init`
+            let mut found: Vec<VarIdent> = Vec::new();
+            crate::ast_visitor::expr_visitor_walk(ie, &mut |e: &Expr| {
+                if let ExprX::Var(v) = &e.x {
+                    if inits.contains_key(v) {
+                        found.push(v.clone());
+                    }
+                }
+                if let Some(crate::ast::PlaceX::Local(v)) = expr_place(e).map(|p| &p.x) {
+                    if inits.contains_key(v) {
+                        found.push(v.clone());
+                    }
+                }
+                VisitorControlFlow::Recurse
+            });
+            found.dedup();
+            if let [v] = &found[..] {
+                let (s, e) = inits[v].clone();
+                out.insert(x.clone(), (self.term(&s), self.term(&e)));
+            }
+        }
+        out
+    }
+
+    /// Whether the trait bounds of an axiom hold for its type parameters as bound in `map`: each is
+    /// `Sized`, or has a non-generic impl for exactly these types
+    fn bounds_hold(&self, bounds: &GenericBounds, map: &HashMap<Ident, Typ>) -> bool {
+        bounds.iter().all(|b| match &**b {
+            GenericBoundX::Trait(TraitId::Sizedness(_), _) => true,
+            GenericBoundX::Trait(TraitId::Path(tr), typs) => {
+                let typs: Vec<Typ> = typs.iter().map(|t| subst_typ(t, map)).collect();
+                if typs.iter().any(has_typ_param) {
+                    return false;
+                }
+                self.impls.iter().any(|(p, args)| {
+                    p == tr
+                        && args.len() == typs.len()
+                        && args
+                            .iter()
+                            .zip(typs.iter())
+                            .all(|(a, t)| crate::ast_util::types_equal(a, t))
+                })
+            }
+            _ => false,
+        })
+    }
+
+    /// Whether the axioms show `g::<typs>()` to be `holds` (by an axiom with no requires)
+    fn prop_holds(&self, g: &Fun, typs: &Typs, holds: bool) -> bool {
+        self.facts.iter().any(|f| match &f.kind {
+            FactKind::Prop { fun, typ_args, holds: h }
+                if fun == g && *h == holds && f.requires.is_empty() =>
+            {
+                let mut map = HashMap::new();
+                typ_args.len() == typs.len()
+                    && typ_args
+                        .iter()
+                        .zip(typs.iter())
+                        .all(|(p, t)| match_typ(p, t, &f.typ_params, &mut map))
+                    && self.bounds_hold(&f.typ_bounds, &map)
+            }
+            _ => false,
+        })
+    }
+
+    /// Bounds on `g(v)` for a `v` of type `t` that the broadcast axioms state: the intersection
+    /// of the facts whose parameter type matches `t`, whose trait bounds hold and whose requires
+    /// the axioms show
+    fn axiom_bound(&self, g: &Fun, t: &Typ) -> (Option<i128>, Option<i128>) {
+        let (mut lo, mut hi): (Option<i128>, Option<i128>) = (None, None);
+        if has_typ_param(t) {
+            return (lo, hi);
+        }
+        for f in self.facts.iter() {
+            let FactKind::Value { fun, param_typ, lo: l, hi: h } = &f.kind else { continue };
+            if fun != g {
+                continue;
+            }
+            let mut map = HashMap::new();
+            if !match_typ(param_typ, t, &f.typ_params, &mut map)
+                || !f.typ_params.iter().all(|p| map.contains_key(p))
+                || !self.bounds_hold(&f.typ_bounds, &map)
+            {
+                continue;
+            }
+            let reqs_ok = f.requires.iter().all(|(r, typs, holds)| {
+                let typs: Typs = Arc::new(typs.iter().map(|t| subst_typ(t, &map)).collect());
+                self.prop_holds(r, &typs, *holds)
+            });
+            if !reqs_ok {
+                continue;
+            }
+            let _ = &f.name;
+            if let Some(l) = l {
+                lo = Some(lo.map_or(*l, |x| x.max(*l)));
+            }
+            if let Some(h) = h {
+                hi = Some(hi.map_or(*h, |x| x.min(*h)));
+            }
+        }
+        (lo, hi)
+    }
+
+    /// Whether dropping a value of type `t` cannot deallocate: `!drop_may_deallocate::<t>()` by
+    /// vstd's `axiom_copy_no_dealloc_drop` (a `Copy` type) or `axiom_no_dealloc_drop` (a
+    /// `NoDeallocDrop` type), vstd/alloc_check.rs
+    fn no_dealloc(&self, t: &Typ) -> bool {
+        match &**t {
+            // primitive integers, bool, char and floats are `Copy`; so are shared references and
+            // raw pointers
+            TypX::Int(_) | TypX::Bool | TypX::Float(_) => true,
+            TypX::Decorate(TypDecoration::Ref | TypDecoration::ConstPtr, _, _) => true,
+            TypX::Primitive(Primitive::Ptr | Primitive::Global, _) => true,
+            // `()` is `NoDeallocDrop` (vstd/alloc_check.rs)
+            TypX::Datatype(Dt::Tuple(0), _, _) => true,
+            // `#[derive(Copy, ..)] pub struct Global;` (library/alloc/src/alloc.rs)
+            TypX::Datatype(Dt::Path(p), _, _)
+                if path_as_friendly_rust_name(p) == "alloc::alloc::Global" =>
+            {
+                true
+            }
+            TypX::Datatype(dt, _, _) => self.no_dealloc_dts.contains(dt),
+            _ => false,
+        }
+    }
+
+    /// Bounds `[lo, hi]` (hi None: none) on `drop_deallocations(v)` for a `v` of type `t`, from
+    /// vstd's axioms (vstd/alloc_check.rs, `group_alloc_check_axioms`); None when they say
+    /// nothing
+    fn drop_bound(&self, t: &Typ) -> Option<(i128, Option<i128>)> {
+        let add = |a: Option<i128>, b: Option<i128>| Some(a?.checked_add(b?)?);
+        if self.no_dealloc(t) {
+            // axiom_drop_deallocations_no_dealloc
+            return Some((0, Some(0)));
+        }
+        match &**t {
+            TypX::Decorate(TypDecoration::Box, alloc, inner) => {
+                // axiom_drop_deallocations_box: drop_deallocations(*b) + box_block_deallocations
+                // (1 when size_of::<T>() > 0), for an allocator whose drop cannot deallocate
+                if let Some(a) = alloc {
+                    if !self.no_dealloc(&a.allocator_typ) {
+                        return None;
+                    }
+                }
+                let (lo, hi) = self.drop_bound(inner)?;
+                let nonzero = matches!(
+                    &**inner,
+                    TypX::Int(_)
+                        | TypX::Bool
+                        | TypX::Float(_)
+                        | TypX::Decorate(TypDecoration::Box, ..)
+                );
+                let block_lo = if nonzero { 1 } else { 0 };
+                Some((lo.checked_add(block_lo)?, add(hi, Some(1))))
+            }
+            TypX::Decorate(TypDecoration::Rc | TypDecoration::Arc, alloc, inner) => {
+                // axiom_drop_deallocations_rc / _arc: <= 1 + drop_deallocations(*r)
+                if let Some(a) = alloc {
+                    if !self.no_dealloc(&a.allocator_typ) {
+                        return None;
+                    }
+                }
+                let (_, hi) = self.drop_bound(inner)?;
+                Some((0, add(hi, Some(1))))
+            }
+            TypX::Datatype(Dt::Tuple(n @ (2 | 3)), args, _) if args.len() == *n => {
+                // axiom_drop_deallocations_tuple2 / _tuple3
+                let mut lo = 0i128;
+                let mut hi = Some(0i128);
+                for a in args.iter() {
+                    let (l, h) = self.drop_bound(a)?;
+                    lo = lo.checked_add(l)?;
+                    hi = add(hi, h);
+                }
+                Some((lo, hi))
+            }
+            TypX::Datatype(Dt::Path(p), args, _) => {
+                match (path_as_friendly_rust_name(p).as_str(), args.len()) {
+                    // axiom_drop_deallocations_option: the contents' or 0
+                    ("core::option::Option", 1) => Some((0, self.drop_bound(&args[0])?.1)),
+                    // axiom_drop_deallocations_result: the contents' of either side
+                    ("core::result::Result", 2) => {
+                        let (l1, h1) = self.drop_bound(&args[0])?;
+                        let (l2, h2) = self.drop_bound(&args[1])?;
+                        let hi = match (h1, h2) {
+                            (Some(a), Some(b)) => Some(a.max(b)),
+                            _ => None,
+                        };
+                        Some((l1.min(l2), hi))
+                    }
+                    // axiom_drop_deallocations_string: <= 1
+                    ("alloc::string::String", 0) => Some((0, Some(1))),
+                    _ => None,
+                }
+            }
+            _ => None,
         }
     }
 
@@ -625,12 +1080,35 @@ impl<'a> Exporter<'a> {
                     _ => self.opaque(e),
                 }
             }
-            ExprX::Call { target: CallTarget::Fun(_, fun, ..), args, .. }
+            ExprX::Call { target: CallTarget::Fun(_, fun, typs, ..), args, .. }
                 if self.funs.get(fun).map_or(false, |f| f.x.mode == Mode::Spec) =>
             {
-                let fun = self.fun_id(fun);
+                let typ_args = typs.iter().map(typ_to_diagnostic_str).collect();
+                let fun_id = self.fun_id(fun);
+                self.apps.insert(fun_id.clone(), fun.clone());
+                let bound = if args.len() == 1 {
+                    let (mut lo, mut hi) = self.axiom_bound(fun, &args[0].typ);
+                    if fun_id == DROP_DEALLOCATIONS {
+                        if let Some((l, h)) = self.drop_bound(&args[0].typ) {
+                            lo = Some(lo.map_or(l, |x| x.max(l)));
+                            hi = match (hi, h) {
+                                (Some(a), Some(b)) => Some(a.min(b)),
+                                (a, b) => a.or(b),
+                            };
+                        }
+                    }
+                    match (lo, hi) {
+                        (None, None) => None,
+                        (lo, hi) => Some(ValueBound {
+                            lo: lo.map(|l| l.to_string()),
+                            hi: hi.map(|h| h.to_string()),
+                        }),
+                    }
+                } else {
+                    None
+                };
                 let args = args.iter().map(|a| self.term(a)).collect();
-                Term::App { fun, args }
+                Term::App { fun: fun_id, args, typ_args, bound }
             }
             _ => self.opaque(e),
         }
@@ -794,7 +1272,14 @@ impl<'a> Exporter<'a> {
                 let els = els.as_ref().map(|els| Box::new(self.body(els)));
                 out.push(Body::If { cond, then, els });
             }
-            ExprX::Match(_, arms, _) => {
+            ExprX::Match(place, arms, _) => {
+                let range = match &place.x {
+                    crate::ast::PlaceX::Local(x) => self.for_ranges.get(x).cloned(),
+                    _ => None,
+                };
+                if range.is_some() {
+                    self.next_for_range = range;
+                }
                 let skip: Vec<&Expr> = arms.iter().flat_map(|a| [&a.x.guard, &a.x.body]).collect();
                 self.children(e, &skip, out);
                 let arms = arms
@@ -804,6 +1289,19 @@ impl<'a> Exporter<'a> {
                 out.push(Body::Match { arms });
             }
             ExprX::Loop { is_for_loop, label, cond, body, invs, decrease, .. } => {
+                // a `for` loop over `start..end` completes at most `end - start` iterations (if
+                // `start <= end`, else none); the one that finds the iterator empty breaks
+                let iters = match (*is_for_loop, self.next_for_range.take()) {
+                    (true, Some((start, end))) => Some(Interval {
+                        lo: zero(),
+                        hi: Some(Term::Ite(
+                            Box::new(Term::Le(Box::new(start.clone()), Box::new(end.clone()))),
+                            Box::new(Term::Sub(Box::new(end), Box::new(start))),
+                            Box::new(zero()),
+                        )),
+                    }),
+                    _ => None,
+                };
                 // the condition is evaluated on every iteration
                 let mut inner = Vec::new();
                 if let Some(cond) = cond {
@@ -821,7 +1319,7 @@ impl<'a> Exporter<'a> {
                     source: source.to_string(),
                     label: label_str(label),
                     decreases: !decrease.is_empty(),
-                    iters: None,
+                    iters,
                     inv_mentions_counter: invs.iter().any(|inv| mentions_counter(&inv.inv)),
                     body: Self::seq(inner),
                 })));
@@ -1000,6 +1498,7 @@ impl<'a> Exporter<'a> {
         // locals called as function values are callable too
         self.callable.extend(called.iter().cloned());
         let row = self.row(&x.allocates, &x.deallocations, x.attrs.fip, x.attrs.fip_strict);
+        let requires = x.require.iter().map(|e| self.term(e)).collect();
         let may = May {
             alloc: x.allocates_cond.as_ref().map(|e| self.term(e)),
             dealloc: x.deallocates.as_ref().map(|e| self.term(e)),
@@ -1029,6 +1528,10 @@ impl<'a> Exporter<'a> {
             .map(|p| p.x.name.clone())
             .collect();
         self.stable = Some(stable);
+        self.for_ranges = match &x.body {
+            Some(b) if with_body && !skip_body => self.find_for_ranges(b),
+            _ => HashMap::new(),
+        };
         let body = match &x.body {
             Some(b) if with_body && !skip_body => Some(self.body(b)),
             _ => None,
@@ -1054,6 +1557,7 @@ impl<'a> Exporter<'a> {
             may,
             terminates: !x.attrs.exec_allows_no_decreases_clause,
             unwind,
+            requires,
             site: site_of(&f.span),
             body,
         }
@@ -1130,7 +1634,35 @@ pub fn export(merged: &Krate, local: &Krate, crate_name: &str, flags: Vec<String
         }
     }
 
+    // datatypes that cannot deallocate when dropped: a non-generic impl of `Copy` or of
+    // `NoDeallocDrop` for the datatype itself
+    let no_dealloc_dts: HashSet<Dt> = merged
+        .trait_impls
+        .iter()
+        .filter(|i| {
+            let t = path_as_friendly_rust_name(&i.x.trait_path);
+            (t == "core::marker::Copy" || t == "vstd::alloc_check::NoDeallocDrop")
+                && i.x.typ_params.is_empty()
+        })
+        .filter_map(|i| match i.x.trait_typ_args.first().map(|t| &**t) {
+            Some(TypX::Datatype(dt, _, _)) => Some(dt.clone()),
+            _ => None,
+        })
+        .collect();
+    let facts: Vec<AxiomFact> = merged.functions.iter().filter_map(|f| axiom_fact(f)).collect();
+    let impls: Vec<(Path, Typs)> = merged
+        .trait_impls
+        .iter()
+        .filter(|i| i.x.typ_params.is_empty())
+        .map(|i| (i.x.trait_path.clone(), i.x.trait_typ_args.clone()))
+        .collect();
     let mut ex = Exporter {
+        for_ranges: HashMap::new(),
+        next_for_range: None,
+        apps: HashMap::new(),
+        facts,
+        impls,
+        no_dealloc_dts,
         funs,
         ids,
         next_opaque: 0,
@@ -1180,6 +1712,37 @@ pub fn export(merged: &Krate, local: &Krate, crate_name: &str, flags: Vec<String
     let mut closures = std::mem::take(&mut ex.closures);
     closures.sort_by(|a, b| a.id.cmp(&b.id));
 
+    // the definitions of the applied spec functions (and of those their definitions apply)
+    let mut spec_functions: Vec<SpecFunRec> = Vec::new();
+    let mut done: HashSet<String> = HashSet::new();
+    loop {
+        let mut todo: Vec<(String, Fun)> = ex
+            .apps
+            .iter()
+            .filter(|(id, _)| !done.contains(*id))
+            .map(|(i, f)| (i.clone(), f.clone()))
+            .collect();
+        if todo.is_empty() {
+            break;
+        }
+        todo.sort_by(|a, b| a.0.cmp(&b.0));
+        for (id, fun) in todo {
+            done.insert(id.clone());
+            let Some(f) = ex.funs.get(&fun).copied() else { continue };
+            let Some(body) = &f.x.body else { continue };
+            // (a definition whose terms depend on the function's type parameters would read the
+            // same for every instance)
+            if f.x.mode != Mode::Spec || calls_fun(body, &fun) || mentions_typ_param(body) {
+                continue;
+            }
+            ex.stable = None;
+            let body = ex.term(body);
+            let params = f.x.params.iter().map(|p| p.x.name.0.to_string()).collect();
+            spec_functions.push(SpecFunRec { id, params, body });
+        }
+    }
+    spec_functions.sort_by(|a, b| a.id.cmp(&b.id));
+
     let label = |name: &str, algebra: &str, kind: &str, lower: &str| Label {
         name: name.to_string(),
         algebra: algebra.to_string(),
@@ -1201,5 +1764,35 @@ pub fn export(merged: &Krate, local: &Krate, crate_name: &str, flags: Vec<String
         external_functions,
         closures,
         drop_types,
+        spec_functions,
     }
+}
+
+/// Whether the type arguments of a call in `e` mention a type parameter
+fn mentions_typ_param(e: &Expr) -> bool {
+    let mut found = false;
+    crate::ast_visitor::expr_visitor_walk(e, &mut |e: &Expr| {
+        // (only a call's type arguments reach a term: `typ_args`)
+        if let ExprX::Call { target: CallTarget::Fun(_, _, typs, ..), .. } = &e.x {
+            if typs.iter().any(has_typ_param) {
+                found = true;
+            }
+        }
+        VisitorControlFlow::Recurse
+    });
+    found
+}
+
+/// Whether `e` calls `fun`
+fn calls_fun(e: &Expr, fun: &Fun) -> bool {
+    let mut found = false;
+    crate::ast_visitor::expr_visitor_walk(e, &mut |e: &Expr| {
+        if let ExprX::Call { target: CallTarget::Fun(_, f, ..), .. } = &e.x {
+            if f == fun {
+                found = true;
+            }
+        }
+        VisitorControlFlow::Recurse
+    });
+    found
 }
