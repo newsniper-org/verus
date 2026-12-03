@@ -6,7 +6,7 @@ use common::*;
 // `-V emit-cnt=<path>`: the `verus-cnt-exchange` export of a crate's allocation and deallocation
 // bounds and of the control structure of its exec bodies (vir/src/cnt_export.rs)
 
-use vir::cnt_export::{Arg, Body, Callee, Exchange, FunctionRec, Term};
+use vir::cnt_export::{Arg, Body, CallRec, Callee, Exchange, FunctionRec, Term};
 
 const CODE: &str = verus_code_str! {
     use vstd::prelude::*;
@@ -110,7 +110,7 @@ fn cnt_export_contents_and_roundtrip() {
     assert_eq!(text, again);
 
     assert_eq!(ex.format, "verus-cnt-exchange");
-    assert_eq!(ex.version, "1.0");
+    assert_eq!(ex.version, "1.1");
     assert_eq!(
         ex.labels.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(),
         ["alloc", "dealloc", "stack"]
@@ -295,5 +295,118 @@ fn cnt_export_body_vars_are_entry_values() {
     assert_eq!(ts[0], Term::Var("a".into()), "{}", text);
     for t in &ts[1..] {
         assert!(matches!(t, Term::Opaque { .. }), "{:?} in {}", t, text);
+    }
+}
+
+// format 1.1: bounds on spec values from vstd's axioms for the argument's type, the iterations
+// of a `for` loop over a range, `requires`, and the definitions of applied spec functions
+#[test]
+fn cnt_export_1_1_facts() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.json");
+    let opt = format!("emit-cnt={}", path.display());
+    let code = verus_code_str! {
+        use vstd::prelude::*;
+        spec fn two() -> int { 2 }
+        fn drop_box(b: Box<u64>)
+            deallocates 1
+        {
+        }
+        fn frees(n: u64)
+            requires n < 100,
+            deallocates n
+        {
+            for i in 0..n
+                invariant deallocated() == i,
+            {
+                let b = Box::new(i);
+            }
+        }
+        fn uses()
+            allocates two()
+        {
+        }
+        fn eat<F>(f: F) deallocates vstd::alloc_check::drop_deallocations(f) { }
+        fn generic<T: Copy>(t: T) deallocates 0 {
+            eat(t);
+        }
+        fn closure_copy() deallocates 0 {
+            let c = |x: u64| -> (y: u64) deallocates 0 { x };
+            eat(c);
+        }
+    };
+    let result = verify_one_file("cnt_export_1_1", code.to_string(), &["-V alloc-check", &opt]);
+    assert!(result.is_ok(), "verification failed: {:?}", result.err().map(|e| e.errors));
+    let text = std::fs::read_to_string(&path).expect("the export was not written");
+    let ex: Exchange = serde_json::from_str(&text).unwrap();
+    assert_eq!(ex.version, "1.1");
+    // the implicit drop of `b`: drop_deallocations(b) is exactly 1 for a Box<u64>
+    fn charges(b: &Body, out: &mut Vec<Term>) {
+        match b {
+            Body::Seq(bs) => bs.iter().for_each(|b| charges(b, out)),
+            Body::Loop(l) => charges(&l.body, out),
+            Body::If { then, els, .. } => {
+                charges(then, out);
+                els.iter().for_each(|e| charges(e, out));
+            }
+            Body::Match { arms } => arms.iter().for_each(|a| charges(&a.body, out)),
+            Body::Charge { amount: Some(t), .. } => out.push(t.clone()),
+            _ => {}
+        }
+    }
+    let mut cs = Vec::new();
+    charges(find(&ex, "::drop_box").body.as_ref().unwrap(), &mut cs);
+    let bounded = cs.iter().any(|t| match t {
+        Term::App { fun, bound: Some(b), .. } => {
+            fun.ends_with("drop_deallocations")
+                && b.lo.as_deref() == Some("1")
+                && b.hi.as_deref() == Some("1")
+        }
+        _ => false,
+    });
+    assert!(bounded, "{:?} in {}", cs, text);
+    // the loop runs at most `n - 0` complete iterations
+    let frees = find(&ex, "::frees");
+    assert_eq!(frees.requires.len(), 1, "{}", text);
+    fn find_loop(b: &Body) -> Option<&vir::cnt_export::LoopRec> {
+        match b {
+            Body::Seq(bs) => bs.iter().find_map(find_loop),
+            Body::Loop(l) => Some(l),
+            Body::Match { arms } => arms.iter().find_map(|a| find_loop(&a.body)),
+            Body::If { then, els, .. } => {
+                find_loop(then).or_else(|| els.as_ref().and_then(|e| find_loop(e)))
+            }
+            _ => None,
+        }
+    }
+    let l = find_loop(frees.body.as_ref().unwrap()).unwrap_or_else(|| panic!("{}", text));
+    let iters = l.iters.as_ref().unwrap_or_else(|| panic!("no iters in {}", text));
+    let hi = format!("{:?}", iters.hi);
+    assert!(hi.contains("Var(\"n\")"), "{}", hi);
+    // `two`'s definition
+    let two = ex.spec_functions.iter().find(|f| f.id.ends_with("::two"));
+    assert_eq!(two.map(|f| &f.body), Some(&Term::Int("2".into())), "{}", text);
+    // a call's instance of the callee's `drop_deallocations::<F>`: 0 for `T: Copy` (the
+    // caller's bound) and for a closure that rustc found `Copy`
+    for caller in ["generic", "closure_copy"] {
+        let f = find(&ex, caller);
+        fn calls<'a>(b: &'a Body, out: &mut Vec<&'a CallRec>) {
+            match b {
+                Body::Seq(bs) => bs.iter().for_each(|b| calls(b, out)),
+                Body::Call(c) => out.push(c),
+                _ => {}
+            }
+        }
+        let mut cs = Vec::new();
+        calls(f.body.as_ref().unwrap(), &mut cs);
+        let eat = cs
+            .iter()
+            .find(|c| matches!(&c.callee, Callee::Fun { id, .. } if id.ends_with("eat")))
+            .unwrap_or_else(|| panic!("no call of eat in {}", text));
+        assert_eq!(eat.app_bounds.len(), 1, "{}", text);
+        let b = &eat.app_bounds[0];
+        assert!(b.fun.ends_with("drop_deallocations"), "{}", text);
+        assert_eq!(b.typ_args, eat.typ_args, "{}", text);
+        assert_eq!(b.bound.hi.as_deref(), Some("0"), "{}", text);
     }
 }
