@@ -241,8 +241,8 @@ fn exec_graph(krate: &Krate) -> (HashMap<Fun, HashSet<Fun>>, HashMap<Fun, Functi
     let mut graph: HashMap<Fun, HashSet<Fun>> = HashMap::new();
     let mut funs: HashMap<Fun, Function> = HashMap::new();
     for f in krate.functions.iter() {
-        if f.x.mode == Mode::Exec && f.x.body.is_some() {
-            graph.insert(f.x.name.clone(), callees(f.x.body.as_ref().unwrap()));
+        if let (Mode::Exec, Some(body)) = (f.x.mode, &f.x.body) {
+            graph.insert(f.x.name.clone(), callees(body));
             funs.insert(f.x.name.clone(), f.clone());
         }
     }

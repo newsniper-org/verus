@@ -1993,15 +1993,11 @@ pub(crate) fn check_fip_crate<'tcx>(
     // Without a marker trait, its impls would go unchecked and the fip functions would be checked
     // without them: with vstd a dependency, not finding one is an error, not a reason to skip a
     // check
-    if vstd_dependency(tcx) {
-        for name in [MARKER] {
-            if find_trait(tcx, name).is_none() {
-                tcx.dcx().err(format!(
-                    "-V alloc-check: the trait `{}` was not found in the loaded vstd",
-                    name
-                ));
-            }
-        }
+    if vstd_dependency(tcx) && marker.is_none() {
+        tcx.dcx().err(format!(
+            "-V alloc-check: the trait `{}` was not found in the loaded vstd",
+            MARKER
+        ));
     }
     if let Some(m) = marker {
         check_marker_impls(tcx, m, checked);

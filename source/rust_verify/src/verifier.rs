@@ -4642,7 +4642,9 @@ fn local_source_mentions(
         .filter(|sf| is_local_source_file(sf))
         .cloned()
         .collect();
-    // (a separate parse session with its own source map, which says nothing)
+    // (a separate parse session with its own source map, which says nothing; `ParseSess` takes an
+    // `Arc` although this one stays on this thread)
+    #[allow(clippy::arc_with_non_send_sync)]
     let source_map = std::sync::Arc::new(rustc_span::source_map::SourceMap::new(
         rustc_span::source_map::FilePathMapping::empty(),
     ));

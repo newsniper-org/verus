@@ -1063,11 +1063,8 @@ pub(crate) fn pattern_to_vir_unadjusted<'tcx>(
             // see docs/guide/src/fork-changes.md. Implicit deref patterns, `PatAdjust::OverloadedDeref`
             // above, are still `Box` only, as upstream has them.)
             let mut t = &pat_typ;
-            loop {
-                match &**t {
-                    TypX::Decorate(TypDecoration::Ref, _, inner) | TypX::MutRef(inner) => t = inner,
-                    _ => break,
-                }
+            while let TypX::Decorate(TypDecoration::Ref, _, inner) | TypX::MutRef(inner) = &**t {
+                t = inner;
             }
             if matches!(
                 &**t,

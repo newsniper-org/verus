@@ -19,6 +19,8 @@ use verus_syn::{
     Expr, FnArgKind, GenericParam, Ident, Meta, Pat, ReturnType, Signature, Token, Type,
 };
 
+// (a parse-time value of the macro, built once per use: its size does not matter)
+#[allow(clippy::large_enum_variant)]
 enum BoundFn {
     Method(Signature),
     Drop(Expr),
