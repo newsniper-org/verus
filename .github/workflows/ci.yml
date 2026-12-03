@@ -35,8 +35,10 @@ jobs:
         with:
           toolchain: 1.100.0
 
+      # (fork) the fork's verusfmt, which knows the fork's syntax (`allocates`, `deallocates`, ..);
+      # upstream's release cannot parse vstd. Pinned to a commit of its `fip` branch.
       - name: setup verusfmt
-        run: curl --proto '=https' --tlsv1.2 -LsSf https://github.com/verus-lang/verusfmt/releases/latest/download/verusfmt-installer.sh | sh
+        run: cargo install --locked --git https://github.com/newsniper-org/verusfmt --rev 5d3724bd627e040ab90719ac3c02d3f0a8a8032e verusfmt
 
       - name: check formatting of `dependencies`
         working-directory: ./dependencies
