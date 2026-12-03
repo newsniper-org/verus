@@ -33,7 +33,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 pub const FORMAT: &str = "verus-cnt-exchange";
-pub const VERSION: &str = "1.1";
+pub const VERSION: &str = "1.2";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Exchange {
@@ -160,6 +160,10 @@ pub struct ClosedRow {
     /// `hi` is "const" for `#[verifier::fip(strict)]` (constant stack, checked on the compiled
     /// program) and None otherwise
     pub stack: StackBound,
+    /// The other additive labels' intervals, by label (format 1.2): a label that a function
+    /// does not bound is absent
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub other: std::collections::BTreeMap<String, Interval>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -331,6 +335,9 @@ pub enum Term {
     CallDeallocations(RowVar),
     CallAllocates(RowVar),
     CallDeallocates(RowVar),
+    /// What the call of a row variable counts for a label other than `alloc` and `dealloc`
+    /// (format 1.2; those two are `call_allocations` and `call_deallocations`)
+    CallCount { label: String, row: RowVar },
     /// A spec function applied to terms. `bound`: an interval that the value is known to lie in,
     /// from vstd's axioms on the types of the arguments (only for `drop_deallocations` for now;
     /// format 1.1)
@@ -1265,7 +1272,8 @@ impl<'a> Exporter<'a> {
                 Term::CallAllocations(_)
                 | Term::CallDeallocations(_)
                 | Term::CallAllocates(_)
-                | Term::CallDeallocates(_) => true,
+                | Term::CallDeallocates(_)
+                | Term::CallCount { .. } => true,
                 Term::Int(_) | Term::Bool(_) | Term::Var(_) | Term::Opaque { .. } => false,
                 Term::Add(ts) | Term::And(ts) | Term::Or(ts) => ts.iter().any(has_call),
                 Term::Sub(a, b)
@@ -1358,6 +1366,7 @@ impl<'a> Exporter<'a> {
                 alloc: Interval { lo: zero(), hi: alloc_hi },
                 dealloc: Interval { lo: zero(), hi: dealloc_hi },
                 stack: StackBound { hi: if fip_strict { Some("const".to_string()) } else { None } },
+                other: std::collections::BTreeMap::new(),
             },
             open_additive,
             open_max: vec![],
@@ -1942,6 +1951,12 @@ pub fn export(merged: &Krate, local: &Krate, crate_name: &str, flags: Vec<String
             label("alloc", "Nat", "additive", "allowed"),
             label("dealloc", "Nat", "additive", "allowed"),
             label("stack", "MaxPlus", "max", "forbidden"),
+            // reference count increments (`clone`) and decrements (drops) of `Rc` and of `Arc`
+            // (format 1.2)
+            label("rc_dup", "Nat", "additive", "allowed"),
+            label("rc_drop", "Nat", "additive", "allowed"),
+            label("arc_dup", "Nat", "additive", "allowed"),
+            label("arc_drop", "Nat", "additive", "allowed"),
         ],
         functions,
         external_functions,
