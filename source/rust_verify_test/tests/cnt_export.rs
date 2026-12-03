@@ -6,7 +6,7 @@ use common::*;
 // `-V emit-cnt=<path>`: the `verus-cnt-exchange` export of a crate's allocation and deallocation
 // bounds and of the control structure of its exec bodies (vir/src/cnt_export.rs)
 
-use vir::cnt_export::{Arg, Body, Callee, Exchange, FunctionRec, Term};
+use vir::cnt_export::{Arg, Body, CallRec, Callee, Exchange, FunctionRec, Term};
 
 const CODE: &str = verus_code_str! {
     use vstd::prelude::*;
@@ -326,6 +326,14 @@ fn cnt_export_1_1_facts() {
             allocates two()
         {
         }
+        fn eat<F>(f: F) deallocates vstd::alloc_check::drop_deallocations(f) { }
+        fn generic<T: Copy>(t: T) deallocates 0 {
+            eat(t);
+        }
+        fn closure_copy() deallocates 0 {
+            let c = |x: u64| -> (y: u64) deallocates 0 { x };
+            eat(c);
+        }
     };
     let result = verify_one_file("cnt_export_1_1", code.to_string(), &["-V alloc-check", &opt]);
     assert!(result.is_ok(), "verification failed: {:?}", result.err().map(|e| e.errors));
@@ -378,4 +386,27 @@ fn cnt_export_1_1_facts() {
     // `two`'s definition
     let two = ex.spec_functions.iter().find(|f| f.id.ends_with("::two"));
     assert_eq!(two.map(|f| &f.body), Some(&Term::Int("2".into())), "{}", text);
+    // a call's instance of the callee's `drop_deallocations::<F>`: 0 for `T: Copy` (the
+    // caller's bound) and for a closure that rustc found `Copy`
+    for caller in ["generic", "closure_copy"] {
+        let f = find(&ex, caller);
+        fn calls<'a>(b: &'a Body, out: &mut Vec<&'a CallRec>) {
+            match b {
+                Body::Seq(bs) => bs.iter().for_each(|b| calls(b, out)),
+                Body::Call(c) => out.push(c),
+                _ => {}
+            }
+        }
+        let mut cs = Vec::new();
+        calls(f.body.as_ref().unwrap(), &mut cs);
+        let eat = cs
+            .iter()
+            .find(|c| matches!(&c.callee, Callee::Fun { id, .. } if id.ends_with("eat")))
+            .unwrap_or_else(|| panic!("no call of eat in {}", text));
+        assert_eq!(eat.app_bounds.len(), 1, "{}", text);
+        let b = &eat.app_bounds[0];
+        assert!(b.fun.ends_with("drop_deallocations"), "{}", text);
+        assert_eq!(b.typ_args, eat.typ_args, "{}", text);
+        assert_eq!(b.bound.hi.as_deref(), Some("0"), "{}", text);
+    }
 }
