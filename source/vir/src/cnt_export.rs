@@ -21,7 +21,7 @@
 use crate::ast::{
     ArithOp, BinaryOp, BuiltinSpecFun, CallTarget, CallTargetKind, Constant, Dt, Expr, ExprX, Fun,
     Function, FunctionKind, InequalityOp, Krate, LogicalOp, Mode, Typ, TypX, UnaryOp, UnaryOpr,
-    UnwindSpec,
+    UnwindSpec, VarIdent,
 };
 use crate::ast_util::{
     fun_as_friendly_rust_name, path_as_friendly_rust_name, typ_to_diagnostic_str,
@@ -400,6 +400,38 @@ fn var_name(e: &Expr) -> Option<String> {
     }
 }
 
+/// The variable that `e` reads, as `var_name` finds it
+fn var_ident(e: &Expr) -> Option<&VarIdent> {
+    fn place_ident(place: &crate::ast::Place) -> Option<&VarIdent> {
+        use crate::ast::PlaceX;
+        match &place.x {
+            PlaceX::Local(x) => Some(x),
+            PlaceX::ModeUnwrap(p, _) | PlaceX::UserDefinedTypInvariantObligation(p, _) => {
+                place_ident(p)
+            }
+            PlaceX::Temporary(e) => var_ident(e),
+            _ => None,
+        }
+    }
+    if let Some(p) = expr_place(e) {
+        return place_ident(p);
+    }
+    match &e.x {
+        ExprX::Var(x) | ExprX::VarAt(x, _) => Some(x),
+        ExprX::Unary(UnaryOp::CoerceMode { .. }, e1)
+        | ExprX::UnaryOpr(UnaryOpr::Box(_) | UnaryOpr::Unbox(_), e1) => var_ident(e1),
+        _ => None,
+    }
+}
+
+fn is_mut_ref_typ(t: &Typ) -> bool {
+    match &**t {
+        TypX::MutRef(_) => true,
+        TypX::Decorate(_, _, t) => is_mut_ref_typ(t),
+        _ => false,
+    }
+}
+
 /// Names of the variables (free or not: an over-approximation is fine) in `e`
 fn vars_of(e: &Expr) -> Vec<String> {
     let mut vars: Vec<String> = Vec::new();
@@ -459,6 +491,10 @@ struct Exporter<'a> {
     /// callable parameters and locals in scope (an over-approximation by name)
     callable: HashSet<String>,
     params: HashSet<String>,
+    /// While exporting a body: the parameters that hold their entry value everywhere in it (not
+    /// `mut`, not `&mut`). Any other variable in a body term is exported as `opaque`, because a
+    /// `var` stands for a parameter's entry value (schema §9).
+    stable: Option<HashSet<VarIdent>>,
     /// functions called from exported bodies
     called: HashSet<Fun>,
 }
@@ -498,7 +534,14 @@ impl<'a> Exporter<'a> {
         match &e.x {
             ExprX::Const(Constant::Int(i)) => Term::Int(i.to_string()),
             ExprX::Const(Constant::Bool(b)) => Term::Bool(*b),
-            ExprX::Var(x) | ExprX::VarAt(x, _) => Term::Var(x.0.to_string()),
+            // `old(x)` is the entry value
+            ExprX::VarAt(x, _) => Term::Var(x.0.to_string()),
+            _ if self.stable.as_ref().is_some_and(|s| var_ident(e).is_none_or(|x| !s.contains(x)))
+                && var_name(e).is_some() =>
+            {
+                self.opaque(e)
+            }
+            ExprX::Var(x) => Term::Var(x.0.to_string()),
             _ if var_name(e).is_some() => Term::Var(var_name(e).unwrap()),
             ExprX::Unary(UnaryOp::Clip { .. } | UnaryOp::CoerceMode { .. }, e1)
             | ExprX::UnaryOpr(UnaryOpr::Box(_) | UnaryOpr::Unbox(_), e1) => self.term(e1),
@@ -886,7 +929,10 @@ impl<'a> Exporter<'a> {
                         grade: None,
                     })
                     .collect::<Vec<_>>();
+                // the closure's row is about its own parameters' entry values
+                let saved_stable = self.stable.take();
                 let row = self.row(allocates, deallocations, *fip, false);
+                self.stable = saved_stable;
                 let saved_callable = self.callable.clone();
                 for p in params_rec.iter().filter(|p| p.callable) {
                     self.callable.insert(p.name.clone());
@@ -973,10 +1019,18 @@ impl<'a> Exporter<'a> {
             }
         };
         let skip_body = x.attrs.allocator_runtime || x.attrs.encapsulates_alloc;
+        let stable = x
+            .params
+            .iter()
+            .filter(|p| !p.x.user_mut && !is_mut_ref_typ(&p.x.typ))
+            .map(|p| p.x.name.clone())
+            .collect();
+        self.stable = Some(stable);
         let body = match &x.body {
             Some(b) if with_body && !skip_body => Some(self.body(b)),
             _ => None,
         };
+        self.stable = None;
         FunctionRec {
             id,
             kind: kind.to_string(),
@@ -1081,6 +1135,7 @@ pub fn export(merged: &Krate, local: &Krate, crate_name: &str, flags: Vec<String
         cur: String::new(),
         callable: HashSet::new(),
         params: HashSet::new(),
+        stable: None,
         called: HashSet::new(),
     };
     let mut selected: Vec<&Function> = merged

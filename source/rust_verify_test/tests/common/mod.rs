@@ -241,7 +241,8 @@ pub fn verify_files_vstd_all_diags(
 
     // `VERUS_CNT_CORPUS=<dir>`: every test run with `-V alloc-check` also writes its
     // `-V emit-cnt` export to `<dir>/<test binary>-<test name>.json`, which must survive a round
-    // trip (parse, print) unchanged (vir/src/cnt_export.rs)
+    // trip (parse, print) unchanged (vir/src/cnt_export.rs), and whether it verified to
+    // `<dir>/<test binary>-<test name>.outcome`
     let cnt_corpus_file = std::env::var("VERUS_CNT_CORPUS").ok().filter(|_| {
         options.iter().any(|o| *o == "-V alloc-check" || *o == "-V alloc-check-strict")
             && !options.iter().any(|o| o.starts_with("emit-cnt="))
@@ -298,6 +299,14 @@ pub fn verify_files_vstd_all_diags(
     let mut is_failure = !is_run_success;
     let (warnings, notes) =
         parse_diags(rust_output, &mut errors, &mut expand_errors_notes, &mut is_failure);
+    // (next to the export: whether Verus accepted the crate, which a backend checking the export
+    // must not contradict)
+    if let Some(f) = &cnt_corpus_file {
+        if f.exists() {
+            let outcome = if is_failure { "failed\n" } else { "verified\n" };
+            std::fs::write(f.with_extension("outcome"), outcome).unwrap();
+        }
+    }
 
     if !keep_test_dir {
         if !is_failure {
