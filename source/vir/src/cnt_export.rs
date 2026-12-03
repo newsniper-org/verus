@@ -536,7 +536,10 @@ impl<'a> Exporter<'a> {
             ExprX::Const(Constant::Bool(b)) => Term::Bool(*b),
             // `old(x)` is the entry value
             ExprX::VarAt(x, _) => Term::Var(x.0.to_string()),
-            _ if self.stable.as_ref().is_some_and(|s| var_ident(e).is_none_or(|x| !s.contains(x)))
+            _ if self
+                .stable
+                .as_ref()
+                .is_some_and(|s| var_ident(e).is_none_or(|x| !s.contains(x)))
                 && var_name(e).is_some() =>
             {
                 self.opaque(e)
