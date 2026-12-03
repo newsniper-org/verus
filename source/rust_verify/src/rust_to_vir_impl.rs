@@ -690,8 +690,7 @@ pub(crate) fn translate_impl<'tcx>(
                     // compares the `T`s; `PhantomData`'s are all equal)
                     let mut fty = fty;
                     let mut phantom = false;
-                    loop {
-                        let rustc_middle::ty::TyKind::Adt(fadt, fargs) = fty.kind() else { break };
+                    while let rustc_middle::ty::TyKind::Adt(fadt, fargs) = fty.kind() {
                         let did = fadt.did();
                         if Some(did) == tcx.lang_items().phantom_data() {
                             phantom = true;

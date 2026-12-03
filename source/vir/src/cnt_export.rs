@@ -355,6 +355,9 @@ fn place_var(place: &crate::ast::Place) -> Option<String> {
     match &place.x {
         PlaceX::Local(x) => Some(x.0.to_string()),
         PlaceX::ModeUnwrap(p, _) | PlaceX::UserDefinedTypInvariantObligation(p, _) => place_var(p),
+        // `&x` in spec code is a read of a temporary holding a read of `x`: in spec code a shared
+        // reference is its referent (`typ` is only decorated with `Ref`)
+        PlaceX::Temporary(e) => var_name(e),
         _ => None,
     }
 }
@@ -952,7 +955,17 @@ impl<'a> Exporter<'a> {
             alloc: x.allocates_cond.as_ref().map(|e| self.term(e)),
             dealloc: x.deallocates.as_ref().map(|e| self.term(e)),
         };
-        let unwind = match x.unwind_spec_or_default() {
+        // a trait method impl takes its unwind spec from the trait's declaration
+        let unwind_spec = match &x.kind {
+            FunctionKind::TraitMethodImpl { method, .. } => match self.funs.get(method) {
+                Some(decl) if !matches!(decl.x.kind, FunctionKind::TraitMethodImpl { .. }) => {
+                    decl.x.unwind_spec_or_default()
+                }
+                _ => UnwindSpec::MayUnwind,
+            },
+            _ => x.unwind_spec_or_default(),
+        };
+        let unwind = match unwind_spec {
             UnwindSpec::MayUnwind => Unwind { kind: "may".to_string(), cond: None },
             UnwindSpec::NoUnwind => Unwind { kind: "no_unwind".to_string(), cond: None },
             UnwindSpec::NoUnwindWhen(c) => {

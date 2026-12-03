@@ -681,6 +681,11 @@ fn make_cargo_plan(
 
             if verus_metadata.is_vstd {
                 verus_driver_args_for_package.push("--is-vstd".to_owned());
+                // (fork) vstd is verified with -V alloc-check, as vstd_build does: its .vir then
+                // records that its bounds were checked and the SVH of the vstd built with it, which
+                // -V alloc-check requires of the vstd that a crate imports
+                verus_driver_args_for_package
+                    .extend_from_slice(&["-V".to_owned(), "alloc-check".to_owned()]);
             }
 
             if verus_metadata.no_vstd {

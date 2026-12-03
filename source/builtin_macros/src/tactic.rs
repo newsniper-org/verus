@@ -46,6 +46,8 @@ const STEP_NAMES: &[&str] = &[
 
 type Result<T> = std::result::Result<T, Error>;
 
+// (a parse-time value of the macro, built once per use: its size does not matter)
+#[allow(clippy::large_enum_variant)]
 enum Item {
     Stmt(Stmt),
     Step(Step),
@@ -56,6 +58,8 @@ struct Step {
     kind: StepKind,
 }
 
+// (a parse-time value of the macro, built once per use: its size does not matter)
+#[allow(clippy::large_enum_variant)]
 enum StepKind {
     Have(Expr),
     Split(Vec<Vec<Item>>),
@@ -595,6 +599,8 @@ fn mentions(e: &Expr, x: &verus_syn::Ident) -> bool {
     finder.1
 }
 
+// (a parse-time value of the macro, built once per use: its size does not matter)
+#[allow(clippy::large_enum_variant)]
 enum SplitGoal {
     Parts(Vec<Expr>),
     If(Expr, Expr, Expr),
@@ -1144,11 +1150,8 @@ fn expand_items(goal: &Expr, items: &[Item], facts: &Facts) -> Result<Vec<Stmt>>
                             body,
                         )?],
                     };
-                    arm.body = Box::new(Expr::Block(verus_syn::ExprBlock {
-                        attrs: vec![],
-                        label: None,
-                        block,
-                    }));
+                    *arm.body =
+                        Expr::Block(verus_syn::ExprBlock { attrs: vec![], label: None, block });
                     arm.comma = Some(verus_syn::token::Comma(span));
                 }
                 stmts.push(Stmt::Expr(Expr::Match(m), None));

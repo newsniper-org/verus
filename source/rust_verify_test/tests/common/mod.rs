@@ -239,8 +239,37 @@ pub fn verify_files_vstd_all_diags(
         f.write_all(file_contents.as_bytes()).expect("failed to write test file contents");
     }
 
-    let run =
-        run_verus(options, &test_input_dir, &test_input_dir.join(&entry_file), import_vstd, true);
+    // `VERUS_CNT_CORPUS=<dir>`: every test run with `-V alloc-check` also writes its
+    // `-V emit-cnt` export to `<dir>/<test binary>-<test name>.json`, which must survive a round
+    // trip (parse, print) unchanged (vir/src/cnt_export.rs)
+    let cnt_corpus_file = std::env::var("VERUS_CNT_CORPUS").ok().filter(|_| {
+        options.iter().any(|o| *o == "-V alloc-check" || *o == "-V alloc-check-strict")
+            && !options.iter().any(|o| o.starts_with("emit-cnt="))
+    });
+    let cnt_corpus_file = cnt_corpus_file.map(|dir| {
+        std::fs::create_dir_all(&dir).unwrap();
+        std::path::PathBuf::from(dir).join(format!("{test_binary}-{test_name}.json"))
+    });
+    let cnt_option = cnt_corpus_file.as_ref().map(|f| format!("emit-cnt={}", f.display()));
+    let mut options_with_cnt: Vec<&str> = options.to_vec();
+    if let Some(o) = &cnt_option {
+        options_with_cnt.push(o);
+    }
+    let run = run_verus(
+        &options_with_cnt,
+        &test_input_dir,
+        &test_input_dir.join(&entry_file),
+        import_vstd,
+        true,
+    );
+    if let Some(f) = &cnt_corpus_file {
+        if let Ok(text) = std::fs::read_to_string(f) {
+            let ex: vir::cnt_export::Exchange = serde_json::from_str(&text)
+                .unwrap_or_else(|e| panic!("{}: the export does not parse: {}", f.display(), e));
+            let again = serde_json::to_string_pretty(&ex).unwrap() + "\n";
+            assert!(text == again, "{}: the export does not survive a round trip", f.display());
+        }
+    }
     let rust_output = std::str::from_utf8(&run.stderr[..]).unwrap().trim();
     let json_output = if options.contains(&"--output-json") {
         let stdout_str = std::str::from_utf8(&run.stdout[..]).unwrap_or("").trim();
