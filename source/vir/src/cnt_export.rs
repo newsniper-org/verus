@@ -93,6 +93,9 @@ pub struct FunctionRec {
     pub mode: String,
     pub attrs: Attrs,
     pub params: Vec<ParamRec>,
+    /// The type parameters' names (format 1.1): a call's `typ_args` are given for them
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub typ_params: Vec<String>,
     pub row: Row,
     pub may: May,
     /// The function is checked to terminate (no `exec_allows_no_decreases_clause`), so a lower
@@ -242,6 +245,13 @@ pub struct LoopRec {
 pub struct CallRec {
     pub callee: Callee,
     pub args: Vec<Arg>,
+    /// The type arguments of the callee's type parameters, printed (format 1.1)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub typ_args: Vec<String>,
+    /// For a trait method call that resolves to an impl: the type arguments of the impl's
+    /// function (format 1.1)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub resolved_typ_args: Vec<String>,
     pub site: Site,
     /// The callee is the allocator runtime's code or `encapsulates` an allocator: each call is
     /// a source of the counted events
@@ -1334,8 +1344,16 @@ impl<'a> Exporter<'a> {
             ExprX::Call { target, args, .. } => {
                 self.children(e, &[], out);
                 match target {
-                    CallTarget::Fun(kind, fun, ..) => {
+                    CallTarget::Fun(kind, fun, typs, ..) => {
                         let mode = self.funs.get(fun).map(|f| f.x.mode);
+                        let typ_args: Vec<String> =
+                            typs.iter().map(typ_to_diagnostic_str).collect();
+                        let resolved_typ_args: Vec<String> = match kind {
+                            CallTargetKind::DynamicResolved { typs, .. } => {
+                                typs.iter().map(typ_to_diagnostic_str).collect()
+                            }
+                            _ => vec![],
+                        };
                         if is_nonstatic_call(fun) {
                             let callee = match args.first().and_then(var_name) {
                                 Some(x) if self.params.contains(&x) => Callee::Param(x),
@@ -1346,6 +1364,8 @@ impl<'a> Exporter<'a> {
                             out.push(Body::Call(CallRec {
                                 callee,
                                 args,
+                                typ_args: vec![],
+                                resolved_typ_args: vec![],
                                 site: site_of(&e.span),
                                 is_alloc_source: false,
                             }));
@@ -1367,6 +1387,8 @@ impl<'a> Exporter<'a> {
                             out.push(Body::Call(CallRec {
                                 callee: Callee::Fun { id: self.fun_id(fun), resolved },
                                 args,
+                                typ_args,
+                                resolved_typ_args,
                                 site: site_of(&e.span),
                                 is_alloc_source,
                             }));
@@ -1560,6 +1582,7 @@ impl<'a> Exporter<'a> {
                 external_body: x.body.is_none() && matches!(x.kind, FunctionKind::Static),
             },
             params,
+            typ_params: x.typ_params.iter().map(|t| t.to_string()).collect(),
             row,
             may,
             terminates: !x.attrs.exec_allows_no_decreases_clause,
