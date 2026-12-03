@@ -639,6 +639,11 @@ pub fn fn_slice_len() -> Fun {
     fun!(CrateId::Vstd => "slice"; "spec_slice_len")
 }
 
+/// -V emit-cnt: `vstd::cnt::clone_event`, which marks an exec `clone` of an `Rc` or `Arc`
+pub fn fn_cnt_clone_event() -> Fun {
+    fun!(CrateId::Vstd => "cnt"; "clone_event")
+}
+
 /// -V alloc-check: `vstd::alloc_check::drop_deallocations`, charged for an implicit drop
 pub fn fn_drop_deallocations() -> Fun {
     fun!(CrateId::Vstd => "alloc_check"; "drop_deallocations")

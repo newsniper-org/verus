@@ -4743,6 +4743,12 @@ pub(crate) fn expr_to_stm_opt(
         ExprX::ChargeDeallocations(n) => {
             // -V alloc-check: an implicit drop (see resolution_inference.rs)
             let Some(counter) = state.dealloc_counter.clone() else {
+                // (-V emit-cnt charges the drops of a function with `vstd::cnt` markers for the
+                // export only; it has no deallocation counter)
+                let exported = ctx.fun.as_ref().and_then(|f| ctx.func_map.get(&f.current_fun));
+                if exported.is_some_and(|f| crate::cnt_export::has_counts_markers(f)) {
+                    return Ok((vec![], Maybe::Some(Value::ImplicitUnit(expr.span.clone()))));
+                }
                 return Err(crate::messages::internal_error(
                     &expr.span,
                     "a drop is charged to a function that does not count its deallocations",

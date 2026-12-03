@@ -46,6 +46,7 @@ pub mod atomic_ghost;
 pub mod bits;
 pub mod bytes;
 pub mod calc_macro;
+pub mod cnt;
 pub mod cell;
 pub mod compute;
 pub mod contrib;
