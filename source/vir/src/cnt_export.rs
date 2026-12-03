@@ -797,20 +797,6 @@ fn conjuncts<'e>(e: &'e Expr, out: &mut Vec<&'e Expr>) {
     }
 }
 
-/// Whether a type names no `Rc`, `Arc`, type parameter, closure, function item or trait object
-/// (for the default RC bounds of external functions, `Exporter::rc_default`)
-fn rc_free_typ(t: &Typ) -> bool {
-    match &**t {
-        TypX::Bool | TypX::Int(_) | TypX::Float(_) => true,
-        TypX::Decorate(TypDecoration::Rc | TypDecoration::Arc, ..) => false,
-        TypX::Decorate(_, a, inner) => {
-            rc_free_typ(inner) && a.as_ref().map_or(true, |a| rc_free_typ(&a.allocator_typ))
-        }
-        TypX::Datatype(_, args, _) | TypX::Primitive(_, args) => args.iter().all(rc_free_typ),
-        _ => false,
-    }
-}
-
 struct Exporter<'a> {
     funs: HashMap<Fun, &'a Function>,
     /// the datatypes (for their drop glue)
@@ -1402,10 +1388,10 @@ impl<'a> Exporter<'a> {
     }
 
     /// The RC bounds of a function (format 1.2): the `vstd::cnt` markers in its `ensures`; for
-    /// an external function without them, by default: an `Rc`'s or `Arc`'s `clone` increments
-    /// once, and a function that is not generic and whose parameter and return types name no
-    /// `Rc` or `Arc` performs no RC operation (an assumption about code that is not exported,
-    /// which `verus-cnt` trusts; Verus does not check these counts)
+    /// an external function without them, only `Rc`'s and `Arc`'s `clone`, which increments the
+    /// count once (rust 1.100.0 library/alloc/src/rc.rs:2624-2627, `inc_strong`;
+    /// library/alloc/src/sync.rs:2520-2532, `strong.fetch_add(1, ..)`). Verus does not check
+    /// these counts; `verus-cnt` trusts them
     fn rc_rows(
         &mut self,
         f: &Function,
@@ -1442,18 +1428,11 @@ impl<'a> Exporter<'a> {
             }
             _ => None,
         };
+        // the other external functions state nothing: the backend takes their bounds from
+        // declarations (trusted, outside this export) or takes them as unbounded
         if let Some(arc) = clone_of {
             for (_, label, a, dup) in RC_LABELS.iter() {
                 out.insert(label.to_string(), exact(if *a == arc && *dup { 1 } else { 0 }));
-            }
-            return out;
-        }
-        let rc_free = x.typ_params.is_empty()
-            && x.params.iter().all(|p| rc_free_typ(&p.x.typ))
-            && rc_free_typ(&x.outer_ret.x.typ);
-        if rc_free {
-            for (_, label, _, _) in RC_LABELS.iter() {
-                out.insert(label.to_string(), exact(0));
             }
         }
         out

@@ -541,4 +541,9 @@ fn cnt_export_rc_counts() {
             "{f}: {body}"
         );
     }
+    // external functions state no RC bounds (but `Rc`'s and `Arc`'s `clone`): `verus-cnt` takes
+    // them from declarations or as unbounded
+    for f in ex.external_functions.iter() {
+        assert!(f.row.closed.other.is_empty() || f.id.ends_with("::clone"), "{}", f.id);
+    }
 }
