@@ -758,21 +758,22 @@ impl<'a> Exporter<'a> {
                 }
             }
         }
-        let mut out = HashMap::new();
+        // `VERUS_exec_iter = into_iter(VERUS_iter_init)`, `VERUS_iter = new(VERUS_exec_iter)`:
+        // a generated local whose initializer reads exactly one ranged local is ranged too
+        let mut ranged: HashMap<VarIdent, (Expr, Expr)> = inits;
         for (x, ie) in decls.iter() {
-            if &*x.0 != "VERUS_iter" {
+            if !matches!(x.0.as_str(), "VERUS_exec_iter" | "VERUS_iter") {
                 continue;
             }
-            // `VERUS_iter`'s initializer reads exactly one `VERUS_iter_init`
             let mut found: Vec<VarIdent> = Vec::new();
             crate::ast_visitor::expr_visitor_walk(ie, &mut |e: &Expr| {
                 if let ExprX::Var(v) = &e.x {
-                    if inits.contains_key(v) {
+                    if ranged.contains_key(v) {
                         found.push(v.clone());
                     }
                 }
                 if let Some(crate::ast::PlaceX::Local(v)) = expr_place(e).map(|p| &p.x) {
-                    if inits.contains_key(v) {
+                    if ranged.contains_key(v) {
                         found.push(v.clone());
                     }
                 }
@@ -780,8 +781,14 @@ impl<'a> Exporter<'a> {
             });
             found.dedup();
             if let [v] = &found[..] {
-                let (s, e) = inits[v].clone();
-                out.insert(x.clone(), (self.term(&s), self.term(&e)));
+                let r = ranged[v].clone();
+                ranged.insert(x.clone(), r);
+            }
+        }
+        let mut out = HashMap::new();
+        for (x, (s, e)) in ranged.iter() {
+            if &*x.0 == "VERUS_iter" {
+                out.insert(x.clone(), (self.term(s), self.term(e)));
             }
         }
         out
