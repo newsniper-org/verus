@@ -1854,6 +1854,11 @@ pub struct FunctionAttrsX {
     /// Is this the specification for `Pin::new_unchecked`? Calls to this function
     /// are subject to extra restrictions (see `pin_new_unchecked.rs`).
     pub is_pin_new_unchecked: bool,
+    /// rustc's definition path of the function, for `-V emit-cnt` (`<I as
+    /// core::iter::IntoIterator>::into_iter`): unlike the impl's position in its module, which
+    /// the Verus path holds (`impl&%0`), it does not change when impls are added or moved. Not
+    /// used for verification
+    pub rust_path: Option<String>,
 }
 
 /// Function specification of its invariant mask

@@ -85,6 +85,11 @@ pub struct Label {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FunctionRec {
     pub id: String,
+    /// rustc's definition path (`<I as core::iter::IntoIterator>::into_iter`), which does not
+    /// change when impls are added or moved, unlike the `impl&%n` in `id`; absent when unknown
+    /// or when two functions of the export have the same one
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rust_path: Option<String>,
     /// "static", "trait_method_decl", "trait_method_impl" or "foreign_trait_method_impl"
     pub kind: String,
     /// For a trait method impl: the id of the trait method it implements (whose record holds the
@@ -2047,6 +2052,7 @@ impl<'a> Exporter<'a> {
         self.stable = None;
         FunctionRec {
             id,
+            rust_path: x.attrs.rust_path.clone(),
             kind: kind.to_string(),
             trait_method,
             mode: mode_str(x.mode),
@@ -2203,8 +2209,21 @@ pub fn export(merged: &Krate, local: &Krate, crate_name: &str, flags: Vec<String
         .filter(|f| called.contains(&f.x.name) && !local_funs.contains(&f.x.name))
         .collect();
     externals.sort_by_cached_key(|f| ex.fun_id(&f.x.name));
-    let external_functions: Vec<FunctionRec> =
+    let mut external_functions: Vec<FunctionRec> =
         externals.into_iter().map(|f| ex.function(f, false)).collect();
+    // a rust path that names more than one function names none
+    let mut rust_paths: HashMap<String, usize> = HashMap::new();
+    for f in functions.iter().chain(external_functions.iter()) {
+        if let Some(p) = &f.rust_path {
+            *rust_paths.entry(p.clone()).or_default() += 1;
+        }
+    }
+    let mut functions = functions;
+    for f in functions.iter_mut().chain(external_functions.iter_mut()) {
+        if f.rust_path.as_ref().is_some_and(|p| rust_paths[p] > 1) {
+            f.rust_path = None;
+        }
+    }
 
     let local_dts: HashSet<&Dt> = local.datatypes.iter().map(|d| &d.x.name).collect();
     let mut drop_types: Vec<DropType> = merged

@@ -321,6 +321,7 @@ fn handle_autospec<'tcx>(
                     is_drop: false,
                     has_trivial_clone: false,
                     is_pin_new_unchecked: false,
+                    rust_path: None,
                 }),
                 decreases_len: 0,
                 returns: false,
@@ -1709,8 +1710,31 @@ fn make_attributes<'tcx>(
         is_drop: is_drop,
         has_trivial_clone: false, // set later, see rust_to_vir_impl::set_trivial_clone_attrs
         is_pin_new_unchecked: false,
+        rust_path: None, // set by the callers, which know the function's actual DefId
     };
     Ok(Arc::new(fattrs))
+}
+
+/// rustc's definition path of `def_id`, without trimming or re-exports (`FunctionAttrsX::rust_path`)
+/// (items of the crate being compiled are named from their crate's name, as other crates name them)
+fn rust_def_path<'tcx>(tcx: rustc_middle::ty::TyCtxt<'tcx>, def_id: DefId) -> String {
+    use rustc_middle::ty::print::{with_crate_prefix, with_no_trimmed_paths, with_no_visible_paths};
+    let p = with_no_trimmed_paths!(with_no_visible_paths!(with_crate_prefix!(
+        tcx.def_path_str(def_id)
+    )));
+    // `crate::` (only the local crate's paths start with it) becomes the crate's name
+    let name = format!("{}::", tcx.crate_name(rustc_hir::def_id::LOCAL_CRATE));
+    let mut out = String::new();
+    let mut rest = p.as_str();
+    while let Some(i) = rest.find("crate::") {
+        let at_start = i == 0
+            || !rest[..i].ends_with(|c: char| c.is_alphanumeric() || c == '_' || c == ':');
+        out.push_str(&rest[..i]);
+        out.push_str(if at_start { &name } else { "crate::" });
+        rest = &rest[i + "crate::".len()..];
+    }
+    out.push_str(rest);
+    out
 }
 
 pub(crate) struct FunctionInfo<'tcx> {
@@ -2364,6 +2388,7 @@ pub(crate) fn check_item_fn<'tcx>(
     if external_id.is_some() && external_id == ctxt.tcx.lang_items().new_unchecked_fn() {
         Arc::make_mut(&mut fattrs).is_pin_new_unchecked = true;
     }
+    Arc::make_mut(&mut fattrs).rust_path = Some(rust_def_path(ctxt.tcx, external_id.unwrap_or(id)));
 
     // This function is marked 'private' at the source level to prevent the user from
     // calling it. But we translate things to point to it internally, so we need to
@@ -4025,7 +4050,10 @@ pub(crate) fn check_foreign_item_fn<'tcx>(
         deallocations: None,
         deallocates: None,
         item_kind: ItemKind::Function,
-        attrs: Default::default(),
+        attrs: Arc::new(FunctionAttrsX {
+            rust_path: Some(rust_def_path(ctxt.tcx, id)),
+            ..Default::default()
+        }),
         body: None,
         return_opaque_type_eqs: Arc::new(vec![]),
         extra_dependencies: vec![],

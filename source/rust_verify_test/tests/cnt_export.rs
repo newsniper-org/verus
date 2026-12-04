@@ -541,6 +541,22 @@ fn cnt_export_rc_counts() {
             "{f}: {body}"
         );
     }
+    // rust paths: of the crate's own functions, of impls by their self type and trait (not
+    // their position in the module), of vstd's
+    assert_eq!(dup.rust_path.as_deref(), Some("test_crate::dup_ok"));
+    let rust_path = |id_end: &str| {
+        let f = ex.external_functions.iter().find(|f| f.id.ends_with(id_end)).unwrap();
+        f.rust_path.clone().unwrap()
+    };
+    assert_eq!(
+        rust_path("collect::impl&%0::into_iter"),
+        "<I as core::iter::traits::collect::IntoIterator>::into_iter"
+    );
+    assert!(
+        rust_path("::next").starts_with("vstd::std_specs::iter::VerusForLoopWrapper::<"),
+        "{}",
+        rust_path("::next")
+    );
     // external functions state no RC bounds (but `Rc`'s and `Arc`'s `clone`): `verus-cnt` takes
     // them from declarations or as unbounded
     for f in ex.external_functions.iter() {
