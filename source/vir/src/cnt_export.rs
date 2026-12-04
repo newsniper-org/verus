@@ -33,7 +33,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 pub const FORMAT: &str = "verus-cnt-exchange";
-pub const VERSION: &str = "2.1";
+pub const VERSION: &str = "2.2";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Exchange {
@@ -53,6 +53,20 @@ pub struct Exchange {
     /// that does not call itself (format 1.1)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub spec_functions: Vec<SpecFunRec>,
+    /// The definitions whose terms mention the function's type parameters (format 2.2): a
+    /// consumer replaces `typ_params` by an application's type arguments in the type arguments
+    /// of the body's applications before it uses the body
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub generic_spec_functions: Vec<GenericSpecFunRec>,
+}
+
+/// A generic spec function's definition: `fun<typ_params>(params) = body` (format 2.2)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GenericSpecFunRec {
+    pub id: String,
+    pub typ_params: Vec<String>,
+    pub params: Vec<String>,
+    pub body: Term,
 }
 
 /// A spec function's definition: `fun(params) = body`
@@ -831,6 +845,15 @@ struct AxiomCallBound<'a> {
 }
 
 /// The `AxiomCallBound`s of the broadcast axioms among `functions`
+fn nonneg_typ(t: &Typ) -> bool {
+    use crate::ast::IntRange;
+    match &**t {
+        TypX::Int(IntRange::Nat | IntRange::U(_) | IntRange::USize | IntRange::Char) => true,
+        TypX::Decorate(_, _, t) => nonneg_typ(t),
+        _ => false,
+    }
+}
+
 fn axiom_call_bounds<'a>(functions: &'a [Function]) -> Vec<AxiomCallBound<'a>> {
     let mut out = Vec::new();
     for f in functions.iter() {
@@ -1801,8 +1824,19 @@ impl<'a> Exporter<'a> {
                 let typ_args = typs.iter().map(typ_str).collect();
                 let fun_id = self.fun_id(fun);
                 self.apps.insert(fun_id.clone(), fun.clone());
-                let bound =
+                let mut bound =
                     if args.len() == 1 { self.value_bound(fun, &args[0].typ) } else { None };
+                // a value of an unsigned type (`nat`, `u64`, ..) is never negative
+                if nonneg_typ(&e.typ) {
+                    match &mut bound {
+                        Some(b) => {
+                            if b.lo.as_ref().map_or(true, |l| l.starts_with('-')) {
+                                b.lo = Some("0".into());
+                            }
+                        }
+                        None => bound = Some(ValueBound { lo: Some("0".into()), hi: None }),
+                    }
+                }
                 let args = args.iter().map(|a| self.term(a)).collect();
                 Term::App { fun: fun_id, args, typ_args, bound }
             }
@@ -2492,6 +2526,7 @@ pub fn export(merged: &Krate, local: &Krate, crate_name: &str, flags: Vec<String
 
     // the definitions of the applied spec functions (and of those their definitions apply)
     let mut spec_functions: Vec<SpecFunRec> = Vec::new();
+    let mut generic_spec_functions: Vec<GenericSpecFunRec> = Vec::new();
     let mut done: HashSet<String> = HashSet::new();
     loop {
         let mut todo: Vec<(String, Fun)> = ex
@@ -2508,19 +2543,26 @@ pub fn export(merged: &Krate, local: &Krate, crate_name: &str, flags: Vec<String
             done.insert(id.clone());
             let Some(f) = ex.funs.get(&fun).copied() else { continue };
             let Some(body) = &f.x.body else { continue };
-            // (a definition whose terms depend on the function's type parameters would read the
-            // same for every instance)
-            if f.x.mode != Mode::Spec || calls_fun(body, &fun) || mentions_typ_param(body) {
+            if f.x.mode != Mode::Spec || calls_fun(body, &fun) {
                 continue;
             }
             ex.stable = None;
             ex.cur_bounds = Vec::new();
+            let generic = mentions_typ_param(body);
             let body = ex.term(body);
             let params = f.x.params.iter().map(|p| p.x.name.0.to_string()).collect();
-            spec_functions.push(SpecFunRec { id, params, body });
+            if generic {
+                // (a definition whose terms depend on the function's type parameters reads the
+                // same for every instance until the consumer puts in the type arguments)
+                let typ_params = f.x.typ_params.iter().map(|t| t.to_string()).collect();
+                generic_spec_functions.push(GenericSpecFunRec { id, typ_params, params, body });
+            } else {
+                spec_functions.push(SpecFunRec { id, params, body });
+            }
         }
     }
     spec_functions.sort_by(|a, b| a.id.cmp(&b.id));
+    generic_spec_functions.sort_by(|a, b| a.id.cmp(&b.id));
 
     let label = |name: &str, algebra: &str, kind: &str, lower: &str| Label {
         name: name.to_string(),
@@ -2550,6 +2592,7 @@ pub fn export(merged: &Krate, local: &Krate, crate_name: &str, flags: Vec<String
         closures,
         drop_types,
         spec_functions,
+        generic_spec_functions,
     }
 }
 

@@ -110,7 +110,7 @@ fn cnt_export_contents_and_roundtrip() {
     assert_eq!(text, again);
 
     assert_eq!(ex.format, "verus-cnt-exchange");
-    assert_eq!(ex.version, "2.1");
+    assert_eq!(ex.version, "2.2");
     assert_eq!(
         ex.labels.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(),
         ["alloc", "dealloc", "stack", "rc_dup", "rc_drop", "arc_dup", "arc_drop"]
@@ -339,7 +339,7 @@ fn cnt_export_1_1_facts() {
     assert!(result.is_ok(), "verification failed: {:?}", result.err().map(|e| e.errors));
     let text = std::fs::read_to_string(&path).expect("the export was not written");
     let ex: Exchange = serde_json::from_str(&text).unwrap();
-    assert_eq!(ex.version, "2.1");
+    assert_eq!(ex.version, "2.2");
     // the implicit drop of `b`: drop_deallocations(b) is exactly 1 for a Box<u64>
     fn charges(b: &Body, out: &mut Vec<Term>) {
         match b {
@@ -599,7 +599,7 @@ fn cnt_export_method_and_call_bounds() {
     assert!(result.is_ok(), "verification failed: {:?}", result.err().map(|e| e.errors));
     let text = std::fs::read_to_string(&path).expect("the export was not written");
     let ex: Exchange = serde_json::from_str(&text).unwrap();
-    assert_eq!(ex.version, "2.1");
+    assert_eq!(ex.version, "2.2");
 
     let dup = find(&ex, "::dup");
     let mb = dup
@@ -626,5 +626,48 @@ fn cnt_export_method_and_call_bounds() {
             assert!(m.fun.ends_with("Clone::clone"), "{:?}", m);
             assert_eq!(m.hi, Term::Int("0".into()));
         }
+    }
+}
+
+// format 2.2: a spec definition that mentions its type parameters is in
+// `generic_spec_functions`; an application of a spec function into an unsigned type is at least 0
+#[test]
+fn cnt_export_generic_spec_functions() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.json");
+    let opt = format!("emit-cnt={}", path.display());
+    let code = verus_code_str! {
+        use vstd::prelude::*;
+
+        pub open spec fn gen_cost<T>(s: Seq<T>) -> nat {
+            s.len()
+        }
+
+        fn f<T>(v: &Vec<T>) -> u64
+            allocates gen_cost::<T>(v@)
+        {
+            0
+        }
+    };
+    let result = verify_one_file("cnt_export_generic", code.to_string(), &["-V alloc-check", &opt]);
+    assert!(result.is_ok(), "verification failed: {:?}", result.err().map(|e| e.errors));
+    let text = std::fs::read_to_string(&path).expect("the export was not written");
+    let ex: Exchange = serde_json::from_str(&text).unwrap();
+    let g = ex
+        .generic_spec_functions
+        .iter()
+        .find(|s| s.id.ends_with("gen_cost"))
+        .unwrap_or_else(|| panic!("{}", text));
+    assert_eq!(g.typ_params, ["T"]);
+    assert_eq!(g.params, ["s"]);
+    assert!(!ex.spec_functions.iter().any(|s| s.id.ends_with("gen_cost")));
+    let f = find(&ex, "::f");
+    match &f.row.closed["alloc"].hi {
+        Some(Term::App { fun, typ_args, bound: Some(b), .. }) => {
+            assert!(fun.ends_with("gen_cost"));
+            assert_eq!(typ_args, &["T"]);
+            assert_eq!(b.lo.as_deref(), Some("0"));
+        }
+        other => panic!("{:?}", other),
     }
 }
