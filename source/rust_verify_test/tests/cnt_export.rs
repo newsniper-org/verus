@@ -110,7 +110,7 @@ fn cnt_export_contents_and_roundtrip() {
     assert_eq!(text, again);
 
     assert_eq!(ex.format, "verus-cnt-exchange");
-    assert_eq!(ex.version, "1.2");
+    assert_eq!(ex.version, "2.0");
     assert_eq!(
         ex.labels.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(),
         ["alloc", "dealloc", "stack", "rc_dup", "rc_drop", "arc_dup", "arc_drop"]
@@ -119,12 +119,12 @@ fn cnt_export_contents_and_roundtrip() {
     // fip: deallocations bounded by 0
     let halve = find(&ex, "halve");
     assert!(halve.attrs.fip);
-    assert_eq!(halve.row.closed.dealloc.hi, Some(Term::Int("0".into())));
+    assert_eq!(halve.row.closed["dealloc"].hi, Some(Term::Int("0".into())));
     // (`#[verifier::fip]` without `allocates` is `allocates 0`)
-    assert_eq!(halve.row.closed.alloc.hi, Some(Term::Int("0".into())));
+    assert_eq!(halve.row.closed["alloc"].hi, Some(Term::Int("0".into())));
 
     let make = find(&ex, "make");
-    assert_eq!(make.row.closed.alloc.hi, Some(Term::Int("1".into())));
+    assert_eq!(make.row.closed["alloc"].hi, Some(Term::Int("1".into())));
 
     // a branch with calls in both arms
     let make_two = find(&ex, "make_two");
@@ -143,7 +143,7 @@ fn cnt_export_contents_and_roundtrip() {
 
     // `1 + 2 * call_allocations(f, (&x,))` splits into a closed part and a row variable
     let apply = find(&ex, "apply");
-    assert_eq!(apply.row.closed.alloc.hi, Some(Term::Int("1".into())));
+    assert_eq!(apply.row.closed["alloc"].hi, Some(Term::Int("1".into())));
     assert!(apply.row.residual.is_empty(), "{:?}", apply.row.residual);
     assert_eq!(apply.row.open_additive.len(), 1);
     let open = &apply.row.open_additive[0];
@@ -179,7 +179,7 @@ fn cnt_export_contents_and_roundtrip() {
     let bnew = bnew.unwrap_or_else(|| {
         panic!("{:?}", ex.external_functions.iter().map(|f| &f.id).collect::<Vec<_>>())
     });
-    assert_eq!(bnew.row.closed.alloc.hi, Some(Term::Int("1".into())));
+    assert_eq!(bnew.row.closed["alloc"].hi, Some(Term::Int("1".into())));
     assert!(ex.external_functions.iter().all(|f| f.body.is_none()));
 
     // only exec functions of this crate
@@ -233,7 +233,7 @@ fn cnt_export_trait_method_impl() {
         .find(|f| f.kind == "trait_method_decl" && f.id.ends_with("make"))
         .unwrap_or_else(|| panic!("{}", text));
     assert!(decl.body.is_none());
-    assert_eq!(decl.row.closed.alloc.hi, Some(Term::Int("0".into())));
+    assert_eq!(decl.row.closed["alloc"].hi, Some(Term::Int("0".into())));
     let imp = ex
         .functions
         .iter()
@@ -339,7 +339,7 @@ fn cnt_export_1_1_facts() {
     assert!(result.is_ok(), "verification failed: {:?}", result.err().map(|e| e.errors));
     let text = std::fs::read_to_string(&path).expect("the export was not written");
     let ex: Exchange = serde_json::from_str(&text).unwrap();
-    assert_eq!(ex.version, "1.2");
+    assert_eq!(ex.version, "2.0");
     // the implicit drop of `b`: drop_deallocations(b) is exactly 1 for a Box<u64>
     fn charges(b: &Body, out: &mut Vec<Term>) {
         match b {
@@ -522,7 +522,7 @@ fn cnt_export_rc_counts() {
     let ex: Exchange = serde_json::from_str(&text).unwrap();
     // a marker becomes the row's interval
     let dup = find(&ex, "::dup_ok");
-    let iv = &dup.row.closed.other["rc_dup"];
+    let iv = &dup.row.closed["rc_dup"];
     assert_eq!((&iv.lo, iv.hi.as_ref()), (&Term::Int("1".into()), Some(&Term::Int("1".into()))));
     // a clone of an `Rc`: one increment (Verus treats the clone as the identity; -V emit-cnt
     // marks it)
@@ -560,6 +560,7 @@ fn cnt_export_rc_counts() {
     // external functions state no RC bounds (but `Rc`'s and `Arc`'s `clone`): `verus-cnt` takes
     // them from declarations or as unbounded
     for f in ex.external_functions.iter() {
-        assert!(f.row.closed.other.is_empty() || f.id.ends_with("::clone"), "{}", f.id);
+        let rc = f.row.closed.keys().any(|l| l != "alloc" && l != "dealloc");
+        assert!(!rc || f.id.ends_with("::clone"), "{}", f.id);
     }
 }

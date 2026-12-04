@@ -33,7 +33,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 pub const FORMAT: &str = "verus-cnt-exchange";
-pub const VERSION: &str = "1.2";
+pub const VERSION: &str = "2.0";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Exchange {
@@ -151,24 +151,17 @@ pub struct Interval {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Row {
-    pub closed: ClosedRow,
+    /// The intervals of the additive labels, by label (format 2.0). `alloc` and `dealloc` are
+    /// always present (no upper bound: `hi` absent); another label is present only where the
+    /// function bounds it, and an absent one is `[0, ∞]`
+    pub closed: std::collections::BTreeMap<String, Interval>,
+    /// `hi` is "const" for `#[verifier::fip(strict)]` (constant stack, checked on the compiled
+    /// program) and None otherwise
+    pub stack: StackBound,
     pub open_additive: Vec<OpenTerm>,
     pub open_max: Vec<OpenTerm>,
     /// Bounds that were not split into a closed part and row variables, as written
     pub residual: Vec<Residual>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ClosedRow {
-    pub alloc: Interval,
-    pub dealloc: Interval,
-    /// `hi` is "const" for `#[verifier::fip(strict)]` (constant stack, checked on the compiled
-    /// program) and None otherwise
-    pub stack: StackBound,
-    /// The other additive labels' intervals, by label (format 1.2): a label that a function
-    /// does not bound is absent
-    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    pub other: std::collections::BTreeMap<String, Interval>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -336,13 +329,15 @@ pub enum Term {
     Eq(Box<Term>, Box<Term>),
     Le(Box<Term>, Box<Term>),
     Lt(Box<Term>, Box<Term>),
-    CallAllocations(RowVar),
-    CallDeallocations(RowVar),
-    CallAllocates(RowVar),
-    CallDeallocates(RowVar),
-    /// What the call of a row variable counts for a label other than `alloc` and `dealloc`
-    /// (format 1.2; those two are `call_allocations` and `call_deallocations`)
+    /// What the call of a row variable counts for a label (`call_allocations(f, args)` for
+    /// `alloc`)
     CallCount {
+        label: String,
+        row: RowVar,
+    },
+    /// The bound that the call of a row variable states for a label (`call_allocates(f, args)`
+    /// for `alloc`)
+    CallBound {
         label: String,
         row: RowVar,
     },
@@ -1554,10 +1549,18 @@ impl<'a> Exporter<'a> {
                     _ => None,
                 };
                 match (f, rv) {
-                    (BuiltinSpecFun::ClosureAlloc, Some(rv)) => Term::CallAllocations(rv),
-                    (BuiltinSpecFun::ClosureDeallocations, Some(rv)) => Term::CallDeallocations(rv),
-                    (BuiltinSpecFun::ClosureAllocates, Some(rv)) => Term::CallAllocates(rv),
-                    (BuiltinSpecFun::ClosureDealloc, Some(rv)) => Term::CallDeallocates(rv),
+                    (BuiltinSpecFun::ClosureAlloc, Some(rv)) => {
+                        Term::CallCount { label: "alloc".into(), row: rv }
+                    }
+                    (BuiltinSpecFun::ClosureDeallocations, Some(rv)) => {
+                        Term::CallCount { label: "dealloc".into(), row: rv }
+                    }
+                    (BuiltinSpecFun::ClosureAllocates, Some(rv)) => {
+                        Term::CallBound { label: "alloc".into(), row: rv }
+                    }
+                    (BuiltinSpecFun::ClosureDealloc, Some(rv)) => {
+                        Term::CallBound { label: "dealloc".into(), row: rv }
+                    }
                     _ => self.opaque(e),
                 }
             }
@@ -1581,11 +1584,7 @@ impl<'a> Exporter<'a> {
     fn split_bound(&self, label: &str, t: Term) -> (Term, Vec<OpenTerm>, Vec<Residual>) {
         fn has_call(t: &Term) -> bool {
             match t {
-                Term::CallAllocations(_)
-                | Term::CallDeallocations(_)
-                | Term::CallAllocates(_)
-                | Term::CallDeallocates(_)
-                | Term::CallCount { .. } => true,
+                Term::CallCount { .. } | Term::CallBound { .. } => true,
                 Term::Int(_) | Term::Bool(_) | Term::Var(_) | Term::Opaque { .. } => false,
                 Term::Add(ts) | Term::And(ts) | Term::Or(ts) => ts.iter().any(has_call),
                 Term::Sub(a, b)
@@ -1610,16 +1609,11 @@ impl<'a> Exporter<'a> {
         let mut open = Vec::new();
         for s in summands {
             let (coeff, var) = match &s {
-                Term::CallAllocations(rv) if label == "alloc" => (Term::Int("1".into()), rv),
-                Term::CallDeallocations(rv) if label == "dealloc" => (Term::Int("1".into()), rv),
+                Term::CallCount { label: l, row: rv } if l == label => (Term::Int("1".into()), rv),
                 Term::Mul(a, b) => match (&**a, &**b) {
-                    (k, Term::CallAllocations(rv)) | (Term::CallAllocations(rv), k)
-                        if label == "alloc" && !has_call(k) =>
-                    {
-                        (k.clone(), rv)
-                    }
-                    (k, Term::CallDeallocations(rv)) | (Term::CallDeallocations(rv), k)
-                        if label == "dealloc" && !has_call(k) =>
+                    (k, Term::CallCount { label: l, row: rv })
+                    | (Term::CallCount { label: l, row: rv }, k)
+                        if l == label && !has_call(k) =>
                     {
                         (k.clone(), rv)
                     }
@@ -1674,12 +1668,13 @@ impl<'a> Exporter<'a> {
             dealloc_hi = Some(zero());
         }
         Row {
-            closed: ClosedRow {
-                alloc: Interval { lo: zero(), hi: alloc_hi },
-                dealloc: Interval { lo: zero(), hi: dealloc_hi },
-                stack: StackBound { hi: if fip_strict { Some("const".to_string()) } else { None } },
-                other: std::collections::BTreeMap::new(),
-            },
+            closed: [
+                ("alloc".to_string(), Interval { lo: zero(), hi: alloc_hi }),
+                ("dealloc".to_string(), Interval { lo: zero(), hi: dealloc_hi }),
+            ]
+            .into_iter()
+            .collect(),
+            stack: StackBound { hi: if fip_strict { Some("const".to_string()) } else { None } },
             open_additive,
             open_max: vec![],
             residual,
@@ -2010,7 +2005,7 @@ impl<'a> Exporter<'a> {
         // locals called as function values are callable too
         self.callable.extend(called.iter().cloned());
         let mut row = self.row(&x.allocates, &x.deallocations, x.attrs.fip, x.attrs.fip_strict);
-        row.closed.other = self.rc_rows(f, !with_body);
+        row.closed.extend(self.rc_rows(f, !with_body));
         let requires = x.require.iter().map(|e| self.term(e)).collect();
         let may = May {
             alloc: x.allocates_cond.as_ref().map(|e| self.term(e)),
