@@ -33,7 +33,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 pub const FORMAT: &str = "verus-cnt-exchange";
-pub const VERSION: &str = "2.0";
+pub const VERSION: &str = "2.1";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Exchange {
@@ -110,10 +110,27 @@ pub struct FunctionRec {
     /// The `requires` clauses, over the parameters' entry values (format 1.1)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub requires: Vec<Term>,
+    /// Bounds that the `requires` give the calls of a function for every argument (format 2.1):
+    /// a bound specification `T: Tr with { fn m(..) allocates e; }` is the requires
+    /// `forall|self_, ..| call_allocations(<T>::m, (self_, ..)) <= e`
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub method_bounds: Vec<MethodBound>,
     pub site: Site,
     /// None: no body to look into (trait method without a default, external, the allocator
     /// runtime's code, `encapsulates`)
     pub body: Option<Body>,
+}
+
+/// `forall|params| call_<label>(<fun::<typ_args>>, (params,)) <= hi` (format 2.1)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MethodBound {
+    pub fun: String,
+    pub typ_args: Vec<String>,
+    pub label: String,
+    /// The quantified variables, which are the call's arguments in order
+    pub params: Vec<String>,
+    /// Over `params` and the function's parameters' entry values
+    pub hi: Term,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -258,6 +275,10 @@ pub struct CallRec {
     /// mention its type parameters, at this call's type arguments (format 1.1)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub app_bounds: Vec<AppBound>,
+    /// Bounds on this call's count that vstd's axioms give for its type arguments (format 2.1),
+    /// such as `T: FbipClone` making `call_allocations(<T as Clone>::clone, (a,)) == 0`
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub call_bounds: Vec<MethodBound>,
     pub site: Site,
     /// The callee is the allocator runtime's code or `encapsulates` an allocator: each call is
     /// a source of the counted events
@@ -797,7 +818,79 @@ fn conjuncts<'e>(e: &'e Expr, out: &mut Vec<&'e Expr>) {
     }
 }
 
+/// A vstd broadcast axiom `ensures call_<label>(<fun::<typs>>, (params,)) == hi` (or `<=`), for
+/// type parameters `typ_params` with `bounds` (`Exporter::axiom_call_bounds`)
+struct AxiomCallBound<'a> {
+    fun: Fun,
+    typs: Typs,
+    typ_params: Idents,
+    bounds: GenericBounds,
+    params: Vec<String>,
+    label: &'static str,
+    hi: &'a Expr,
+}
+
+/// The `AxiomCallBound`s of the broadcast axioms among `functions`
+fn axiom_call_bounds<'a>(functions: &'a [Function]) -> Vec<AxiomCallBound<'a>> {
+    let mut out = Vec::new();
+    for f in functions.iter() {
+        let x = &f.x;
+        if !x.attrs.broadcast_forall || x.mode != Mode::Proof || !x.require.is_empty() {
+            continue;
+        }
+        let params: Vec<String> = x.params.iter().map(|p| p.x.name.0.to_string()).collect();
+        let mut cs = Vec::new();
+        for e in x.ensure.0.iter() {
+            conjuncts(e, &mut cs);
+        }
+        for c in cs {
+            let (lhs, hi) = match &strip_wrappers(c).x {
+                ExprX::Binary(BinaryOp::Eq(_), a, b)
+                | ExprX::Binary(BinaryOp::Inequality(InequalityOp::Le), a, b) => (a, b),
+                _ => continue,
+            };
+            let ExprX::Call { target: CallTarget::BuiltinSpecFun(bf, _, _), args, .. } =
+                &strip_wrappers(lhs).x
+            else {
+                continue;
+            };
+            let label = match bf {
+                BuiltinSpecFun::ClosureAlloc => "alloc",
+                BuiltinSpecFun::ClosureDeallocations => "dealloc",
+                _ => continue,
+            };
+            let [g, tuple] = &args[..] else { continue };
+            let TypX::FnDef(fun, typs, _) = &*crate::ast_util::undecorate_typ(&g.typ) else {
+                continue;
+            };
+            let ExprX::Ctor(Dt::Tuple(_), _, fields, None) = &strip_wrappers(tuple).x else {
+                continue;
+            };
+            let names: Vec<Option<String>> = fields.iter().map(|b| var_name(&b.a)).collect();
+            if names.len() != params.len()
+                || names.iter().zip(params.iter()).any(|(a, p)| a.as_ref() != Some(p))
+            {
+                continue;
+            }
+            out.push(AxiomCallBound {
+                fun: fun.clone(),
+                typs: typs.clone(),
+                typ_params: x.typ_params.clone(),
+                bounds: x.typ_bounds.clone(),
+                params: params.clone(),
+                label,
+                hi,
+            });
+        }
+    }
+    out
+}
+
 struct Exporter<'a> {
+    /// vstd's axioms on the counts of calls (`axiom_call_bounds`)
+    axioms: Vec<AxiomCallBound<'a>>,
+    /// The traits, by friendly name (for their supertraits)
+    traits: HashMap<String, &'a crate::ast::Trait>,
     funs: HashMap<Fun, &'a Function>,
     /// the datatypes (for their drop glue)
     dts: HashMap<Dt, &'a crate::ast::Datatype>,
@@ -1444,6 +1537,144 @@ impl<'a> Exporter<'a> {
         Term::Opaque { id, free_vars: vars_of(e), site: site_of(&e.span) }
     }
 
+    /// The `requires` conjuncts `forall|xs| call_<label>(<g::<typs>>, (xs,)) <= e` (a bound
+    /// specification on a type parameter, `builtin_macros/src/bound_spec.rs`)
+    fn method_bounds(&mut self, require: &[Expr]) -> Vec<MethodBound> {
+        let mut cs = Vec::new();
+        for e in require.iter() {
+            conjuncts(e, &mut cs);
+        }
+        let mut out = Vec::new();
+        for c in cs {
+            let ExprX::Quant(q, binders, body) = &strip_wrappers(c).x else { continue };
+            if q.quant != air::ast::Quant::Forall {
+                continue;
+            }
+            let ExprX::Binary(BinaryOp::Inequality(InequalityOp::Le), lhs, rhs) =
+                &strip_wrappers(body).x
+            else {
+                continue;
+            };
+            let ExprX::Call { target: CallTarget::BuiltinSpecFun(f, _, _), args, .. } =
+                &strip_wrappers(lhs).x
+            else {
+                continue;
+            };
+            let label = match f {
+                BuiltinSpecFun::ClosureAlloc => "alloc",
+                BuiltinSpecFun::ClosureDeallocations => "dealloc",
+                _ => continue,
+            };
+            let [g, tuple] = &args[..] else { continue };
+            let TypX::FnDef(fun, typs, _) = &*crate::ast_util::undecorate_typ(&g.typ) else {
+                continue;
+            };
+            // the arguments are the quantified variables, in order
+            let ExprX::Ctor(Dt::Tuple(_), _, fields, None) = &strip_wrappers(tuple).x else {
+                continue;
+            };
+            let names: Vec<String> = binders.iter().map(|b| b.name.0.to_string()).collect();
+            let arg_names: Vec<Option<String>> = fields.iter().map(|b| var_name(&b.a)).collect();
+            if arg_names.len() != names.len()
+                || arg_names.iter().zip(names.iter()).any(|(a, n)| a.as_ref() != Some(n))
+            {
+                continue;
+            }
+            out.push(MethodBound {
+                fun: self.fun_id(fun),
+                typ_args: typs.iter().map(typ_str).collect(),
+                label: label.to_string(),
+                params: names,
+                hi: self.term(rhs),
+            });
+        }
+        out
+    }
+
+    /// Add to `cur_bounds` the supertrait bounds that its bounds imply (`T: FipClone` gives
+    /// `T: FbipClone` and `T: Clone`)
+    fn close_bounds_under_supertraits(&mut self) {
+        let mut i = 0;
+        while i < self.cur_bounds.len() && self.cur_bounds.len() < 256 {
+            let (tr, args) = self.cur_bounds[i].clone();
+            i += 1;
+            let Some(t) = self.traits.get(&tr) else { continue };
+            let mut names = vec![crate::def::trait_self_type_param()];
+            names.extend(t.x.typ_params.iter().map(|(p, _)| p.clone()));
+            if names.len() != args.len() {
+                continue;
+            }
+            let map: HashMap<Ident, Typ> = names.into_iter().zip(args.iter().cloned()).collect();
+            for b in t.x.typ_bounds.iter() {
+                if let GenericBoundX::Trait(TraitId::Path(sup), typs) = &**b {
+                    let typs: Typs = Arc::new(typs.iter().map(|t| subst_typ(t, &map)).collect());
+                    let sup = path_as_friendly_rust_name(sup);
+                    let known = self.cur_bounds.iter().any(|(p, a)| {
+                        p == &sup
+                            && a.len() == typs.len()
+                            && a.iter()
+                                .zip(typs.iter())
+                                .all(|(x, y)| crate::ast_util::types_equal(x, y))
+                    });
+                    if !known {
+                        self.cur_bounds.push((sup, typs));
+                    }
+                }
+            }
+        }
+    }
+
+    /// The bounds that `self.axioms` give a call of `fun::<typs>`: those whose type parameters'
+    /// bounds hold for the type arguments
+    fn axiom_call_bounds(&mut self, fun: &Fun, typs: &Typs) -> Vec<MethodBound> {
+        let mut found = Vec::new();
+        for (i, ax) in self.axioms.iter().enumerate() {
+            if &ax.fun != fun || ax.typs.len() != typs.len() {
+                continue;
+            }
+            // the axiom's type arguments are its type parameters or types without them
+            let mut map: HashMap<Ident, Typ> = HashMap::new();
+            let mut ok = true;
+            for (a, t) in ax.typs.iter().zip(typs.iter()) {
+                match &**a {
+                    TypX::TypParam(p) if ax.typ_params.contains(p) => match map.get(p) {
+                        Some(prev) if !crate::ast_util::types_equal(prev, t) => ok = false,
+                        _ => {
+                            map.insert(p.clone(), t.clone());
+                        }
+                    },
+                    _ if !has_typ_param(a) && crate::ast_util::types_equal(a, t) => {}
+                    _ => ok = false,
+                }
+            }
+            if ok
+                && ax.typ_params.iter().all(|p| map.contains_key(p))
+                && self.bounds_hold_fuel(&ax.bounds, &map, 8)
+            {
+                found.push(i);
+            }
+        }
+        let saved = self.stable.take();
+        let out = found
+            .into_iter()
+            .map(|i| {
+                let (label, params, hi, fun) = {
+                    let ax = &self.axioms[i];
+                    (ax.label, ax.params.clone(), ax.hi, ax.fun.clone())
+                };
+                MethodBound {
+                    fun: self.fun_id(&fun),
+                    typ_args: typs.iter().map(typ_str).collect(),
+                    label: label.to_string(),
+                    params,
+                    hi: self.term(hi),
+                }
+            })
+            .collect();
+        self.stable = saved;
+        out
+    }
+
     fn row_var(&mut self, args: &[Expr]) -> Option<RowVar> {
         // `call_allocations(f, args)`: the args are one tuple expression, or several terms
         let f = args.first().and_then(var_name)?;
@@ -1831,6 +2062,7 @@ impl<'a> Exporter<'a> {
                                 typ_args: vec![],
                                 resolved_typ_args: vec![],
                                 app_bounds: vec![],
+                                call_bounds: vec![],
                                 site: site_of(&e.span),
                                 is_alloc_source: false,
                             }));
@@ -1861,6 +2093,7 @@ impl<'a> Exporter<'a> {
                                     }
                                 }
                             }
+                            let call_bounds = self.axiom_call_bounds(fun, typs);
                             let args = args.iter().map(|a| self.arg(a)).collect();
                             out.push(Body::Call(CallRec {
                                 callee: Callee::Fun { id: self.fun_id(fun), resolved },
@@ -1868,6 +2101,7 @@ impl<'a> Exporter<'a> {
                                 typ_args,
                                 resolved_typ_args,
                                 app_bounds,
+                                call_bounds,
                                 site: site_of(&e.span),
                                 is_alloc_source,
                             }));
@@ -2013,6 +2247,7 @@ impl<'a> Exporter<'a> {
                 _ => None,
             })
             .collect();
+        self.close_bounds_under_supertraits();
         self.params = params.iter().map(|p| p.name.clone()).collect();
         self.callable = params.iter().filter(|p| p.callable).map(|p| p.name.clone()).collect();
         // locals called as function values are callable too
@@ -2020,6 +2255,7 @@ impl<'a> Exporter<'a> {
         let mut row = self.row(&x.allocates, &x.deallocations, x.attrs.fip, x.attrs.fip_strict);
         row.closed.extend(self.rc_rows(f, !with_body));
         let requires = x.require.iter().map(|e| self.term(e)).collect();
+        let method_bounds = self.method_bounds(&x.require);
         let may = May {
             alloc: x.allocates_cond.as_ref().map(|e| self.term(e)),
             dealloc: x.deallocates.as_ref().map(|e| self.term(e)),
@@ -2081,6 +2317,7 @@ impl<'a> Exporter<'a> {
             terminates: !x.attrs.exec_allows_no_decreases_clause,
             unwind,
             requires,
+            method_bounds,
             site: site_of(&f.span),
             body,
         }
@@ -2185,6 +2422,8 @@ pub fn export(merged: &Krate, local: &Krate, crate_name: &str, flags: Vec<String
         }
     }
     let mut ex = Exporter {
+        axioms: axiom_call_bounds(&merged.functions),
+        traits: merged.traits.iter().map(|t| (path_as_friendly_rust_name(&t.x.name), t)).collect(),
         for_ranges: HashMap::new(),
         next_for_range: None,
         apps: HashMap::new(),

@@ -110,7 +110,7 @@ fn cnt_export_contents_and_roundtrip() {
     assert_eq!(text, again);
 
     assert_eq!(ex.format, "verus-cnt-exchange");
-    assert_eq!(ex.version, "2.0");
+    assert_eq!(ex.version, "2.1");
     assert_eq!(
         ex.labels.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(),
         ["alloc", "dealloc", "stack", "rc_dup", "rc_drop", "arc_dup", "arc_drop"]
@@ -339,7 +339,7 @@ fn cnt_export_1_1_facts() {
     assert!(result.is_ok(), "verification failed: {:?}", result.err().map(|e| e.errors));
     let text = std::fs::read_to_string(&path).expect("the export was not written");
     let ex: Exchange = serde_json::from_str(&text).unwrap();
-    assert_eq!(ex.version, "2.0");
+    assert_eq!(ex.version, "2.1");
     // the implicit drop of `b`: drop_deallocations(b) is exactly 1 for a Box<u64>
     fn charges(b: &Body, out: &mut Vec<Term>) {
         match b {
@@ -562,5 +562,69 @@ fn cnt_export_rc_counts() {
     for f in ex.external_functions.iter() {
         let rc = f.row.closed.keys().any(|l| l != "alloc" && l != "dealloc");
         assert!(!rc || f.id.ends_with("::clone"), "{}", f.id);
+    }
+}
+
+// format 2.1: a bound specification's method bound is in `method_bounds`; vstd's axiom
+// `T: FbipClone ==> call_allocations(<T as Clone>::clone, (a,)) == 0` is on the call
+// (`call_bounds`), also through a supertrait (`FipClone: FbipClone`)
+#[test]
+fn cnt_export_method_and_call_bounds() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.json");
+    let opt = format!("emit-cnt={}", path.display());
+    let code = verus_code_str! {
+        use vstd::prelude::*;
+        use vstd::alloc_check::*;
+
+        fn dup<T: Clone with { fn clone(&self) -> Self allocates 0; fn drop allocates 0; }>(x: &T) -> (r: (T, T))
+            allocates 0
+        {
+            (x.clone(), x.clone())
+        }
+
+        fn counted<T: FbipClone>(a: &T) -> T allocates 0 {
+            a.clone()
+        }
+
+        fn counted_sup<T: FipClone>(a: &T) -> T allocates 0 {
+            a.clone()
+        }
+
+        fn unbounded<T: Clone>(a: &T) -> T {
+            a.clone()
+        }
+    };
+    let result = verify_one_file("cnt_export_bounds", code.to_string(), &["-V alloc-check", &opt]);
+    assert!(result.is_ok(), "verification failed: {:?}", result.err().map(|e| e.errors));
+    let text = std::fs::read_to_string(&path).expect("the export was not written");
+    let ex: Exchange = serde_json::from_str(&text).unwrap();
+    assert_eq!(ex.version, "2.1");
+
+    let dup = find(&ex, "::dup");
+    let mb = dup
+        .method_bounds
+        .iter()
+        .find(|m| m.label == "alloc" && m.fun.ends_with("Clone::clone"))
+        .unwrap_or_else(|| panic!("{:?}", dup.method_bounds));
+    assert_eq!(mb.params.len(), 1);
+    assert_eq!(mb.hi, Term::Int("0".into()));
+
+    fn first_call(b: &Body) -> Option<&CallRec> {
+        match b {
+            Body::Call(c) => Some(c),
+            Body::Seq(bs) => bs.iter().find_map(first_call),
+            _ => None,
+        }
+    }
+    for (name, expect) in [("counted", true), ("counted_sup", true), ("unbounded", false)] {
+        let f = find(&ex, &format!("::{}", name));
+        let c = first_call(f.body.as_ref().unwrap()).unwrap_or_else(|| panic!("{}", text));
+        let alloc = c.call_bounds.iter().find(|m| m.label == "alloc");
+        assert_eq!(alloc.is_some(), expect, "{}: {:?}", name, c.call_bounds);
+        if let Some(m) = alloc {
+            assert!(m.fun.ends_with("Clone::clone"), "{:?}", m);
+            assert_eq!(m.hi, Term::Int("0".into()));
+        }
     }
 }
