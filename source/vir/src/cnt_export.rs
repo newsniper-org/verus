@@ -1811,7 +1811,20 @@ impl<'a> Exporter<'a> {
                                 Some(x) => Callee::Local(x),
                                 None => Callee::Unknown,
                             };
-                            let args = args.iter().skip(1).map(|a| self.arg(a)).collect();
+                            // the arguments as a row variable's (`row_var`): a tuple is its
+                            // fields, so that `f(x)` matches `call_allocations(f, (x,))`
+                            let mut call_args = Vec::new();
+                            for a in args.iter().skip(1) {
+                                match &a.x {
+                                    ExprX::Ctor(Dt::Tuple(_), _, binders, None) => {
+                                        for b in binders.iter() {
+                                            call_args.push(self.arg(&b.a));
+                                        }
+                                    }
+                                    _ => call_args.push(self.arg(a)),
+                                }
+                            }
+                            let args = call_args;
                             out.push(Body::Call(CallRec {
                                 callee,
                                 args,
