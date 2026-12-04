@@ -33,7 +33,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 pub const FORMAT: &str = "verus-cnt-exchange";
-pub const VERSION: &str = "2.2";
+pub const VERSION: &str = "2.3";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Exchange {
@@ -293,6 +293,11 @@ pub struct CallRec {
     /// such as `T: FbipClone` making `call_allocations(<T as Clone>::clone, (a,)) == 0`
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub call_bounds: Vec<MethodBound>,
+    /// For a call of a local function value (`callee` is `local`): the closure (`closures`'
+    /// `id`) that the local always holds, where it is an immutable local initialized by that
+    /// closure expression (format 2.3)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closure: Option<String>,
     pub site: Site,
     /// The callee is the allocator runtime's code or `encapsulates` an allocator: each call is
     /// a source of the counted events
@@ -910,6 +915,8 @@ fn axiom_call_bounds<'a>(functions: &'a [Function]) -> Vec<AxiomCallBound<'a>> {
 }
 
 struct Exporter<'a> {
+    /// The immutable locals that a closure expression initializes, with the closure's id
+    local_closures: HashMap<VarIdent, String>,
     /// vstd's axioms on the counts of calls (`axiom_call_bounds`)
     axioms: Vec<AxiomCallBound<'a>>,
     /// The traits, by friendly name (for their supertraits)
@@ -2076,6 +2083,13 @@ impl<'a> Exporter<'a> {
                                 Some(x) => Callee::Local(x),
                                 None => Callee::Unknown,
                             };
+                            let closure = match &callee {
+                                Callee::Local(_) => args
+                                    .first()
+                                    .and_then(var_ident)
+                                    .and_then(|x| self.local_closures.get(x).cloned()),
+                                _ => None,
+                            };
                             // the arguments as a row variable's (`row_var`): a tuple is its
                             // fields, so that `f(x)` matches `call_allocations(f, (x,))`
                             let mut call_args = Vec::new();
@@ -2097,6 +2111,7 @@ impl<'a> Exporter<'a> {
                                 resolved_typ_args: vec![],
                                 app_bounds: vec![],
                                 call_bounds: vec![],
+                                closure,
                                 site: site_of(&e.span),
                                 is_alloc_source: false,
                             }));
@@ -2136,6 +2151,7 @@ impl<'a> Exporter<'a> {
                                 resolved_typ_args,
                                 app_bounds,
                                 call_bounds,
+                                closure: None,
                                 site: site_of(&e.span),
                                 is_alloc_source,
                             }));
@@ -2185,7 +2201,7 @@ impl<'a> Exporter<'a> {
                 ..
             } => {
                 let site = site_of(&e.span);
-                let id = format!("{}@{}:{}:{}", self.cur, site.file, site.line, site.col);
+                let id = self.closure_id(e);
                 let called = called_vars(body);
                 let param_names: HashSet<String> =
                     params.iter().map(|p| p.name.0.to_string()).collect();
@@ -2230,6 +2246,43 @@ impl<'a> Exporter<'a> {
             }
             _ => self.children(e, &[], out),
         }
+    }
+
+    /// The id of the closure expression `e` (`ClosureRec.id`)
+    fn closure_id(&self, e: &Expr) -> String {
+        let site = site_of(&e.span);
+        format!("{}@{}:{}:{}", self.cur, site.file, site.line, site.col)
+    }
+
+    /// `local_closures` for the body `e`: `let f = |..| ..;` with `f` not `mut`
+    fn find_local_closures(&mut self, e: &Expr) {
+        let mut found: Vec<(VarIdent, String)> = Vec::new();
+        crate::ast_visitor::expr_visitor_walk(e, &mut |e: &Expr| {
+            if let ExprX::Block(stmts, _) = &e.x {
+                for st in stmts.iter() {
+                    let crate::ast::StmtX::Decl { pattern, init: Some(init), .. } = &st.x else {
+                        continue;
+                    };
+                    let crate::ast::PatternX::Var(b) = &pattern.x else { continue };
+                    let crate::ast::PlaceX::Temporary(ie) = &init.x else { continue };
+                    let mut ie = strip_wrappers(ie);
+                    // (`{ |..| .. }`)
+                    while let ExprX::Block(ss, Some(tail)) = &ie.x {
+                        if !ss.is_empty() {
+                            break;
+                        }
+                        ie = strip_wrappers(tail);
+                    }
+                    if b.user_mut == Some(false)
+                        && matches!(&ie.x, ExprX::NonSpecClosure { proof_fn_modes: None, .. })
+                    {
+                        found.push((b.name.clone(), self.closure_id(ie)));
+                    }
+                }
+            }
+            VisitorControlFlow::Recurse
+        });
+        self.local_closures = found.into_iter().collect();
     }
 
     fn arg(&mut self, a: &Expr) -> Arg {
@@ -2324,7 +2377,10 @@ impl<'a> Exporter<'a> {
             _ => HashMap::new(),
         };
         let body = match &x.body {
-            Some(b) if with_body && !skip_body => Some(self.body(b)),
+            Some(b) if with_body && !skip_body => {
+                self.find_local_closures(b);
+                Some(self.body(b))
+            }
             _ => None,
         };
         self.stable = None;
@@ -2456,6 +2512,7 @@ pub fn export(merged: &Krate, local: &Krate, crate_name: &str, flags: Vec<String
         }
     }
     let mut ex = Exporter {
+        local_closures: HashMap::new(),
         axioms: axiom_call_bounds(&merged.functions),
         traits: merged.traits.iter().map(|t| (path_as_friendly_rust_name(&t.x.name), t)).collect(),
         for_ranges: HashMap::new(),

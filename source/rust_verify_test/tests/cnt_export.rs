@@ -110,7 +110,7 @@ fn cnt_export_contents_and_roundtrip() {
     assert_eq!(text, again);
 
     assert_eq!(ex.format, "verus-cnt-exchange");
-    assert_eq!(ex.version, "2.2");
+    assert_eq!(ex.version, "2.3");
     assert_eq!(
         ex.labels.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(),
         ["alloc", "dealloc", "stack", "rc_dup", "rc_drop", "arc_dup", "arc_drop"]
@@ -339,7 +339,7 @@ fn cnt_export_1_1_facts() {
     assert!(result.is_ok(), "verification failed: {:?}", result.err().map(|e| e.errors));
     let text = std::fs::read_to_string(&path).expect("the export was not written");
     let ex: Exchange = serde_json::from_str(&text).unwrap();
-    assert_eq!(ex.version, "2.2");
+    assert_eq!(ex.version, "2.3");
     // the implicit drop of `b`: drop_deallocations(b) is exactly 1 for a Box<u64>
     fn charges(b: &Body, out: &mut Vec<Term>) {
         match b {
@@ -599,7 +599,7 @@ fn cnt_export_method_and_call_bounds() {
     assert!(result.is_ok(), "verification failed: {:?}", result.err().map(|e| e.errors));
     let text = std::fs::read_to_string(&path).expect("the export was not written");
     let ex: Exchange = serde_json::from_str(&text).unwrap();
-    assert_eq!(ex.version, "2.2");
+    assert_eq!(ex.version, "2.3");
 
     let dup = find(&ex, "::dup");
     let mb = dup
@@ -670,4 +670,47 @@ fn cnt_export_generic_spec_functions() {
         }
         other => panic!("{:?}", other),
     }
+}
+
+// format 2.3: a call of an immutable local that a closure expression initializes names the
+// closure; a `mut` local does not
+#[test]
+fn cnt_export_local_closure_calls() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.json");
+    let opt = format!("emit-cnt={}", path.display());
+    let code = verus_code_str! {
+        use vstd::prelude::*;
+
+        fn call_it() deallocates 1 {
+            let f = |b: Box<u64>| -> (r: u64) deallocates 1 { *b };
+            let y = f(Box::new(3));
+        }
+
+        fn call_mut() {
+            let mut f = |b: Box<u64>| -> (r: u64) deallocates 1 { *b };
+            let g = &mut f;
+            let y = f(Box::new(3));
+        }
+    };
+    let result =
+        verify_one_file("cnt_export_local_closures", code.to_string(), &["-V alloc-check", &opt]);
+    assert!(result.is_ok(), "verification failed: {:?}", result.err().map(|e| e.errors));
+    let text = std::fs::read_to_string(&path).expect("the export was not written");
+    let ex: Exchange = serde_json::from_str(&text).unwrap();
+    assert_eq!(ex.version, "2.3");
+    fn local_call(b: &Body) -> Option<&CallRec> {
+        match b {
+            Body::Call(c) if matches!(c.callee, Callee::Local(_)) => Some(c),
+            Body::Seq(bs) => bs.iter().find_map(local_call),
+            _ => None,
+        }
+    }
+    let call_it = find(&ex, "::call_it");
+    let c = local_call(call_it.body.as_ref().unwrap()).unwrap_or_else(|| panic!("{}", text));
+    let id = c.closure.as_deref().unwrap_or_else(|| panic!("{}", text));
+    assert!(ex.closures.iter().any(|cl| cl.id == id), "{}", text);
+    let call_mut = find(&ex, "::call_mut");
+    let c = local_call(call_mut.body.as_ref().unwrap()).unwrap_or_else(|| panic!("{}", text));
+    assert_eq!(c.closure, None);
 }
