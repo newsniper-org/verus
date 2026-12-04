@@ -714,3 +714,62 @@ fn cnt_export_local_closure_calls() {
     let c = local_call(call_mut.body.as_ref().unwrap()).unwrap_or_else(|| panic!("{}", text));
     assert_eq!(c.closure, None);
 }
+
+// a loop with one integer `decreases d` completes at most `d0` iterations (`d0`: `d` at entry,
+// with the locals declared before the loop at their initial values); one more start where the
+// condition costs something; none where a local is touched between its declaration and the loop
+#[test]
+fn cnt_export_decreases_bounds_iterations() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.json");
+    let opt = format!("emit-cnt={}", path.display());
+    let code = verus_code_str! {
+        use vstd::prelude::*;
+
+        fn counted(n: u64) deallocates n {
+            let mut i: u64 = 0;
+            while i < n
+                invariant i <= n, deallocated() == i,
+                decreases n - i,
+            {
+                let b = Box::new(i);
+                i = i + 1;
+            }
+        }
+
+        fn touched(n: u64) {
+            let mut i: u64 = 0;
+            i = 1;
+            while i < n
+                decreases n - i,
+            {
+                i = i + 1;
+            }
+        }
+    };
+    let result =
+        verify_one_file("cnt_export_decreases", code.to_string(), &["-V alloc-check", &opt]);
+    assert!(result.is_ok(), "verification failed: {:?}", result.err().map(|e| e.errors));
+    let text = std::fs::read_to_string(&path).expect("the export was not written");
+    let ex: Exchange = serde_json::from_str(&text).unwrap();
+    fn the_loop(b: &Body) -> Option<&vir::cnt_export::LoopRec> {
+        match b {
+            Body::Loop(l) => Some(l),
+            Body::Seq(bs) => bs.iter().find_map(the_loop),
+            _ => None,
+        }
+    }
+    let l = the_loop(find(&ex, "::counted").body.as_ref().unwrap()).unwrap();
+    let n_minus_0 = Term::Sub(Box::new(Term::Var("n".into())), Box::new(Term::Int("0".into())));
+    let hi = l.iters.as_ref().and_then(|i| i.hi.clone()).unwrap_or_else(|| panic!("{}", text));
+    assert_eq!(
+        hi,
+        Term::Ite(
+            Box::new(Term::Le(Box::new(Term::Int("0".into())), Box::new(n_minus_0.clone()))),
+            Box::new(n_minus_0),
+            Box::new(Term::Int("0".into())),
+        )
+    );
+    let l = the_loop(find(&ex, "::touched").body.as_ref().unwrap()).unwrap();
+    assert_eq!(l.iters, None);
+}
