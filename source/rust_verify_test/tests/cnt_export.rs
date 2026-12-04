@@ -110,10 +110,10 @@ fn cnt_export_contents_and_roundtrip() {
     assert_eq!(text, again);
 
     assert_eq!(ex.format, "verus-cnt-exchange");
-    assert_eq!(ex.version, "1.1");
+    assert_eq!(ex.version, "1.2");
     assert_eq!(
         ex.labels.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(),
-        ["alloc", "dealloc", "stack"]
+        ["alloc", "dealloc", "stack", "rc_dup", "rc_drop", "arc_dup", "arc_drop"]
     );
 
     // fip: deallocations bounded by 0
@@ -339,7 +339,7 @@ fn cnt_export_1_1_facts() {
     assert!(result.is_ok(), "verification failed: {:?}", result.err().map(|e| e.errors));
     let text = std::fs::read_to_string(&path).expect("the export was not written");
     let ex: Exchange = serde_json::from_str(&text).unwrap();
-    assert_eq!(ex.version, "1.1");
+    assert_eq!(ex.version, "1.2");
     // the implicit drop of `b`: drop_deallocations(b) is exactly 1 for a Box<u64>
     fn charges(b: &Body, out: &mut Vec<Term>) {
         match b {
@@ -408,5 +408,142 @@ fn cnt_export_1_1_facts() {
         assert!(b.fun.ends_with("drop_deallocations"), "{}", text);
         assert_eq!(b.typ_args, eat.typ_args, "{}", text);
         assert_eq!(b.bound.hi.as_deref(), Some("0"), "{}", text);
+    }
+}
+
+/// RC counts (format 1.2): `vstd::cnt` markers become rows, and `Rc`/`Arc` clones and drops
+/// become charges. The functions are the ground truth set for `verus-cnt`: the bounds of a
+/// function named `*_ok` hold, those of `*_bad` and `*_np` do not (Verus does not check them).
+/// `CNT_EXPORT_RC_DUMP=<path>` writes the export.
+const RC_CODE: &str = verus_code_str! {
+    use vstd::prelude::*;
+    use vstd::cnt::*;
+    use std::rc::Rc;
+    use std::sync::Arc;
+
+    pub struct Pair { pub a: Rc<u64>, pub b: Rc<u64> }
+
+    fn dup_ok(r: &Rc<u64>) -> (s: Rc<u64>)
+        ensures counts(RcLabel::RcDup, 1, 1), counts(RcLabel::RcDrop, 0, 0),
+    { r.clone() }
+
+    fn dup_bad(r: &Rc<u64>) -> (s: Rc<u64>)
+        ensures counts_at_most(RcLabel::RcDup, 0),
+    { r.clone() }
+
+    fn arc_dup_ok(a: &Arc<u64>) -> (b: Arc<u64>)
+        ensures counts(RcLabel::ArcDup, 1, 1), counts(RcLabel::RcDup, 0, 0),
+    { a.clone() }
+
+    fn drop_ok(r: Rc<u64>)
+        ensures counts(RcLabel::RcDrop, 1, 1), counts(RcLabel::ArcDrop, 0, 0),
+    { }
+
+    fn drop_bad(r: Rc<u64>)
+        ensures counts_at_most(RcLabel::RcDrop, 0),
+    { }
+
+    fn drop_box_ok(b: Box<Rc<u64>>)
+        ensures counts(RcLabel::RcDrop, 1, 1),
+    { }
+
+    fn drop_nested_ok(r: Rc<Rc<u64>>)
+        ensures counts(RcLabel::RcDrop, 1, 2),
+    { }
+
+    // the inner `Rc` is dropped too when `r` was the last reference
+    fn drop_nested_np(r: Rc<Rc<u64>>)
+        ensures counts(RcLabel::RcDrop, 1, 1),
+    { }
+
+    fn drop_option_ok(o: Option<Rc<u64>>)
+        ensures counts(RcLabel::RcDrop, 0, 1),
+    { }
+
+    fn drop_pair_ok(p: Pair)
+        ensures counts(RcLabel::RcDrop, 2, 2),
+    { }
+
+    fn two_dups_ok(r: &Rc<u64>)
+        ensures counts(RcLabel::RcDup, 2, 2), counts(RcLabel::RcDrop, 2, 2),
+    {
+        let a = r.clone();
+        let b = r.clone();
+    }
+
+    fn calls_ok(r: &Rc<u64>)
+        ensures counts(RcLabel::RcDup, 2, 2),
+    {
+        let a = dup_ok(r);
+        let b = dup_ok(r);
+    }
+
+    fn cond_ok(r: &Rc<u64>, c: bool)
+        ensures counts(RcLabel::RcDup, 0, 1),
+    {
+        if c {
+            let a = r.clone();
+        }
+    }
+
+    fn cond_np(r: &Rc<u64>, c: bool)
+        ensures counts_at_least(RcLabel::RcDup, 1),
+    {
+        if c {
+            let a = r.clone();
+        }
+    }
+
+    fn loop_ok(r: &Rc<u64>, n: u64)
+        requires n < 10,
+        ensures counts(RcLabel::RcDup, 0, n as int),
+    {
+        for i in 0..n {
+            let a = r.clone();
+        }
+    }
+
+    fn vec_np(v: Vec<Rc<u64>>)
+        ensures counts_at_most(RcLabel::RcDrop, 0),
+    { }
+};
+
+#[test]
+fn cnt_export_rc_counts() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("rc.json");
+    let opt = format!("emit-cnt={}", path.display());
+    let result = verify_one_file("cnt_export_rc", RC_CODE.to_string(), &["-V alloc-check", &opt]);
+    assert!(result.is_ok(), "verification failed: {:?}", result.err().map(|e| e.errors));
+    let text = std::fs::read_to_string(&path).expect("the export was not written");
+    if let Ok(p) = std::env::var("CNT_EXPORT_RC_DUMP") {
+        std::fs::write(p, &text).unwrap();
+    }
+    let ex: Exchange = serde_json::from_str(&text).unwrap();
+    // a marker becomes the row's interval
+    let dup = find(&ex, "::dup_ok");
+    let iv = &dup.row.closed.other["rc_dup"];
+    assert_eq!((&iv.lo, iv.hi.as_ref()), (&Term::Int("1".into()), Some(&Term::Int("1".into()))));
+    // a clone of an `Rc`: one increment (Verus treats the clone as the identity; -V emit-cnt
+    // marks it)
+    let body = format!("{:?}", dup.body);
+    assert!(
+        body.contains("label: \"rc_dup\", amount: Some(Int(\"1\")), origin: \"clone\""),
+        "{body}"
+    );
+    let body = format!("{:?}", find(&ex, "::arc_dup_ok").body);
+    assert!(body.contains("label: \"arc_dup\", amount: Some(Int(\"1\"))"), "{body}");
+    // dropping an `Rc<u64>`: one decrement; a `Pair`: two
+    for (f, n) in [("::drop_ok", "1"), ("::drop_pair_ok", "2")] {
+        let body = format!("{:?}", find(&ex, f).body);
+        assert!(
+            body.contains(&format!("label: \"rc_drop\", amount: Some(Int(\"{n}\"))")),
+            "{f}: {body}"
+        );
+    }
+    // external functions state no RC bounds (but `Rc`'s and `Arc`'s `clone`): `verus-cnt` takes
+    // them from declarations or as unbounded
+    for f in ex.external_functions.iter() {
+        assert!(f.row.closed.other.is_empty() || f.id.ends_with("::clone"), "{}", f.id);
     }
 }

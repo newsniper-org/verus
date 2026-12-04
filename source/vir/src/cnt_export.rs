@@ -33,7 +33,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 pub const FORMAT: &str = "verus-cnt-exchange";
-pub const VERSION: &str = "1.1";
+pub const VERSION: &str = "1.2";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Exchange {
@@ -160,6 +160,10 @@ pub struct ClosedRow {
     /// `hi` is "const" for `#[verifier::fip(strict)]` (constant stack, checked on the compiled
     /// program) and None otherwise
     pub stack: StackBound,
+    /// The other additive labels' intervals, by label (format 1.2): a label that a function
+    /// does not bound is absent
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub other: std::collections::BTreeMap<String, Interval>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -331,6 +335,12 @@ pub enum Term {
     CallDeallocations(RowVar),
     CallAllocates(RowVar),
     CallDeallocates(RowVar),
+    /// What the call of a row variable counts for a label other than `alloc` and `dealloc`
+    /// (format 1.2; those two are `call_allocations` and `call_deallocations`)
+    CallCount {
+        label: String,
+        row: RowVar,
+    },
     /// A spec function applied to terms. `bound`: an interval that the value is known to lie in,
     /// from vstd's axioms on the types of the arguments (only for `drop_deallocations` for now;
     /// format 1.1)
@@ -734,8 +744,63 @@ fn has_typ_param(t: &Typ) -> bool {
     }
 }
 
+/// The labels that `vstd::cnt` names (format 1.2): (the `RcLabel` variant, the label, counts
+/// `Arc` rather than `Rc`, counts increments rather than decrements)
+const RC_LABELS: [(&str, &str, bool, bool); 4] = [
+    ("RcDup", "rc_dup", false, true),
+    ("RcDrop", "rc_drop", false, false),
+    ("ArcDup", "arc_dup", true, true),
+    ("ArcDrop", "arc_drop", true, false),
+];
+
+/// `vstd::cnt::counts(label, lo, hi)` (or `counts_at_most`, `counts_at_least`) in an `ensures`
+/// conjunct: (label, lo, hi), where a None side is unbounded
+fn counts_marker(e: &Expr) -> Option<(&'static str, Option<&Expr>, Option<&Expr>)> {
+    let ExprX::Call { target: CallTarget::Fun(_, fun, ..), args, .. } = &strip_wrappers(e).x else {
+        return None;
+    };
+    let name = fun_as_friendly_rust_name(fun);
+    let label = match args.first().map(|a| &strip_wrappers(a).x) {
+        Some(ExprX::Ctor(Dt::Path(p), variant, _, None))
+            if path_as_friendly_rust_name(p) == "vstd::cnt::RcLabel" =>
+        {
+            RC_LABELS.iter().find(|l| l.0 == &***variant)?.1
+        }
+        _ => return None,
+    };
+    match (name.as_str(), args.len()) {
+        ("vstd::cnt::counts", 3) => Some((label, Some(&args[1]), Some(&args[2]))),
+        ("vstd::cnt::counts_at_most", 2) => Some((label, None, Some(&args[1]))),
+        ("vstd::cnt::counts_at_least", 2) => Some((label, Some(&args[1]), None)),
+        _ => None,
+    }
+}
+
+/// Whether a function's `ensures` has a `vstd::cnt` marker (with -V emit-cnt, its implicit
+/// drops are charged so that the export shows them, even without a `deallocates` bound)
+pub fn has_counts_markers(f: &Function) -> bool {
+    let mut cs = Vec::new();
+    for e in f.x.ensure.0.iter() {
+        conjuncts(e, &mut cs);
+    }
+    cs.iter().any(|c| counts_marker(c).is_some())
+}
+
+/// The conjuncts of `e` (`a && b`)
+fn conjuncts<'e>(e: &'e Expr, out: &mut Vec<&'e Expr>) {
+    match &strip_wrappers(e).x {
+        ExprX::Logical(LogicalOp::And, a, b) => {
+            conjuncts(a, out);
+            conjuncts(b, out);
+        }
+        _ => out.push(e),
+    }
+}
+
 struct Exporter<'a> {
     funs: HashMap<Fun, &'a Function>,
+    /// the datatypes (for their drop glue)
+    dts: HashMap<Dt, &'a crate::ast::Datatype>,
     /// the closures (by `TypX::AnonymousClosure`'s id) whose types rustc found `Copy`
     copy_closures: HashSet<usize>,
     /// the trait bounds of the function being exported: (trait name, type arguments)
@@ -1124,6 +1189,255 @@ impl<'a> Exporter<'a> {
         out
     }
 
+    /// Bounds `[lo, hi]` (hi None: none) on the reference count decrements of `Arc`s (`arc`) or
+    /// of `Rc`s that dropping a value of type `t` performs: 1 for an `Rc` itself and, when it
+    /// was the last reference, its contents' (so at most 1 + the contents'); the contents' for a
+    /// `Box`, `Option`, `Result`, tuple or a datatype with known drop glue; 0 for a type whose
+    /// drop cannot deallocate (an `Rc`'s drop can). None when unknown.
+    fn rc_drop_bound(&self, arc: bool, t: &Typ, fuel: u32) -> Option<(i128, Option<i128>)> {
+        if fuel == 0 {
+            return None;
+        }
+        let add = |a: Option<i128>, b: Option<i128>| Some(a?.checked_add(b?)?);
+        if self.no_dealloc(t) {
+            return Some((0, Some(0)));
+        }
+        let rec = |t: &Typ| self.rc_drop_bound(arc, t, fuel - 1);
+        match &**t {
+            TypX::Decorate(
+                d @ (TypDecoration::Rc | TypDecoration::Arc | TypDecoration::Box),
+                a,
+                inner,
+            ) => {
+                if let Some(a) = a {
+                    if rec(&a.allocator_typ) != Some((0, Some(0))) {
+                        return None;
+                    }
+                }
+                let (lo, hi) = rec(inner)?;
+                match d {
+                    TypDecoration::Box => Some((lo, hi)),
+                    // this pointer's own decrement, and the contents' when it was the last
+                    _ if (*d == TypDecoration::Arc) == arc => Some((1, add(hi, Some(1)))),
+                    _ => Some((0, hi)),
+                }
+            }
+            // (no value at run time)
+            TypX::Decorate(TypDecoration::Ghost | TypDecoration::Tracked, _, _) => {
+                Some((0, Some(0)))
+            }
+            TypX::Decorate(TypDecoration::Ref | TypDecoration::ConstPtr, _, _) => {
+                Some((0, Some(0)))
+            }
+            TypX::Datatype(Dt::Tuple(_), args, _) => {
+                let mut lo = 0i128;
+                let mut hi = Some(0i128);
+                for a in args.iter() {
+                    let (l, h) = rec(a)?;
+                    lo = lo.checked_add(l)?;
+                    hi = add(hi, h);
+                }
+                Some((lo, hi))
+            }
+            TypX::Datatype(dt @ Dt::Path(p), args, _) => {
+                match (path_as_friendly_rust_name(p).as_str(), args.len()) {
+                    ("core::option::Option", 1) => Some((0, rec(&args[0])?.1)),
+                    ("core::result::Result", 2) => {
+                        let (l1, h1) = rec(&args[0])?;
+                        let (l2, h2) = rec(&args[1])?;
+                        let hi = match (h1, h2) {
+                            (Some(a), Some(b)) => Some(a.max(b)),
+                            _ => None,
+                        };
+                        Some((l1.min(l2), hi))
+                    }
+                    // (a `String` is a `Vec<u8>`; library/alloc/src/string.rs)
+                    ("alloc::string::String", 0) => Some((0, Some(0))),
+                    // a vector drops its elements, as many as it holds
+                    ("alloc::vec::Vec", 2) | ("alloc::collections::vec_deque::VecDeque", 2) => {
+                        let elem = rec(&args[0])?;
+                        let alloc = rec(&args[1])?;
+                        if elem == (0, Some(0)) && alloc == (0, Some(0)) {
+                            Some((0, Some(0)))
+                        } else {
+                            Some((0, None))
+                        }
+                    }
+                    _ => {
+                        // a datatype without a `Drop` impl: its fields' drops, those of the
+                        // variant it holds (the least and the most over the variants)
+                        let d = self.dts.get(dt)?;
+                        if d.x.destructor || d.x.typ_params.len() != args.len() {
+                            return None;
+                        }
+                        let map: HashMap<Ident, Typ> =
+                            d.x.typ_params
+                                .iter()
+                                .map(|(x, _)| x.clone())
+                                .zip(args.iter().cloned())
+                                .collect();
+                        let mut out: Option<(i128, Option<i128>)> = None;
+                        for v in d.x.variants.iter() {
+                            let mut lo = 0i128;
+                            let mut hi = Some(0i128);
+                            for f in v.fields.iter() {
+                                let (l, h) = rec(&subst_typ(&f.a.0, &map))?;
+                                lo = lo.checked_add(l)?;
+                                hi = add(hi, h);
+                            }
+                            out = Some(match out {
+                                None => (lo, hi),
+                                Some((l0, h0)) => (
+                                    l0.min(lo),
+                                    match (h0, hi) {
+                                        (Some(a), Some(b)) => Some(a.max(b)),
+                                        _ => None,
+                                    },
+                                ),
+                            });
+                        }
+                        Some(out.unwrap_or((0, Some(0))))
+                    }
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// The increments of the `Rc` and `Arc` clones that `vstd::cnt::clone_event` marks in a proof
+    /// block (-V emit-cnt puts them there; format 1.2)
+    fn clone_events(&mut self, e: &Expr, out: &mut Vec<Body>) {
+        let event = crate::def::fn_cnt_clone_event();
+        let mut found: Vec<bool> = Vec::new();
+        crate::ast_visitor::expr_visitor_walk(e, &mut |e: &Expr| {
+            if let ExprX::Call { target: CallTarget::Fun(_, fun, typs, ..), .. } = &e.x {
+                if *fun == event {
+                    match typs.first().map(|t| &**t) {
+                        Some(TypX::Decorate(TypDecoration::Rc, ..)) => found.push(false),
+                        Some(TypX::Decorate(TypDecoration::Arc, ..)) => found.push(true),
+                        _ => {}
+                    }
+                }
+            }
+            VisitorControlFlow::Recurse
+        });
+        for arc in found {
+            let label = if arc { "arc_dup" } else { "rc_dup" };
+            out.push(Body::Charge {
+                label: label.to_string(),
+                amount: Some(Term::Int("1".to_string())),
+                origin: "clone".to_string(),
+            });
+        }
+    }
+
+    /// The RC drop charges for the values whose `drop_deallocations` a deallocation charge
+    /// sums (format 1.2)
+    fn rc_drop_charges(&mut self, amount: &Expr, origin: &str, out: &mut Vec<Body>) {
+        let mut dropped: Vec<Expr> = Vec::new();
+        crate::ast_visitor::expr_visitor_walk(amount, &mut |e: &Expr| {
+            if let ExprX::Call { target: CallTarget::Fun(_, fun, ..), args, .. } = &e.x {
+                if fun_as_friendly_rust_name(fun) == DROP_DEALLOCATIONS && args.len() == 1 {
+                    dropped.push(args[0].clone());
+                }
+            }
+            VisitorControlFlow::Recurse
+        });
+        for v in dropped.iter() {
+            self.rc_drop_charge(&v.typ, Some(v), origin, out);
+        }
+    }
+
+    /// The RC drop charges for dropping a value of type `t` (`v`: its expression, if any)
+    fn rc_drop_charge(&mut self, t: &Typ, v: Option<&Expr>, origin: &str, out: &mut Vec<Body>) {
+        for (_, label, arc, dup) in RC_LABELS.iter() {
+            if *dup {
+                continue;
+            }
+            let bound = self.rc_drop_bound(*arc, t, 8);
+            let amount = match bound {
+                Some((0, Some(0))) => continue,
+                Some((l, Some(h))) if l == h => Some(Term::Int(l.to_string())),
+                _ => {
+                    let arg = match v {
+                        Some(v) => self.term(v),
+                        None => Term::Opaque {
+                            id: {
+                                self.next_opaque += 1;
+                                self.next_opaque - 1
+                            },
+                            free_vars: vec![],
+                            site: Site { file: String::new(), line: 0, col: 0 },
+                        },
+                    };
+                    let fun =
+                        if *arc { "vstd::cnt::drop_arc_drops" } else { "vstd::cnt::drop_rc_drops" };
+                    Some(Term::App {
+                        fun: fun.to_string(),
+                        args: vec![arg],
+                        typ_args: vec![typ_str(t)],
+                        bound: bound.map(|(l, h)| ValueBound {
+                            lo: Some(l.to_string()),
+                            hi: h.map(|h| h.to_string()),
+                        }),
+                    })
+                }
+            };
+            out.push(Body::Charge { label: label.to_string(), amount, origin: origin.to_string() });
+        }
+    }
+
+    /// The RC bounds of a function (format 1.2): the `vstd::cnt` markers in its `ensures`; for
+    /// an external function without them, only `Rc`'s and `Arc`'s `clone`, which increments the
+    /// count once (rust 1.100.0 library/alloc/src/rc.rs:2624-2627, `inc_strong`;
+    /// library/alloc/src/sync.rs:2520-2532, `strong.fetch_add(1, ..)`). Verus does not check
+    /// these counts; `verus-cnt` trusts them
+    fn rc_rows(
+        &mut self,
+        f: &Function,
+        external: bool,
+    ) -> std::collections::BTreeMap<String, Interval> {
+        let x = &f.x;
+        let mut out = std::collections::BTreeMap::new();
+        let mut cs = Vec::new();
+        for e in x.ensure.0.iter() {
+            conjuncts(e, &mut cs);
+        }
+        for c in cs {
+            if let Some((label, lo, hi)) = counts_marker(c) {
+                let lo = lo.map_or(zero(), |e| self.term(e));
+                let hi = hi.map(|e| self.term(e));
+                out.insert(label.to_string(), Interval { lo, hi });
+            }
+        }
+        if !out.is_empty() || !external {
+            return out;
+        }
+        let exact =
+            |n: i128| Interval { lo: Term::Int(n.to_string()), hi: Some(Term::Int(n.to_string())) };
+        let clone_of = match &x.kind {
+            FunctionKind::TraitMethodImpl { method, trait_typ_args, .. }
+            | FunctionKind::ForeignTraitMethodImpl { method, trait_typ_args, .. }
+                if fun_as_friendly_rust_name(method) == "core::clone::Clone::clone" =>
+            {
+                match trait_typ_args.first().map(|t| &**t) {
+                    Some(TypX::Decorate(TypDecoration::Rc, ..)) => Some(false),
+                    Some(TypX::Decorate(TypDecoration::Arc, ..)) => Some(true),
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        // the other external functions state nothing: the backend takes their bounds from
+        // declarations (trusted, outside this export) or takes them as unbounded
+        if let Some(arc) = clone_of {
+            for (_, label, a, dup) in RC_LABELS.iter() {
+                out.insert(label.to_string(), exact(if *a == arc && *dup { 1 } else { 0 }));
+            }
+        }
+        out
+    }
+
     fn opaque(&mut self, e: &Expr) -> Term {
         let id = self.next_opaque;
         self.next_opaque += 1;
@@ -1265,7 +1579,8 @@ impl<'a> Exporter<'a> {
                 Term::CallAllocations(_)
                 | Term::CallDeallocations(_)
                 | Term::CallAllocates(_)
-                | Term::CallDeallocates(_) => true,
+                | Term::CallDeallocates(_)
+                | Term::CallCount { .. } => true,
                 Term::Int(_) | Term::Bool(_) | Term::Var(_) | Term::Opaque { .. } => false,
                 Term::Add(ts) | Term::And(ts) | Term::Or(ts) => ts.iter().any(has_call),
                 Term::Sub(a, b)
@@ -1358,6 +1673,7 @@ impl<'a> Exporter<'a> {
                 alloc: Interval { lo: zero(), hi: alloc_hi },
                 dealloc: Interval { lo: zero(), hi: dealloc_hi },
                 stack: StackBound { hi: if fip_strict { Some("const".to_string()) } else { None } },
+                other: std::collections::BTreeMap::new(),
             },
             open_additive,
             open_max: vec![],
@@ -1374,7 +1690,14 @@ impl<'a> Exporter<'a> {
             if Arc::ptr_eq(sub, &root) {
                 return VisitorControlFlow::Recurse;
             }
-            if skip.iter().any(|s| Arc::ptr_eq(sub, s)) || is_ghost(sub) {
+            if skip.iter().any(|s| Arc::ptr_eq(sub, s)) {
+                return VisitorControlFlow::Return;
+            }
+            if is_ghost(sub) {
+                // (a proof block may mark a clone, `clone_events`)
+                if matches!(&sub.x, ExprX::Ghost { .. }) {
+                    found.push(sub.clone());
+                }
                 return VisitorControlFlow::Return;
             }
             if is_structured(sub) {
@@ -1400,6 +1723,9 @@ impl<'a> Exporter<'a> {
 
     /// Append the effects of evaluating `e`
     fn effects(&mut self, e: &Expr, out: &mut Vec<Body>) {
+        if let ExprX::Ghost { expr, .. } = &e.x {
+            self.clone_events(expr, out);
+        }
         if is_ghost(e) {
             return;
         }
@@ -1540,14 +1866,15 @@ impl<'a> Exporter<'a> {
                 }
             }
             ExprX::ChargeDeallocations(amount) => {
-                let amount = Some(self.term(amount));
+                let t = Some(self.term(amount));
                 out.push(Body::Charge {
                     label: "dealloc".to_string(),
-                    amount,
+                    amount: t,
                     origin: "implicit_drop".to_string(),
                 });
+                self.rc_drop_charges(amount, "implicit_drop", out);
             }
-            ExprX::Assign { charge_drop, .. } => {
+            ExprX::Assign { charge_drop, typ, .. } => {
                 self.children(e, &[], out);
                 if *charge_drop {
                     out.push(Body::Charge {
@@ -1555,6 +1882,7 @@ impl<'a> Exporter<'a> {
                         amount: None,
                         origin: "assign_drop".to_string(),
                     });
+                    self.rc_drop_charge(typ, None, "assign_drop", out);
                 }
             }
             ExprX::Return(_) => {
@@ -1676,7 +2004,8 @@ impl<'a> Exporter<'a> {
         self.callable = params.iter().filter(|p| p.callable).map(|p| p.name.clone()).collect();
         // locals called as function values are callable too
         self.callable.extend(called.iter().cloned());
-        let row = self.row(&x.allocates, &x.deallocations, x.attrs.fip, x.attrs.fip_strict);
+        let mut row = self.row(&x.allocates, &x.deallocations, x.attrs.fip, x.attrs.fip_strict);
+        row.closed.other = self.rc_rows(f, !with_body);
         let requires = x.require.iter().map(|e| self.term(e)).collect();
         let may = May {
             alloc: x.allocates_cond.as_ref().map(|e| self.term(e)),
@@ -1847,6 +2176,7 @@ pub fn export(merged: &Krate, local: &Krate, crate_name: &str, flags: Vec<String
         apps: HashMap::new(),
         facts,
         impls,
+        dts: merged.datatypes.iter().map(|d| (d.x.name.clone(), d)).collect(),
         copy_closures,
         cur_bounds: Vec::new(),
         funs,
@@ -1942,6 +2272,12 @@ pub fn export(merged: &Krate, local: &Krate, crate_name: &str, flags: Vec<String
             label("alloc", "Nat", "additive", "allowed"),
             label("dealloc", "Nat", "additive", "allowed"),
             label("stack", "MaxPlus", "max", "forbidden"),
+            // reference count increments (`clone`) and decrements (drops) of `Rc` and of `Arc`
+            // (format 1.2)
+            label("rc_dup", "Nat", "additive", "allowed"),
+            label("rc_drop", "Nat", "additive", "allowed"),
+            label("arc_dup", "Nat", "additive", "allowed"),
+            label("arc_drop", "Nat", "additive", "allowed"),
         ],
         functions,
         external_functions,

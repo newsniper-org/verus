@@ -47,6 +47,7 @@ pub mod bits;
 pub mod bytes;
 pub mod calc_macro;
 pub mod cell;
+pub mod cnt;
 pub mod compute;
 pub mod contrib;
 pub mod endian;

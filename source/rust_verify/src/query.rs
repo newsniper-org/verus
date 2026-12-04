@@ -745,6 +745,7 @@ impl<'tcx> Query<'tcx> {
             self.args.alloc_check,
             self.args.check_api_safety,
             &edition_2024,
+            self.args.emit_cnt.is_some(),
         )
         .map_err(|e| self.emit_errors(e))?;
 

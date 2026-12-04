@@ -120,6 +120,20 @@ pub(crate) fn fn_call_to_vir<'tcx>(
             {
                 let arg = mk_one_vir_arg(bctx, expr.span, &args)?;
                 record_misc(bctx, expr, MiscCall::IdentityClone { is_method });
+                // -V emit-cnt: mark an exec clone of an `Rc` or `Arc`, which the export counts
+                // (a proof block calling `vstd::cnt::clone_event`; it changes nothing verified)
+                if !bctx.in_ghost && bctx.ctxt.cmd_line_args.emit_cnt.is_some() {
+                    let self_typ = bctx.mid_ty_to_vir(expr.span, &arg_typ)?;
+                    if matches!(
+                        &*self_typ,
+                        TypX::Decorate(
+                            vir::ast::TypDecoration::Rc | vir::ast::TypDecoration::Arc,
+                            ..
+                        )
+                    ) {
+                        return Ok(mark_rc_clone(bctx, expr.span, self_typ, arg));
+                    }
+                }
                 return Ok(arg);
             }
         }
@@ -3405,6 +3419,49 @@ fn mk_vir_args<'tcx>(
     args: &[&'tcx Expr<'tcx>],
 ) -> Result<Vec<vir::ast::Expr>, VirErr> {
     args.iter().map(|arg| expr_to_vir_consume(bctx, arg)).collect::<Result<Vec<_>, _>>()
+}
+
+/// `{ proof { vstd::cnt::clone_event::<rc_typ>(); } arg }` (-V emit-cnt)
+fn mark_rc_clone<'tcx>(
+    bctx: &BodyCtxt<'tcx>,
+    span: Span,
+    rc_typ: vir::ast::Typ,
+    arg: vir::ast::Expr,
+) -> vir::ast::Expr {
+    let unit = vir::ast_util::unit_typ();
+    let attrs = vir::ast::CallTargetAttrs {
+        autospec: vir::ast::AutospecUsage::Final,
+        const_var: false,
+        assume_external_allowed: false,
+        trusted_call: false,
+        into_forward: None,
+    };
+    let call = bctx.spanned_typed_new(
+        span,
+        &unit,
+        ExprX::Call {
+            target: CallTarget::Fun(
+                vir::ast::CallTargetKind::Static,
+                vir::def::fn_cnt_clone_event(),
+                Arc::new(vec![rc_typ]),
+                Arc::new(vec![]),
+                attrs,
+            ),
+            args: Arc::new(vec![]),
+            post_args: None,
+            body: None,
+        },
+    );
+    let stmt = bctx.ctxt.spanned_new(span, vir::ast::StmtX::Expr(call));
+    let block = bctx.spanned_typed_new(span, &unit, ExprX::Block(Arc::new(vec![stmt]), None));
+    let ghost = bctx.spanned_typed_new(
+        span,
+        &unit,
+        ExprX::Ghost { alloc_wrapper: false, tracked: false, expr: block },
+    );
+    let stmt = bctx.ctxt.spanned_new(span, vir::ast::StmtX::Expr(ghost));
+    let typ = arg.typ.clone();
+    bctx.spanned_typed_new(span, &typ, ExprX::Block(Arc::new(vec![stmt]), Some(arg)))
 }
 
 fn mk_one_vir_arg<'tcx>(

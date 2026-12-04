@@ -356,6 +356,7 @@ pub fn krate_infer_resolution(
     alloc_check: bool,
     check_api_safety: bool,
     edition_2024: &HashSet<AstId>,
+    emit_cnt: bool,
 ) -> Result<(Krate, DropSites), Vec<VirErr>> {
     let mut datatypes = HashMap::new();
     for datatype in krate.datatypes.iter() {
@@ -386,13 +387,20 @@ pub fn krate_infer_resolution(
                     continue;
                 }
             }
+            // (-V emit-cnt: also a function with `vstd::cnt` markers, whose drops the export
+            // shows; ast_to_sst charges them to no counter)
             let count_drops = !res_info.dual_mode
-                && function_counts_deallocations(
+                && (function_counts_deallocations(
                     function,
                     &functions,
                     alloc_check,
                     check_api_safety,
-                );
+                ) || (emit_cnt
+                    && alloc_check
+                    && !check_api_safety
+                    && function.x.mode == Mode::Exec
+                    && !function.x.attrs.allocator_runtime
+                    && crate::cnt_export::has_counts_markers(function)));
             let new_body = infer_resolution(
                 &function.x.params,
                 &function.x.body.as_ref().unwrap(),
