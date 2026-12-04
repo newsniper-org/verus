@@ -110,7 +110,7 @@ fn cnt_export_contents_and_roundtrip() {
     assert_eq!(text, again);
 
     assert_eq!(ex.format, "verus-cnt-exchange");
-    assert_eq!(ex.version, "1.2");
+    assert_eq!(ex.version, "2.2");
     assert_eq!(
         ex.labels.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(),
         ["alloc", "dealloc", "stack", "rc_dup", "rc_drop", "arc_dup", "arc_drop"]
@@ -119,12 +119,12 @@ fn cnt_export_contents_and_roundtrip() {
     // fip: deallocations bounded by 0
     let halve = find(&ex, "halve");
     assert!(halve.attrs.fip);
-    assert_eq!(halve.row.closed.dealloc.hi, Some(Term::Int("0".into())));
+    assert_eq!(halve.row.closed["dealloc"].hi, Some(Term::Int("0".into())));
     // (`#[verifier::fip]` without `allocates` is `allocates 0`)
-    assert_eq!(halve.row.closed.alloc.hi, Some(Term::Int("0".into())));
+    assert_eq!(halve.row.closed["alloc"].hi, Some(Term::Int("0".into())));
 
     let make = find(&ex, "make");
-    assert_eq!(make.row.closed.alloc.hi, Some(Term::Int("1".into())));
+    assert_eq!(make.row.closed["alloc"].hi, Some(Term::Int("1".into())));
 
     // a branch with calls in both arms
     let make_two = find(&ex, "make_two");
@@ -143,7 +143,7 @@ fn cnt_export_contents_and_roundtrip() {
 
     // `1 + 2 * call_allocations(f, (&x,))` splits into a closed part and a row variable
     let apply = find(&ex, "apply");
-    assert_eq!(apply.row.closed.alloc.hi, Some(Term::Int("1".into())));
+    assert_eq!(apply.row.closed["alloc"].hi, Some(Term::Int("1".into())));
     assert!(apply.row.residual.is_empty(), "{:?}", apply.row.residual);
     assert_eq!(apply.row.open_additive.len(), 1);
     let open = &apply.row.open_additive[0];
@@ -179,7 +179,7 @@ fn cnt_export_contents_and_roundtrip() {
     let bnew = bnew.unwrap_or_else(|| {
         panic!("{:?}", ex.external_functions.iter().map(|f| &f.id).collect::<Vec<_>>())
     });
-    assert_eq!(bnew.row.closed.alloc.hi, Some(Term::Int("1".into())));
+    assert_eq!(bnew.row.closed["alloc"].hi, Some(Term::Int("1".into())));
     assert!(ex.external_functions.iter().all(|f| f.body.is_none()));
 
     // only exec functions of this crate
@@ -233,7 +233,7 @@ fn cnt_export_trait_method_impl() {
         .find(|f| f.kind == "trait_method_decl" && f.id.ends_with("make"))
         .unwrap_or_else(|| panic!("{}", text));
     assert!(decl.body.is_none());
-    assert_eq!(decl.row.closed.alloc.hi, Some(Term::Int("0".into())));
+    assert_eq!(decl.row.closed["alloc"].hi, Some(Term::Int("0".into())));
     let imp = ex
         .functions
         .iter()
@@ -339,7 +339,7 @@ fn cnt_export_1_1_facts() {
     assert!(result.is_ok(), "verification failed: {:?}", result.err().map(|e| e.errors));
     let text = std::fs::read_to_string(&path).expect("the export was not written");
     let ex: Exchange = serde_json::from_str(&text).unwrap();
-    assert_eq!(ex.version, "1.2");
+    assert_eq!(ex.version, "2.2");
     // the implicit drop of `b`: drop_deallocations(b) is exactly 1 for a Box<u64>
     fn charges(b: &Body, out: &mut Vec<Term>) {
         match b {
@@ -522,7 +522,7 @@ fn cnt_export_rc_counts() {
     let ex: Exchange = serde_json::from_str(&text).unwrap();
     // a marker becomes the row's interval
     let dup = find(&ex, "::dup_ok");
-    let iv = &dup.row.closed.other["rc_dup"];
+    let iv = &dup.row.closed["rc_dup"];
     assert_eq!((&iv.lo, iv.hi.as_ref()), (&Term::Int("1".into()), Some(&Term::Int("1".into()))));
     // a clone of an `Rc`: one increment (Verus treats the clone as the identity; -V emit-cnt
     // marks it)
@@ -541,9 +541,133 @@ fn cnt_export_rc_counts() {
             "{f}: {body}"
         );
     }
+    // rust paths: of the crate's own functions, of impls by their self type and trait (not
+    // their position in the module), of vstd's
+    assert_eq!(dup.rust_path.as_deref(), Some("test_crate::dup_ok"));
+    let rust_path = |id_end: &str| {
+        let f = ex.external_functions.iter().find(|f| f.id.ends_with(id_end)).unwrap();
+        f.rust_path.clone().unwrap()
+    };
+    assert_eq!(
+        rust_path("collect::impl&%0::into_iter"),
+        "<I as core::iter::traits::collect::IntoIterator>::into_iter"
+    );
+    assert!(
+        rust_path("::next").starts_with("vstd::std_specs::iter::VerusForLoopWrapper::<"),
+        "{}",
+        rust_path("::next")
+    );
     // external functions state no RC bounds (but `Rc`'s and `Arc`'s `clone`): `verus-cnt` takes
     // them from declarations or as unbounded
     for f in ex.external_functions.iter() {
-        assert!(f.row.closed.other.is_empty() || f.id.ends_with("::clone"), "{}", f.id);
+        let rc = f.row.closed.keys().any(|l| l != "alloc" && l != "dealloc");
+        assert!(!rc || f.id.ends_with("::clone"), "{}", f.id);
+    }
+}
+
+// format 2.1: a bound specification's method bound is in `method_bounds`; vstd's axiom
+// `T: FbipClone ==> call_allocations(<T as Clone>::clone, (a,)) == 0` is on the call
+// (`call_bounds`), also through a supertrait (`FipClone: FbipClone`)
+#[test]
+fn cnt_export_method_and_call_bounds() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.json");
+    let opt = format!("emit-cnt={}", path.display());
+    let code = verus_code_str! {
+        use vstd::prelude::*;
+        use vstd::alloc_check::*;
+
+        fn dup<T: Clone with { fn clone(&self) -> Self allocates 0; fn drop allocates 0; }>(x: &T) -> (r: (T, T))
+            allocates 0
+        {
+            (x.clone(), x.clone())
+        }
+
+        fn counted<T: FbipClone>(a: &T) -> T allocates 0 {
+            a.clone()
+        }
+
+        fn counted_sup<T: FipClone>(a: &T) -> T allocates 0 {
+            a.clone()
+        }
+
+        fn unbounded<T: Clone>(a: &T) -> T {
+            a.clone()
+        }
+    };
+    let result = verify_one_file("cnt_export_bounds", code.to_string(), &["-V alloc-check", &opt]);
+    assert!(result.is_ok(), "verification failed: {:?}", result.err().map(|e| e.errors));
+    let text = std::fs::read_to_string(&path).expect("the export was not written");
+    let ex: Exchange = serde_json::from_str(&text).unwrap();
+    assert_eq!(ex.version, "2.2");
+
+    let dup = find(&ex, "::dup");
+    let mb = dup
+        .method_bounds
+        .iter()
+        .find(|m| m.label == "alloc" && m.fun.ends_with("Clone::clone"))
+        .unwrap_or_else(|| panic!("{:?}", dup.method_bounds));
+    assert_eq!(mb.params.len(), 1);
+    assert_eq!(mb.hi, Term::Int("0".into()));
+
+    fn first_call(b: &Body) -> Option<&CallRec> {
+        match b {
+            Body::Call(c) => Some(c),
+            Body::Seq(bs) => bs.iter().find_map(first_call),
+            _ => None,
+        }
+    }
+    for (name, expect) in [("counted", true), ("counted_sup", true), ("unbounded", false)] {
+        let f = find(&ex, &format!("::{}", name));
+        let c = first_call(f.body.as_ref().unwrap()).unwrap_or_else(|| panic!("{}", text));
+        let alloc = c.call_bounds.iter().find(|m| m.label == "alloc");
+        assert_eq!(alloc.is_some(), expect, "{}: {:?}", name, c.call_bounds);
+        if let Some(m) = alloc {
+            assert!(m.fun.ends_with("Clone::clone"), "{:?}", m);
+            assert_eq!(m.hi, Term::Int("0".into()));
+        }
+    }
+}
+
+// format 2.2: a spec definition that mentions its type parameters is in
+// `generic_spec_functions`; an application of a spec function into an unsigned type is at least 0
+#[test]
+fn cnt_export_generic_spec_functions() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.json");
+    let opt = format!("emit-cnt={}", path.display());
+    let code = verus_code_str! {
+        use vstd::prelude::*;
+
+        pub open spec fn gen_cost<T>(s: Seq<T>) -> nat {
+            s.len()
+        }
+
+        fn f<T>(v: &Vec<T>) -> u64
+            allocates gen_cost::<T>(v@)
+        {
+            0
+        }
+    };
+    let result = verify_one_file("cnt_export_generic", code.to_string(), &["-V alloc-check", &opt]);
+    assert!(result.is_ok(), "verification failed: {:?}", result.err().map(|e| e.errors));
+    let text = std::fs::read_to_string(&path).expect("the export was not written");
+    let ex: Exchange = serde_json::from_str(&text).unwrap();
+    let g = ex
+        .generic_spec_functions
+        .iter()
+        .find(|s| s.id.ends_with("gen_cost"))
+        .unwrap_or_else(|| panic!("{}", text));
+    assert_eq!(g.typ_params, ["T"]);
+    assert_eq!(g.params, ["s"]);
+    assert!(!ex.spec_functions.iter().any(|s| s.id.ends_with("gen_cost")));
+    let f = find(&ex, "::f");
+    match &f.row.closed["alloc"].hi {
+        Some(Term::App { fun, typ_args, bound: Some(b), .. }) => {
+            assert!(fun.ends_with("gen_cost"));
+            assert_eq!(typ_args, &["T"]);
+            assert_eq!(b.lo.as_deref(), Some("0"));
+        }
+        other => panic!("{:?}", other),
     }
 }
