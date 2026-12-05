@@ -1130,6 +1130,8 @@ struct Exporter<'a> {
     copy_closures: HashSet<usize>,
     /// the trait bounds of the function being exported: (trait name, type arguments)
     cur_bounds: Vec<(String, Typs)>,
+    /// The parameters of the function being exported
+    cur_param_idents: HashSet<VarIdent>,
     /// The operator markers of the closed types (`closed_op_marker_impls`)
     closed_markers: crate::alloc_check::ClosedOpMarkers,
     /// The operator markers that hold in the function being exported: its bounds' and the
@@ -2241,6 +2243,26 @@ impl<'a> Exporter<'a> {
                 Term::Ite(Box::new(self.term(c)), Box::new(self.term(t)), Box::new(self.term(f)))
             }
             ExprX::Block(stmts, Some(tail)) if stmts.is_empty() => self.term(tail),
+            // a `match`: one of its arms' values, each arm taken on a fresh opaque condition
+            // (in order: `if c1 { a1 } else if c2 { a2 } else { an }`). The variables that the
+            // patterns bind are `opaque` (only the parameters, and in a body the stable ones,
+            // are `var`).
+            ExprX::Match(_, arms, _) if !arms.is_empty() => {
+                let saved = self.stable.clone();
+                let only: HashSet<VarIdent> = match &self.stable {
+                    Some(st) => st.clone(),
+                    None => self.cur_param_idents.clone(),
+                };
+                self.stable = Some(only);
+                let mut acc = self.term(&arms[arms.len() - 1].x.body);
+                for arm in arms.iter().rev().skip(1) {
+                    let c = self.opaque(e);
+                    let t = self.term(&arm.x.body);
+                    acc = Term::Ite(Box::new(c), Box::new(t), Box::new(acc));
+                }
+                self.stable = saved;
+                acc
+            }
             ExprX::Call { target: CallTarget::BuiltinSpecFun(f, _, _), args, .. } => {
                 let rv = match f {
                     BuiltinSpecFun::ClosureAlloc
@@ -2997,7 +3019,29 @@ impl<'a> Exporter<'a> {
                         continue;
                     };
                     let crate::ast::PatternX::Var(b) = &pattern.x else { continue };
-                    let crate::ast::PlaceX::Temporary(ie) = &init.x else { continue };
+                    // (resolution inference expands `Temporary(e)` into
+                    // `WithExpr({ tmp = e; }, Local(tmp))`: the `e` assigned to `tmp`)
+                    let ie = match &init.x {
+                        crate::ast::PlaceX::Temporary(ie) => ie.clone(),
+                        crate::ast::PlaceX::WithExpr(we, p) => {
+                            let crate::ast::PlaceX::Local(tmp) = &p.x else { continue };
+                            let mut rhs_found: Vec<Expr> = Vec::new();
+                            crate::ast_visitor::expr_visitor_walk(we, &mut |e: &Expr| {
+                                if let ExprX::Assign { place, rhs, op: None, .. } = &e.x {
+                                    if matches!(&place.x, crate::ast::PlaceX::Local(x) if x == tmp) {
+                                        rhs_found.push(rhs.clone());
+                                    }
+                                }
+                                VisitorControlFlow::Recurse
+                            });
+                            match &rhs_found[..] {
+                                [r] => r.clone(),
+                                _ => continue,
+                            }
+                        }
+                        _ => continue,
+                    };
+                    let ie = &ie;
                     let mut ie = strip_wrappers(ie);
                     // (`{ |..| .. }`)
                     while let ExprX::Block(ss, Some(tail)) = &ie.x {
@@ -3297,6 +3341,7 @@ impl<'a> Exporter<'a> {
             })
             .collect();
         self.cur = id.clone();
+        self.cur_param_idents = x.params.iter().map(|p| p.x.name.clone()).collect();
         self.cur_markers = crate::alloc_check::op_marker_bounds(&x.typ_bounds);
         self.cur_markers.extend(self.closed_markers.iter().cloned());
         self.cur_bounds = x
@@ -3675,6 +3720,7 @@ pub fn export(merged: &Krate, local: &Krate, crate_name: &str, flags: Vec<String
         copy_closures,
         cur_bounds: Vec::new(),
         closed_markers: crate::alloc_check::closed_op_marker_impls(merged),
+        cur_param_idents: HashSet::new(),
         cur_markers: Vec::new(),
         cur_no_dealloc: Vec::new(),
         funs,
