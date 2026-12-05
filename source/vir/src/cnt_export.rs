@@ -33,7 +33,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 pub const FORMAT: &str = "verus-cnt-exchange";
-pub const VERSION: &str = "2.4";
+pub const VERSION: &str = "2.5";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Exchange {
@@ -260,6 +260,11 @@ pub enum Body {
 pub struct Arm {
     pub guard: Term,
     pub body: Body,
+    /// (format 2.5) A condition that holds exactly when this arm runs (its pattern and guard
+    /// match, and those of the arms before it do not). Given where the arms leave a drop flag
+    /// with different values, so that the flag's value after the `match` can be stated
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub taken: Option<Term>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -314,6 +319,10 @@ pub struct CallRec {
     /// closure expression (format 2.3)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub closure: Option<String>,
+    /// (format 2.5) For each argument (where any is one): the closure expression that it is,
+    /// or that the local it reads always holds (`local_closures`), by its id
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub arg_closures: Vec<Option<String>>,
     pub site: Site,
     /// The callee is the allocator runtime's code or `encapsulates` an allocator: each call is
     /// a source of the counted events
@@ -1022,6 +1031,18 @@ struct Exporter<'a> {
     impls: Vec<ImplRec>,
     ids: HashMap<Fun, String>,
     next_opaque: u64,
+    /// The drop flags (`resolution_inference`'s `drop_flag` locals) whose value at the current
+    /// point of the body being exported is known, as a boolean term
+    flags: HashMap<VarIdent, Term>,
+    /// The flag assignments (by address) that run only if a short-circuit operand runs: they
+    /// make the flag unknown
+    cond_assigns: HashSet<usize>,
+    /// What the `match`es passed so far tell about the variant of a local (by the local and
+    /// `Dt::variant`): `IsVariant` as a boolean term, where known
+    vfacts: HashMap<(VarIdent, String), Term>,
+    /// The locals whose variant is not tracked: those that a closure mentions (a call of the
+    /// closure may change them)
+    no_vfacts: HashSet<VarIdent>,
     closures: Vec<ClosureRec>,
     /// id of the function whose body is being exported
     cur: String,
@@ -1898,6 +1919,16 @@ impl<'a> Exporter<'a> {
     }
 
     fn term(&mut self, e: &Expr) -> Term {
+        if let Some(v) = var_ident(e).and_then(|x| self.flags.get(x)) {
+            return v.clone();
+        }
+        if let ExprX::UnaryOpr(UnaryOpr::IsVariant { datatype, variant }, e0) = &e.x {
+            if let Some(v) = var_ident(e0)
+                .and_then(|x| self.vfacts.get(&(x.clone(), variant_key(datatype, variant))))
+            {
+                return v.clone();
+            }
+        }
         match &e.x {
             ExprX::Const(Constant::Int(i)) => Term::Int(i.to_string()),
             ExprX::Const(Constant::Bool(b)) => Term::Bool(*b),
@@ -2190,8 +2221,17 @@ impl<'a> Exporter<'a> {
                 }
                 self.children(e, &skip, out);
                 let cond = self.term(cond);
+                let before = (self.flags.clone(), self.vfacts.clone());
                 let then = Box::new(self.body(then));
+                let after_then = self.take_known(before);
                 let els = els.as_ref().map(|els| Box::new(self.body(els)));
+                let after_els = self.take_known((HashMap::new(), HashMap::new()));
+                let known = match (diverges(&then), els.as_ref().is_some_and(|b| diverges(b))) {
+                    (true, false) => after_els,
+                    (false, true) => after_then,
+                    _ => self.merge_known(&[(cond.clone(), after_then)], after_els),
+                };
+                (self.flags, self.vfacts) = known;
                 out.push(Body::If { cond, then, els });
             }
             ExprX::Match(place, arms, _) => {
@@ -2204,10 +2244,76 @@ impl<'a> Exporter<'a> {
                 }
                 let skip: Vec<&Expr> = arms.iter().flat_map(|a| [&a.x.guard, &a.x.body]).collect();
                 self.children(e, &skip, out);
-                let arms = arms
-                    .iter()
-                    .map(|a| Arm { guard: self.term(&a.x.guard), body: self.body(&a.x.body) })
-                    .collect();
+                let before = (self.flags.clone(), self.vfacts.clone());
+                let root = place_local(place).filter(|x| !self.no_vfacts.contains(*x)).cloned();
+                // (the variants that an earlier arm without a guard takes whole)
+                let mut excluded: HashSet<String> = HashSet::new();
+                let mut done: Vec<(Arm, Known)> = Vec::new();
+                for a in arms.iter() {
+                    (self.flags, self.vfacts) = before.clone();
+                    let pv = pat_variants(&a.x.pattern);
+                    if let Some(x) = &root {
+                        self.arm_vfacts(x, pv.as_ref(), &excluded);
+                    }
+                    if let Some((dt, vs, true)) = &pv {
+                        if matches!(&a.x.guard.x, ExprX::Const(Constant::Bool(true))) {
+                            excluded.extend(vs.iter().map(|v| variant_key(dt, v)));
+                        }
+                    }
+                    let guard = self.term(&a.x.guard);
+                    let body = self.body(&a.x.body);
+                    let known = self.take_known((HashMap::new(), HashMap::new()));
+                    done.push((Arm { guard, body, taken: None }, known));
+                }
+                // where the arms that fall through leave some flag differently, its value
+                // after the `match` depends on the arm: the arms get conditions (`taken`), the
+                // first `n - 1` of them fresh ones that exclude each other in order
+                let live: Vec<usize> =
+                    (0..done.len()).filter(|i| !diverges(&done[*i].0.body)).collect();
+                let differ = live.windows(2).any(|w| done[w[0]].1 != done[w[1]].1);
+                if differ && done.len() > 1 {
+                    let mut earlier: Vec<Term> = Vec::new();
+                    let n = done.len();
+                    for (i, a) in arms.iter().enumerate() {
+                        let mut cs: Vec<Term> =
+                            earlier.iter().map(|t| Term::Not(Box::new(t.clone()))).collect();
+                        if i + 1 < n {
+                            let t = Term::Opaque {
+                                id: {
+                                    self.next_opaque += 1;
+                                    self.next_opaque - 1
+                                },
+                                free_vars: vec!["match_arm".to_string()],
+                                site: site_of(&a.x.body.span),
+                            };
+                            cs.push(t.clone());
+                            earlier.push(t);
+                        }
+                        done[i].0.taken =
+                            Some(if cs.len() == 1 { cs.pop().unwrap() } else { Term::And(cs) });
+                    }
+                }
+                let known = match live.split_last() {
+                    None => before,
+                    Some((last, rest)) => {
+                        let cases: Vec<(Term, Known)> = rest
+                            .iter()
+                            .map(|i| {
+                                (
+                                    done[*i].0.taken.clone().unwrap_or(Term::Bool(true)),
+                                    done[*i].1.clone(),
+                                )
+                            })
+                            .collect();
+                        if differ {
+                            self.merge_known(&cases, done[*last].1.clone())
+                        } else {
+                            done[*last].1.clone()
+                        }
+                    }
+                };
+                (self.flags, self.vfacts) = known;
+                let arms = done.into_iter().map(|(a, _)| a).collect();
                 out.push(Body::Match { arms });
             }
             ExprX::Loop { is_for_loop, label, cond, body, invs, decrease, .. } => {
@@ -2224,6 +2330,13 @@ impl<'a> Exporter<'a> {
                     }),
                     _ => None,
                 };
+                // a flag that the loop assigns has no known value in it (from the second
+                // iteration on) or after it
+                let assigned = flags_assigned_in(e);
+                for x in assigned.iter() {
+                    self.flags.remove(x);
+                }
+                self.vfacts.clear();
                 // the condition is evaluated on every iteration
                 let mut inner = Vec::new();
                 if let Some(cond) = cond {
@@ -2269,6 +2382,10 @@ impl<'a> Exporter<'a> {
                     exit_bounds: self.exit_bounds(invs),
                     body: Self::seq(inner),
                 })));
+                for x in assigned.iter() {
+                    self.flags.remove(x);
+                }
+                self.vfacts.clear();
             }
             ExprX::Call { target, args, .. } => {
                 self.children(e, &[], out);
@@ -2317,6 +2434,7 @@ impl<'a> Exporter<'a> {
                                 app_bounds: vec![],
                                 call_bounds: vec![],
                                 closure,
+                                arg_closures: vec![],
                                 site: site_of(&e.span),
                                 is_alloc_source: false,
                             }));
@@ -2348,6 +2466,11 @@ impl<'a> Exporter<'a> {
                                 }
                             }
                             let call_bounds = self.axiom_call_bounds(fun, typs);
+                            let mut arg_closures: Vec<Option<String>> =
+                                args.iter().map(|a| self.closure_arg(a)).collect();
+                            if arg_closures.iter().all(|c| c.is_none()) {
+                                arg_closures.clear();
+                            }
                             let args = args.iter().map(|a| self.arg(a)).collect();
                             out.push(Body::Call(CallRec {
                                 callee: Callee::Fun { id: self.fun_id(fun), resolved },
@@ -2357,6 +2480,7 @@ impl<'a> Exporter<'a> {
                                 app_bounds,
                                 call_bounds,
                                 closure: None,
+                                arg_closures,
                                 site: site_of(&e.span),
                                 is_alloc_source,
                             }));
@@ -2376,8 +2500,17 @@ impl<'a> Exporter<'a> {
                 });
                 self.rc_drop_charges(amount, "implicit_drop", out);
             }
-            ExprX::Assign { charge_drop, typ, .. } => {
+            _ if flag_assign(e).is_some() => {
+                let (x, b) = flag_assign(e).unwrap();
+                if self.cond_assigns.contains(&(Arc::as_ptr(e) as usize)) {
+                    self.flags.remove(x);
+                } else {
+                    self.flags.insert(x.clone(), Term::Bool(b));
+                }
+            }
+            ExprX::Assign { charge_drop, typ, place, .. } => {
                 self.children(e, &[], out);
+                self.forget_variants(place);
                 if *charge_drop {
                     out.push(Body::Charge {
                         label: "dealloc".to_string(),
@@ -2386,6 +2519,13 @@ impl<'a> Exporter<'a> {
                     });
                     self.rc_drop_charge(typ, None, "assign_drop", out);
                 }
+            }
+            ExprX::BorrowMut(place)
+            | ExprX::TwoPhaseBorrowMut(place)
+            | ExprX::BorrowMutTracked(place)
+            | ExprX::ImplicitReborrowOrSpecRead(place, ..) => {
+                self.children(e, &[], out);
+                self.forget_variants(place);
             }
             ExprX::Return(_) => {
                 self.children(e, &[], out);
@@ -2437,7 +2577,9 @@ impl<'a> Exporter<'a> {
                 for p in params_rec.iter().filter(|p| p.callable) {
                     self.callable.insert(p.name.clone());
                 }
+                let saved = (std::mem::take(&mut self.flags), std::mem::take(&mut self.vfacts));
                 let body = self.body(body);
+                (self.flags, self.vfacts) = saved;
                 self.callable = saved_callable;
                 self.closures.push(ClosureRec {
                     id: id.clone(),
@@ -2450,6 +2592,122 @@ impl<'a> Exporter<'a> {
                 out.push(Body::Closure(id));
             }
             _ => self.children(e, &[], out),
+        }
+    }
+
+    /// The known flags and variants now, which are replaced by `with`
+    fn take_known(&mut self, with: Known) -> Known {
+        let (f, v) = with;
+        (std::mem::replace(&mut self.flags, f), std::mem::replace(&mut self.vfacts, v))
+    }
+
+    /// What is known after one of several cases: `if c1 { s1 } else if c2 { s2 } .. else
+    /// { last }`. A value that one case knows and another does not is a fresh condition there.
+    fn merge_known(&mut self, cases: &[(Term, Known)], last: Known) -> Known {
+        fn merge<K: Clone + Eq + std::hash::Hash>(
+            cases: Vec<(&Term, &HashMap<K, Term>)>,
+            last: &HashMap<K, Term>,
+            fresh: &mut dyn FnMut() -> Term,
+        ) -> HashMap<K, Term> {
+            let mut keys: Vec<&K> = last.keys().collect();
+            for (_, s) in cases.iter() {
+                keys.extend(s.keys());
+            }
+            let mut out = HashMap::new();
+            for k in keys {
+                if out.contains_key(k) {
+                    continue;
+                }
+                let mut v = last.get(k).cloned().unwrap_or_else(|| fresh());
+                for (c, s) in cases.iter().rev() {
+                    let a = s.get(k).cloned().unwrap_or_else(|| fresh());
+                    v = bool_ite(c, &a, &v);
+                }
+                out.insert(k.clone(), v);
+            }
+            out
+        }
+        let next = &mut self.next_opaque;
+        let mut fresh = || {
+            *next += 1;
+            Term::Opaque {
+                id: *next - 1,
+                free_vars: vec!["unknown".to_string()],
+                site: Site { file: String::new(), line: 0, col: 0 },
+            }
+        };
+        let flags = merge(cases.iter().map(|(c, k)| (c, &k.0)).collect(), &last.0, &mut fresh);
+        let vfacts = merge(cases.iter().map(|(c, k)| (c, &k.1)).collect(), &last.1, &mut fresh);
+        (flags, vfacts)
+    }
+
+    /// The variant facts on `x` in a `match` arm whose pattern takes the variants `pv` (None:
+    /// any), after arms that take the `excluded` variants whole
+    fn arm_vfacts(
+        &mut self,
+        x: &VarIdent,
+        pv: Option<&(Dt, Vec<Ident>, bool)>,
+        excluded: &HashSet<String>,
+    ) {
+        self.vfacts.retain(|(y, _), _| y != x);
+        let dt = match (pv, excluded.iter().next()) {
+            (Some((dt, _, _)), _) => dt.clone(),
+            (None, Some(_)) => {
+                // (the datatype of the excluded variants: their key's prefix)
+                let Some(dt) = self
+                    .dts
+                    .keys()
+                    .find(|dt| excluded.iter().all(|k| k.starts_with(&format!("{:?}::", dt))))
+                else {
+                    return;
+                };
+                dt.clone()
+            }
+            (None, None) => return,
+        };
+        let Some(d) = self.dts.get(&dt) else { return };
+        let all: Vec<String> = d.x.variants.iter().map(|v| variant_key(&dt, &v.name)).collect();
+        let taken: Vec<String> = match pv {
+            Some((_, vs, _)) => vs.iter().map(|v| variant_key(&dt, v)).collect(),
+            None => all.clone(),
+        };
+        let possible: Vec<&String> =
+            all.iter().filter(|k| taken.contains(k) && !excluded.contains(*k)).collect();
+        for k in all.iter() {
+            let v = if !possible.contains(&k) {
+                Some(false)
+            } else if possible.len() == 1 {
+                Some(true)
+            } else {
+                None
+            };
+            if let Some(v) = v {
+                self.vfacts.insert((x.clone(), k.clone()), Term::Bool(v));
+            }
+        }
+    }
+
+    /// An assignment to, or a mutable borrow of, `place` (or of a part of it) may change the
+    /// variant of the local that it is part of. (Not of another local: a local whose variant a
+    /// `match` read cannot be changed through a mutable reference made before that read, since
+    /// the read would end that borrow; and a temporary is no local of the source.)
+    fn forget_variants(&mut self, place: &crate::ast::Place) {
+        use crate::ast::PlaceX;
+        let mut p = place;
+        loop {
+            match &p.x {
+                PlaceX::Local(x) => {
+                    self.vfacts.retain(|(y, _), _| y != x);
+                    return;
+                }
+                PlaceX::WithExpr(_, q)
+                | PlaceX::ModeUnwrap(q, _)
+                | PlaceX::Field(_, q)
+                | PlaceX::DerefMut(q)
+                | PlaceX::Index(q, ..)
+                | PlaceX::UserDefinedTypInvariantObligation(q, _) => p = q,
+                PlaceX::Temporary(_) => return,
+            }
         }
     }
 
@@ -2710,6 +2968,24 @@ impl<'a> Exporter<'a> {
         self.decreases_at_entry = found.into_iter().map(|(k, d)| (k, self.term(&d))).collect();
     }
 
+    /// The closure that the argument `a` is (a closure expression, or a local that always holds
+    /// one), by its id
+    fn closure_arg(&self, a: &Expr) -> Option<String> {
+        let mut e = strip_wrappers(a);
+        loop {
+            match &e.x {
+                ExprX::NonSpecClosure { proof_fn_modes: None, .. } => {
+                    return Some(self.closure_id(e));
+                }
+                ExprX::Block(ss, Some(t)) if ss.is_empty() => e = strip_wrappers(t),
+                _ => match expr_place(e).map(|p| &p.x) {
+                    Some(crate::ast::PlaceX::Temporary(t)) => e = strip_wrappers(t),
+                    _ => return var_ident(e).and_then(|x| self.local_closures.get(x).cloned()),
+                },
+            }
+        }
+    }
+
     fn arg(&mut self, a: &Expr) -> Arg {
         match var_name(a) {
             Some(x) if self.callable.contains(&x) => Arg::Graded(x),
@@ -2805,7 +3081,14 @@ impl<'a> Exporter<'a> {
             Some(b) if with_body && !skip_body => {
                 self.find_local_closures(b);
                 self.find_decreases_at_entry(b);
-                Some(self.body(b))
+                self.flags.clear();
+                self.vfacts.clear();
+                self.cond_assigns = cond_flag_assigns(b);
+                self.no_vfacts = closure_vars(b);
+                let body = self.body(b);
+                self.flags.clear();
+                self.vfacts.clear();
+                Some(body)
             }
             _ => None,
         };
@@ -2886,7 +3169,154 @@ fn is_structured(e: &Expr) -> bool {
             | ExprX::Return(..)
             | ExprX::BreakOrContinue { .. }
             | ExprX::NonSpecClosure { proof_fn_modes: None, .. }
+            | ExprX::Assign { .. }
+            | ExprX::BorrowMut(..)
+            | ExprX::TwoPhaseBorrowMut(..)
+            | ExprX::BorrowMutTracked(..)
+            | ExprX::ImplicitReborrowOrSpecRead(..)
     )
+}
+
+/// `drop_flag = b`, a drop flag update that `resolution_inference` inserts (`mk_flag_assign`)
+fn flag_assign(e: &Expr) -> Option<(&VarIdent, bool)> {
+    let ExprX::Assign { place, rhs, op: None, charge_drop: false, .. } = &e.x else {
+        return None;
+    };
+    let crate::ast::PlaceX::Local(x) = &place.x else { return None };
+    let ExprX::Const(Constant::Bool(b)) = &rhs.x else { return None };
+    (&*x.0 == "drop_flag" && matches!(x.1, crate::ast::VarIdentDisambiguate::ResInfTemp(_)))
+        .then_some((x, *b))
+}
+
+/// The drop flags that `e` assigns anywhere in it
+fn flags_assigned_in(e: &Expr) -> Vec<VarIdent> {
+    let mut out = Vec::new();
+    crate::ast_visitor::expr_visitor_walk(e, &mut |sub: &Expr| {
+        if let Some((x, _)) = flag_assign(sub) {
+            if !out.contains(x) {
+                out.push(x.clone());
+            }
+        }
+        VisitorControlFlow::Recurse
+    });
+    out
+}
+
+/// The flag assignments (by address) in `e` that run only if the second operand of a
+/// short-circuit operator (`&&`, `||`, `==>`) runs
+fn cond_flag_assigns(e: &Expr) -> HashSet<usize> {
+    let mut out = HashSet::new();
+    crate::ast_visitor::expr_visitor_walk(e, &mut |sub: &Expr| {
+        let rhs = match &sub.x {
+            ExprX::Logical(_, _, rhs) => Some(rhs),
+            _ => None,
+        };
+        if let Some(rhs) = rhs {
+            crate::ast_visitor::expr_visitor_walk(rhs, &mut |a: &Expr| {
+                if flag_assign(a).is_some() {
+                    out.insert(Arc::as_ptr(a) as usize);
+                }
+                VisitorControlFlow::Recurse
+            });
+        }
+        VisitorControlFlow::Recurse
+    });
+    out
+}
+
+/// Whether no path through `b` reaches its end (it ends in `return`, `break` or `continue`
+/// on every path); false where that is not seen
+fn diverges(b: &Body) -> bool {
+    match b {
+        Body::Return | Body::Break(_) | Body::Continue(_) => true,
+        Body::Seq(bs) => bs.iter().any(diverges),
+        Body::If { then, els: Some(els), .. } => diverges(then) && diverges(els),
+        Body::Match { arms } => !arms.is_empty() && arms.iter().all(|a| diverges(&a.body)),
+        _ => false,
+    }
+}
+
+/// `if c { a } else { b }` for booleans, simplified
+fn bool_ite(c: &Term, a: &Term, b: &Term) -> Term {
+    let not = |t: &Term| match t {
+        Term::Not(x) => (**x).clone(),
+        t => Term::Not(Box::new(t.clone())),
+    };
+    match (a, b) {
+        _ if a == b => a.clone(),
+        (Term::Bool(true), Term::Bool(false)) => c.clone(),
+        (Term::Bool(false), Term::Bool(true)) => not(c),
+        (Term::Bool(false), _) => Term::And(vec![not(c), b.clone()]),
+        (Term::Bool(true), _) => Term::Or(vec![c.clone(), b.clone()]),
+        (_, Term::Bool(false)) => Term::And(vec![c.clone(), a.clone()]),
+        (_, Term::Bool(true)) => Term::Or(vec![not(c), a.clone()]),
+        _ => Term::Or(vec![
+            Term::And(vec![c.clone(), a.clone()]),
+            Term::And(vec![not(c), b.clone()]),
+        ]),
+    }
+}
+
+/// The known drop flags and variant facts
+type Known = (HashMap<VarIdent, Term>, HashMap<(VarIdent, String), Term>);
+
+fn variant_key(dt: &Dt, variant: &Ident) -> String {
+    format!("{:?}::{}", dt, variant)
+}
+
+/// The local that a place is (not a part of one)
+fn place_local(place: &crate::ast::Place) -> Option<&VarIdent> {
+    use crate::ast::PlaceX;
+    match &place.x {
+        PlaceX::Local(x) => Some(x),
+        PlaceX::WithExpr(_, p) | PlaceX::ModeUnwrap(p, _) => place_local(p),
+        PlaceX::Field(_, p)
+        | PlaceX::DerefMut(p)
+        | PlaceX::Index(p, ..)
+        | PlaceX::UserDefinedTypInvariantObligation(p, _) => place_local(p).and(None),
+        PlaceX::Temporary(_) => None,
+    }
+}
+
+/// The variants that a pattern takes (all of one datatype), and whether it takes each of them
+/// whole (its fields match anything); None where it takes any value, or where that is not seen
+fn pat_variants(p: &crate::ast::Pattern) -> Option<(Dt, Vec<Ident>, bool)> {
+    use crate::ast::PatternX;
+    fn irrefutable(p: &crate::ast::Pattern) -> bool {
+        match &p.x {
+            PatternX::Wildcard | PatternX::Var(_) => true,
+            PatternX::Binding { sub_pat, .. } => irrefutable(sub_pat),
+            _ => false,
+        }
+    }
+    match &p.x {
+        PatternX::Constructor(dt, v, binders) => {
+            Some((dt.clone(), vec![v.clone()], binders.iter().all(|b| irrefutable(&b.a))))
+        }
+        PatternX::Or(a, b) => {
+            let (da, mut va, fa) = pat_variants(a)?;
+            let (db, vb, fb) = pat_variants(b)?;
+            if da != db {
+                return None;
+            }
+            va.extend(vb);
+            Some((da, va, fa && fb))
+        }
+        PatternX::Binding { sub_pat, .. } => pat_variants(sub_pat),
+        _ => None,
+    }
+}
+
+/// The locals that a closure in `e` mentions
+fn closure_vars(e: &Expr) -> HashSet<VarIdent> {
+    let mut out = HashSet::new();
+    crate::ast_visitor::expr_visitor_walk(e, &mut |sub: &Expr| {
+        if let ExprX::NonSpecClosure { body, .. } = &sub.x {
+            out.extend(var_idents_of(body));
+        }
+        VisitorControlFlow::Recurse
+    });
+    out
 }
 
 /// Export the exec functions (and trait method declarations) of `local` (the functions of the
@@ -2953,6 +3383,10 @@ pub fn export(merged: &Krate, local: &Krate, crate_name: &str, flags: Vec<String
         funs,
         ids,
         next_opaque: 0,
+        flags: HashMap::new(),
+        cond_assigns: HashSet::new(),
+        vfacts: HashMap::new(),
+        no_vfacts: HashSet::new(),
         closures: Vec::new(),
         cur: String::new(),
         callable: HashSet::new(),
