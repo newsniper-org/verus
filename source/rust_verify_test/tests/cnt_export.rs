@@ -110,7 +110,7 @@ fn cnt_export_contents_and_roundtrip() {
     assert_eq!(text, again);
 
     assert_eq!(ex.format, "verus-cnt-exchange");
-    assert_eq!(ex.version, "2.4");
+    assert_eq!(ex.version, "2.5");
     assert_eq!(
         ex.labels.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(),
         ["alloc", "dealloc", "stack", "rc_dup", "rc_drop", "arc_dup", "arc_drop"]
@@ -339,7 +339,7 @@ fn cnt_export_1_1_facts() {
     assert!(result.is_ok(), "verification failed: {:?}", result.err().map(|e| e.errors));
     let text = std::fs::read_to_string(&path).expect("the export was not written");
     let ex: Exchange = serde_json::from_str(&text).unwrap();
-    assert_eq!(ex.version, "2.4");
+    assert_eq!(ex.version, "2.5");
     // the implicit drop of `b`: drop_deallocations(b) is exactly 1 for a Box<u64>
     fn charges(b: &Body, out: &mut Vec<Term>) {
         match b {
@@ -599,7 +599,7 @@ fn cnt_export_method_and_call_bounds() {
     assert!(result.is_ok(), "verification failed: {:?}", result.err().map(|e| e.errors));
     let text = std::fs::read_to_string(&path).expect("the export was not written");
     let ex: Exchange = serde_json::from_str(&text).unwrap();
-    assert_eq!(ex.version, "2.4");
+    assert_eq!(ex.version, "2.5");
 
     let dup = find(&ex, "::dup");
     let mb = dup
@@ -698,7 +698,7 @@ fn cnt_export_local_closure_calls() {
     assert!(result.is_ok(), "verification failed: {:?}", result.err().map(|e| e.errors));
     let text = std::fs::read_to_string(&path).expect("the export was not written");
     let ex: Exchange = serde_json::from_str(&text).unwrap();
-    assert_eq!(ex.version, "2.4");
+    assert_eq!(ex.version, "2.5");
     fn local_call(b: &Body) -> Option<&CallRec> {
         match b {
             Body::Call(c) if matches!(c.callee, Callee::Local(_)) => Some(c),
@@ -1010,4 +1010,85 @@ fn cnt_export_vstd_cost_axioms() {
         "{:?}",
         bounds("::sort_any")
     );
+}
+
+// format 2.5: a drop flag's value is the path condition under which the value was not moved, a
+// `match` whose arms leave a flag differently gets arm conditions (`taken`), a variant test
+// on a scrutinee the arms decide is that arm's fact, and a closure argument is named
+// (`arg_closures`)
+#[test]
+fn cnt_export_drop_flags_and_closure_args() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.json");
+    let opt = format!("emit-cnt={}", path.display());
+    let code = verus_code_str! {
+        use vstd::prelude::*;
+
+        fn consume(b: Box<u64>) deallocates 1 {}
+
+        fn cond_move(b: Box<u64>, c: bool) -> (r: Option<Box<u64>>)
+            deallocates deallocates_when(1int, !c)
+        {
+            if c { Some(b) } else { None }
+        }
+
+        fn match_move(o: Option<Box<u64>>) deallocates 1 {
+            match o {
+                Some(b) => consume(b),
+                None => {}
+            }
+        }
+
+        enum E { A(Box<u64>), B(Box<u64>), C }
+        fn take(e: E) -> (r: Option<Box<u64>>) deallocates 0 {
+            match e {
+                E::A(x) | E::B(x) => Some(x),
+                E::C => None,
+            }
+        }
+
+        fn b3(o: Option<u64>) -> (r: u64) deallocates 0 {
+            o.unwrap_or_else(|| -> (y: u64) deallocates 0 { 0 })
+        }
+
+        fn id(x: u64) -> (y: u64) deallocates 0 { x }
+        fn fn_item(o: Option<u64>) -> (r: Option<u64>) deallocates 0 { o.map(id) }
+    };
+    let result = verify_one_file(
+        "cnt_export_drop_flags_and_closure_args",
+        code.to_string(),
+        &["-V alloc-check", &opt],
+    );
+    assert!(result.is_ok(), "verification failed: {:?}", result.err().map(|e| e.errors));
+    let text = std::fs::read_to_string(&path).expect("the export was not written");
+    let ex: Exchange = serde_json::from_str(&text).expect("the export does not parse");
+    assert_eq!(ex.version, "2.5");
+    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let body = |name: &str| {
+        let f = v["functions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["id"].as_str().is_some_and(|s| s.ends_with(name)))
+            .unwrap();
+        serde_json::to_string(&f["body"]).unwrap()
+    };
+    // no drop flag is left opaque, and the flag of `b` is `!c`
+    for f in ["::cond_move", "::match_move", "::take"] {
+        assert!(!body(f).contains("\"drop_flag\""), "{f}: {}", body(f));
+    }
+    assert!(body("::cond_move").contains(r#"{"ite":[{"not":{"var":"c"}},{"app""#));
+    // the arms of the `match`es that move get conditions
+    for f in ["::match_move", "::take"] {
+        assert!(body(f).contains("\"taken\""), "{f}: {}", body(f));
+    }
+    // in `take`, the variant tests of the drops after the match are decided by the arms: `e`
+    // is opaque only as the argument of the two `drop_deallocations`
+    let t = body("::take");
+    assert_eq!(t.matches("\"free_vars\":[\"e\"]").count(), 2, "{t}");
+    assert_eq!(t.matches("drop_deallocations").count(), 2, "{t}");
+    // the closure passed to `unwrap_or_else`
+    assert!(body("::b3").contains("\"arg_closures\":[null,\""), "{}", body("::b3"));
+    // a function item argument
+    assert!(body("::fn_item").contains("\"arg_closures\":[null,\"fn:"), "{}", body("::fn_item"));
 }
