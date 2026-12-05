@@ -919,3 +919,95 @@ fn cnt_export_loop_exit_bounds() {
         ])
     );
 }
+
+// bounds from vstd's axioms at a call: `iter_next_cost::<Range<u8>>` is 0 (its axiom needs
+// `u8: Step`, which vstd's `impl StepSpec for u8` shows), `hash_lookup_cost` (an axiom with
+// two parameters) is 0, `seq_contains_allocates::<T>` is 0 for `T: FipPartialEq` (each `eq`
+// counts 0) and `ord_is_fbip::<T>()` holds for `T: FipOrd`; none of these for a plain
+// `T: PartialEq` / `T: Ord`
+#[test]
+fn cnt_export_vstd_cost_axioms() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.json");
+    let opt = format!("emit-cnt={}", path.display());
+    let code = verus_code_str! {
+        use vstd::prelude::*;
+        use std::collections::HashMap;
+        use vstd::alloc_check::{FipOrd, FipPartialEq};
+
+        fn next(r: &mut core::ops::Range<u8>) allocates 0 {
+            broadcast use vstd::std_specs::range::group_range_axioms;
+            let _x = r.next();
+        }
+
+        fn lookup(m: &HashMap<u64, u64>, k: &u64) -> bool allocates 0 {
+            broadcast use vstd::std_specs::hash::group_hash_axioms;
+            m.contains_key(k)
+        }
+
+        #[verifier::fip]
+        fn has<T: FipPartialEq>(s: &[T], x: &T) -> bool {
+            s.contains(x)
+        }
+
+        fn has_any<T: PartialEq>(s: &[T], x: &T) -> bool {
+            s.contains(x)
+        }
+
+        #[verifier::fip]
+        fn sort_it<T: FipOrd>(v: &mut [T])
+            requires vstd::laws_cmp::obeys_cmp::<T>(),
+        {
+            v.sort_unstable();
+        }
+
+        fn sort_any<T: Ord>(v: &mut [T])
+            requires vstd::laws_cmp::obeys_cmp::<T>(),
+        {
+            v.sort_unstable();
+        }
+    };
+    let result =
+        verify_one_file("cnt_export_vstd_cost_axioms", code.to_string(), &["-V alloc-check", &opt]);
+    assert!(result.is_ok(), "verification failed: {:?}", result.err().map(|e| e.errors));
+    let text = std::fs::read_to_string(&path).expect("the export was not written");
+    let ex: Exchange = serde_json::from_str(&text).unwrap();
+    fn first_call(b: &Body) -> Option<&CallRec> {
+        match b {
+            Body::Call(c) => Some(c),
+            Body::Seq(bs) => bs.iter().find_map(first_call),
+            _ => None,
+        }
+    }
+    let bounds = |name: &str| -> Vec<(String, Vec<String>, Option<String>, Option<String>)> {
+        let c = first_call(find(&ex, name).body.as_ref().unwrap()).unwrap();
+        c.app_bounds
+            .iter()
+            .map(|b| {
+                let f = b.fun.rsplit("::").next().unwrap().to_string();
+                (f, b.typ_args.clone(), b.bound.lo.clone(), b.bound.hi.clone())
+            })
+            .collect()
+    };
+    let has = |name: &str, f: &str, lo: &str, hi: &str| {
+        bounds(name)
+            .iter()
+            .any(|b| b.0 == f && b.2.as_deref() == Some(lo) && b.3.as_deref() == Some(hi))
+    };
+    assert!(has("::next", "iter_next_cost", "0", "0"), "{:?}", bounds("::next"));
+    assert!(has("::lookup", "hash_lookup_cost", "0", "0"), "{:?}", bounds("::lookup"));
+    assert!(has("::has", "seq_contains_allocates", "0", "0"), "{:?}", bounds("::has"));
+    assert!(has("::sort_it", "ord_is_fbip", "1", "1"), "{:?}", bounds("::sort_it"));
+    assert!(
+        !bounds("::has_any")
+            .iter()
+            .any(|b| b.0 == "seq_contains_allocates" || b.0 == "partial_eq_is_fip"),
+        "{:?}",
+        bounds("::has_any")
+    );
+    assert!(
+        !bounds("::sort_any").iter().any(|b| b.0 == "ord_is_fbip" || b.0 == "ord_is_fip"),
+        "{:?}",
+        bounds("::sort_any")
+    );
+}
