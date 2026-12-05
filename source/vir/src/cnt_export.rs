@@ -793,6 +793,7 @@ struct ImplRec {
 }
 
 const COPY: &str = "core::marker::Copy";
+const CLONE_CLONE: &str = "core::clone::Clone::clone";
 const NO_DEALLOC_DROP: &str = "vstd::alloc_check::NoDeallocDrop";
 
 fn has_typ_param(t: &Typ) -> bool {
@@ -872,6 +873,15 @@ struct AxiomCallBound<'a> {
 }
 
 /// The `AxiomCallBound`s of the broadcast axioms among `functions`
+/// `seq_clone_allocates` and `seq_clone_deallocations` (vstd/std_specs/clone.rs): their label
+fn seq_clone_label(f: &Fun) -> Option<&'static str> {
+    match fun_as_friendly_rust_name(f).as_str() {
+        "vstd::std_specs::clone::seq_clone_allocates" => Some("alloc"),
+        "vstd::std_specs::clone::seq_clone_deallocations" => Some("dealloc"),
+        _ => None,
+    }
+}
+
 fn nonneg_typ(t: &Typ) -> bool {
     use crate::ast::IntRange;
     match &**t {
@@ -1271,11 +1281,58 @@ impl<'a> Exporter<'a> {
                     }
                     // axiom_drop_deallocations_string: <= 1
                     ("alloc::string::String", 0) => Some((0, Some(1))),
+                    // axiom_drop_deallocations_vec (vstd/std_specs/vec.rs): for an allocator whose
+                    // drop cannot deallocate, seq_drop_deallocations(v@) + (1 if it has a
+                    // buffer, else 0); lemma_seq_drop_deallocations_no_dealloc: the first is 0 for
+                    // elements whose drop cannot deallocate
+                    ("alloc::vec::Vec", 2)
+                        if self.no_dealloc(&args[1]) && self.no_dealloc(&args[0]) =>
+                    {
+                        Some((0, Some(1)))
+                    }
                     _ => None,
                 }
             }
             _ => None,
         }
+    }
+
+    /// Whether every call of `<t as Clone>::clone` counts 0 for `label` ("alloc" or "dealloc"):
+    /// the `Clone` impl for `t` (an impl whose bounds hold, without `requires`) states `allocates
+    /// 0` (`deallocates 0`), or a vstd axiom bounds the call by 0 (`axiom_fbip_clone`)
+    fn clone_counts_zero(&mut self, t: &Typ, label: &str) -> bool {
+        let funs: Vec<&'a Function> = self.funs.values().copied().collect();
+        for f in funs {
+            let FunctionKind::TraitMethodImpl { method, trait_typ_args, .. } = &f.x.kind else {
+                continue;
+            };
+            if fun_as_friendly_rust_name(method) != CLONE_CLONE || trait_typ_args.is_empty() {
+                continue;
+            }
+            let mut map = HashMap::new();
+            if !match_typ(&trait_typ_args[0], t, &f.x.typ_params, &mut map)
+                || !f.x.typ_params.iter().all(|p| map.contains_key(p))
+                || !self.bounds_hold(&f.x.typ_bounds, &map)
+                || !f.x.require.is_empty()
+            {
+                continue;
+            }
+            let spec = if label == "alloc" { &f.x.allocates } else { &f.x.deallocations };
+            if spec.as_ref().and_then(const_int_expr) == Some(0) {
+                return true;
+            }
+        }
+        let clone = self.axioms.iter().find_map(|a| {
+            (fun_as_friendly_rust_name(&a.fun) == CLONE_CLONE).then(|| a.fun.clone())
+        });
+        if let Some(clone) = clone {
+            let typs: Typs = Arc::new(vec![t.clone()]);
+            return self
+                .axiom_call_bounds(&clone, &typs)
+                .iter()
+                .any(|b| b.label == label && b.hi == zero());
+        }
+        false
     }
 
     /// Bounds on the spec function `g(v)` for a `v` of type `t`
@@ -1301,7 +1358,7 @@ impl<'a> Exporter<'a> {
     /// The bounds of the one-argument spec applications in `callee`'s bounds and `requires`
     /// whose type arguments mention its type parameters, at a call with the type arguments
     /// `typs` (the application's identity is its function and type arguments, as text)
-    fn instance_bounds(&self, callee: &Function, typs: &Typs) -> Vec<AppBound> {
+    fn instance_bounds(&mut self, callee: &Function, typs: &Typs) -> Vec<AppBound> {
         let x = &callee.x;
         if typs.is_empty() || x.typ_params.len() != typs.len() {
             return vec![];
@@ -1309,30 +1366,41 @@ impl<'a> Exporter<'a> {
         let map: HashMap<Ident, Typ> =
             x.typ_params.iter().cloned().zip(typs.iter().cloned()).collect();
         let mut out: Vec<AppBound> = Vec::new();
+        // (the applications first: the bounds need `&mut self`)
+        let mut apps: Vec<(Fun, Typs, Option<Typ>)> = Vec::new();
         let exprs = x.allocates.iter().chain(x.deallocations.iter()).chain(x.require.iter());
         for e in exprs {
             crate::ast_visitor::expr_visitor_walk(e, &mut |e: &Expr| {
                 if let ExprX::Call { target: CallTarget::Fun(_, g, gtyps, ..), args, .. } = &e.x {
                     let spec = self.funs.get(g).is_some_and(|f| f.x.mode == Mode::Spec);
-                    if spec && args.len() == 1 && gtyps.iter().any(has_typ_param) {
-                        let t = subst_typ(&args[0].typ, &map);
-                        if let Some(bound) = self.value_bound(g, &t) {
-                            let b = AppBound {
-                                fun: self.fun_id(g),
-                                typ_args: gtyps
-                                    .iter()
-                                    .map(|t| typ_str(&subst_typ(t, &map)))
-                                    .collect(),
-                                bound,
-                            };
-                            if !out.contains(&b) {
-                                out.push(b);
-                            }
-                        }
+                    if spec && gtyps.iter().any(has_typ_param) {
+                        let arg = (args.len() == 1).then(|| subst_typ(&args[0].typ, &map));
+                        let gtyps: Typs =
+                            Arc::new(gtyps.iter().map(|t| subst_typ(t, &map)).collect());
+                        apps.push((g.clone(), gtyps, arg));
                     }
                 }
                 VisitorControlFlow::Recurse
             });
+        }
+        for (g, gtyps, arg) in apps {
+            let bound = match (seq_clone_label(&g), arg) {
+                (Some(label), _) if gtyps.len() == 1 => self
+                    .clone_counts_zero(&gtyps[0], label)
+                    .then(|| ValueBound { lo: Some("0".into()), hi: Some("0".into()) }),
+                (_, Some(t)) => self.value_bound(&g, &t),
+                _ => None,
+            };
+            if let Some(bound) = bound {
+                let b = AppBound {
+                    fun: self.fun_id(&g),
+                    typ_args: gtyps.iter().map(typ_str).collect(),
+                    bound,
+                };
+                if !out.contains(&b) {
+                    out.push(b);
+                }
+            }
         }
         out
     }
@@ -1858,6 +1926,13 @@ impl<'a> Exporter<'a> {
                 self.apps.insert(fun_id.clone(), fun.clone());
                 let mut bound =
                     if args.len() == 1 { self.value_bound(fun, &args[0].typ) } else { None };
+                // vstd/std_specs/clone.rs, lemma_seq_clone_allocates_zero and
+                // lemma_seq_clone_deallocations_zero: 0 when every clone of an element counts 0
+                if let (Some(label), 1) = (seq_clone_label(fun), typs.len()) {
+                    if self.clone_counts_zero(&typs[0], label) {
+                        bound = Some(ValueBound { lo: Some("0".into()), hi: Some("0".into()) });
+                    }
+                }
                 // a value of an unsigned type (`nat`, `u64`, ..) is never negative
                 if nonneg_typ(&e.typ) {
                     match &mut bound {

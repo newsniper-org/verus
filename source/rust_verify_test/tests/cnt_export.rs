@@ -773,3 +773,67 @@ fn cnt_export_decreases_bounds_iterations() {
     let l = the_loop(find(&ex, "::touched").body.as_ref().unwrap()).unwrap();
     assert_eq!(l.iters, None);
 }
+
+// `seq_clone_allocates::<T>` is 0 where `T`'s `Clone` impl allocates 0 (vstd's
+// `lemma_seq_clone_allocates_zero`), also at a call's type arguments (`app_bounds`); dropping a
+// `Vec` of elements whose drop cannot deallocate deallocates at most 1
+#[test]
+fn cnt_export_seq_clone_and_vec_drop_bounds() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.json");
+    let opt = format!("emit-cnt={}", path.display());
+    let code = verus_code_str! {
+        use vstd::prelude::*;
+
+        fn copy(v: &Vec<u8>) -> (r: Vec<u8>)
+            allocates 1
+        {
+            v.clone()
+        }
+
+        fn drop_it(v: Vec<u8>) deallocates 1 {
+        }
+    };
+    let result =
+        verify_one_file("cnt_export_seq_clone", code.to_string(), &["-V alloc-check", &opt]);
+    assert!(result.is_ok(), "verification failed: {:?}", result.err().map(|e| e.errors));
+    let text = std::fs::read_to_string(&path).expect("the export was not written");
+    let ex: Exchange = serde_json::from_str(&text).unwrap();
+    fn first_call(b: &Body) -> Option<&CallRec> {
+        match b {
+            Body::Call(c) => Some(c),
+            Body::Seq(bs) => bs.iter().find_map(first_call),
+            _ => None,
+        }
+    }
+    let c = first_call(find(&ex, "::copy").body.as_ref().unwrap()).unwrap();
+    let b = c
+        .app_bounds
+        .iter()
+        .find(|b| b.fun.ends_with("seq_clone_allocates") && b.typ_args == ["u8"])
+        .unwrap_or_else(|| panic!("{:?}", c.app_bounds));
+    assert_eq!((b.bound.lo.as_deref(), b.bound.hi.as_deref()), (Some("0"), Some("0")));
+    // the drop charge of `v`: `drop_deallocations::<Vec<u8>>(v)` in [0, 1]
+    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+    fn find_app<'a>(v: &'a serde_json::Value, f: &str) -> Option<&'a serde_json::Value> {
+        match v {
+            serde_json::Value::Object(m) => {
+                if let Some(a) = m.get("app") {
+                    if a["fun"].as_str().is_some_and(|s| s.ends_with(f)) {
+                        return Some(a);
+                    }
+                }
+                m.values().find_map(|x| find_app(x, f))
+            }
+            serde_json::Value::Array(a) => a.iter().find_map(|x| find_app(x, f)),
+            _ => None,
+        }
+    }
+    let drop_it = v["functions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["id"].as_str().is_some_and(|s| s.ends_with("::drop_it")));
+    let app = find_app(&drop_it.unwrap()["body"], "drop_deallocations").unwrap();
+    assert_eq!(app["bound"], serde_json::json!({ "lo": "0", "hi": "1" }), "{}", text);
+}
