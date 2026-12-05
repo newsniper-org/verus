@@ -711,6 +711,11 @@ fn axiom_facts(f: &Function) -> Vec<AxiomFact> {
     };
     let mut cs: Vec<&Expr> = Vec::new();
     for e in x.ensure.0.iter() {
+        // (the body of `#![trigger ..]`)
+        let e = match &strip_wrappers(e).x {
+            ExprX::WithTriggers { body, .. } => body,
+            _ => e,
+        };
         conjuncts(e, &mut cs);
     }
     // `g::<typs>()`, a call without arguments
@@ -741,6 +746,27 @@ fn axiom_facts(f: &Function) -> Vec<AxiomFact> {
         if x.params.is_empty() {
             if let Some((fun, typ_args, holds)) = nullary_prop(ens) {
                 kinds.push(FactKind::Prop { fun, typ_args, holds });
+                continue;
+            }
+            // `a == b == .. == c` (chained equalities): each application is the constant, or
+            // they are all equal
+            if let ExprX::Multi(crate::ast::MultiOp::Chained(ops), es) = &ens.x {
+                if ops.iter().all(|o| matches!(o, crate::ast::ChainedOp::MultiEq)) {
+                    let c = es.iter().find_map(|e| const_int_expr(e));
+                    let apps: Vec<(Fun, Typs)> = es.iter().filter_map(|e| nullary_app(e)).collect();
+                    match c {
+                        Some(c) => {
+                            for (fun, typ_args) in apps {
+                                kinds.push(FactKind::Value { fun, typ_args, lo: Some(c), hi: Some(c) });
+                            }
+                        }
+                        None => {
+                            for w in apps.windows(2) {
+                                eqs.push((w[0].clone(), w[1].clone()));
+                            }
+                        }
+                    }
+                }
                 continue;
             }
             let ExprX::Binary(op, lhs, rhs) = &ens.x else { continue };
@@ -1064,16 +1090,8 @@ fn axiom_call_bounds<'a>(functions: &'a [Function]) -> Vec<AxiomCallBound<'a>> {
                 _ => continue,
             };
             let [g, tuple] = &args[..] else { continue };
-            // a function by name (`T::clone`), or (format 2.6) a function-typed parameter, as
-            // `param:` and its name
-            let (fun_id, typ_args) = match &*crate::ast_util::undecorate_typ(&g.typ) {
-                TypX::FnDef(fun, typs, _) => {
-                    (self.fun_id(fun), typs.iter().map(typ_str).collect())
-                }
-                _ => match var_name(g) {
-                    Some(x) if self.params.contains(&x) => (format!("param:{x}"), vec![]),
-                    _ => continue,
-                },
+            let TypX::FnDef(fun, typs, _) = &*crate::ast_util::undecorate_typ(&g.typ) else {
+                continue;
             };
             let ExprX::Ctor(Dt::Tuple(_), _, fields, None) = &strip_wrappers(tuple).x else {
                 continue;
@@ -1900,8 +1918,16 @@ impl<'a> Exporter<'a> {
                 _ => continue,
             };
             let [g, tuple] = &args[..] else { continue };
-            let TypX::FnDef(fun, typs, _) = &*crate::ast_util::undecorate_typ(&g.typ) else {
-                continue;
+            // a function by name (`T::clone`), or (format 2.6) a function-typed parameter, as
+            // `param:` and its name
+            let (fun_id, typ_args) = match &*crate::ast_util::undecorate_typ(&g.typ) {
+                TypX::FnDef(fun, typs, _) => {
+                    (self.fun_id(fun), typs.iter().map(typ_str).collect())
+                }
+                _ => match var_name(g) {
+                    Some(x) if self.params.contains(&x) => (format!("param:{x}"), vec![]),
+                    _ => continue,
+                },
             };
             // the arguments are the quantified variables, in order
             let ExprX::Ctor(Dt::Tuple(_), _, fields, None) = &strip_wrappers(tuple).x else {
