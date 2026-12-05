@@ -1050,6 +1050,9 @@ fn cnt_export_drop_flags_and_closure_args() {
         fn b3(o: Option<u64>) -> (r: u64) deallocates 0 {
             o.unwrap_or_else(|| -> (y: u64) deallocates 0 { 0 })
         }
+
+        fn id(x: u64) -> (y: u64) deallocates 0 { x }
+        fn fn_item(o: Option<u64>) -> (r: Option<u64>) deallocates 0 { o.map(id) }
     };
     let result = verify_one_file(
         "cnt_export_drop_flags_and_closure_args",
@@ -1086,4 +1089,6 @@ fn cnt_export_drop_flags_and_closure_args() {
     assert_eq!(t.matches("drop_deallocations").count(), 2, "{t}");
     // the closure passed to `unwrap_or_else`
     assert!(body("::b3").contains("\"arg_closures\":[null,\""), "{}", body("::b3"));
+    // a function item argument
+    assert!(body("::fn_item").contains("\"arg_closures\":[null,\"fn:"), "{}", body("::fn_item"));
 }

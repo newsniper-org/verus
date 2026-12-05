@@ -320,7 +320,8 @@ pub struct CallRec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub closure: Option<String>,
     /// (format 2.5) For each argument (where any is one): the closure expression that it is,
-    /// or that the local it reads always holds (`local_closures`), by its id
+    /// or that the local it reads always holds (`local_closures`), by its id; or the function
+    /// item that it is, as `fn:` and the function's id
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub arg_closures: Vec<Option<String>>,
     pub site: Site,
@@ -641,6 +642,7 @@ fn mentions_counter(e: &Expr) -> bool {
 }
 
 const DROP_DEALLOCATIONS: &str = "vstd::alloc_check::drop_deallocations";
+const DROP_MAY_DEALLOCATE: &str = "vstd::alloc_check::drop_may_deallocate";
 
 /// A fact that a broadcast axiom states about a spec function, for type arguments: an integer
 /// `g::<..>(x1, .., xn) == c` (or `<=`, `>=`) for an axiom whose parameters are those
@@ -1015,6 +1017,9 @@ struct Exporter<'a> {
     copy_closures: HashSet<usize>,
     /// the trait bounds of the function being exported: (trait name, type arguments)
     cur_bounds: Vec<(String, Typs)>,
+    /// the types `T` whose drops the function being exported requires not to deallocate
+    /// (`!drop_may_deallocate::<T>()`)
+    cur_no_dealloc: Vec<Typ>,
     /// `for` loops over integer ranges in the current body: the iterator variable
     /// (`VERUS_iter`, which the loop's `match` scrutinizes) to the range's (start, end)
     for_ranges: HashMap<VarIdent, (Term, Term)>,
@@ -1282,6 +1287,8 @@ impl<'a> Exporter<'a> {
             // primitive integers, bool, char and floats are `Copy`; so are shared references and
             // raw pointers
             TypX::Int(_) | TypX::Bool | TypX::Float(_) => true,
+            // the function requires `!drop_may_deallocate::<T>()`
+            _ if self.cur_no_dealloc.iter().any(|u| crate::ast_util::types_equal(u, t)) => true,
             TypX::Decorate(TypDecoration::Ref | TypDecoration::ConstPtr, _, _) => true,
             TypX::Primitive(Primitive::Ptr | Primitive::Global, _) => true,
             // `()` is `NoDeallocDrop` (vstd/alloc_check.rs)
@@ -1928,6 +1935,21 @@ impl<'a> Exporter<'a> {
             {
                 return v.clone();
             }
+            // `e0 is V`: the application `is_variant::<Dt::V>(e0)`, so that two tests of the same
+            // value agree; of a datatype with two variants, the second is the negation of the
+            // first (`is_some(o)` and `is_none(o)` are each other's negation)
+            let variants = self.dts.get(datatype).map(|d| d.x.variants.clone());
+            let (v, negate) = match variants.as_deref().map(|v| v.as_slice()) {
+                Some([v0, v1]) if &v1.name == variant => (v0.name.clone(), true),
+                _ => (variant.clone(), false),
+            };
+            let app = Term::App {
+                fun: IS_VARIANT.to_string(),
+                args: vec![self.term(e0)],
+                typ_args: vec![variant_key(datatype, &v)],
+                bound: None,
+            };
+            return if negate { Term::Not(Box::new(app)) } else { app };
         }
         match &e.x {
             ExprX::Const(Constant::Int(i)) => Term::Int(i.to_string()),
@@ -2977,6 +2999,8 @@ impl<'a> Exporter<'a> {
                 ExprX::NonSpecClosure { proof_fn_modes: None, .. } => {
                     return Some(self.closure_id(e));
                 }
+                // a function item (`o.map(f)`): `fn:` and its id
+                ExprX::ExecFnByName(fun) => return Some(format!("fn:{}", self.fun_id(fun))),
                 ExprX::Block(ss, Some(t)) if ss.is_empty() => e = strip_wrappers(t),
                 _ => match expr_place(e).map(|p| &p.x) {
                     Some(crate::ast::PlaceX::Temporary(t)) => e = strip_wrappers(t),
@@ -3036,6 +3060,23 @@ impl<'a> Exporter<'a> {
             })
             .collect();
         self.close_bounds_under_supertraits();
+        self.cur_no_dealloc = {
+            let mut cs = Vec::new();
+            for e in x.require.iter() {
+                conjuncts(e, &mut cs);
+            }
+            cs.into_iter()
+                .filter_map(|c| match nullary_prop(c) {
+                    Some((g, typs, false))
+                        if fun_as_friendly_rust_name(&g) == DROP_MAY_DEALLOCATE
+                            && typs.len() == 1 =>
+                    {
+                        Some(typs[0].clone())
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
         self.params = params.iter().map(|p| p.name.clone()).collect();
         self.callable = params.iter().filter(|p| p.callable).map(|p| p.name.clone()).collect();
         // locals called as function values are callable too
@@ -3257,6 +3298,9 @@ fn bool_ite(c: &Term, a: &Term, b: &Term) -> Term {
     }
 }
 
+/// The function of `IsVariant` terms (its type argument is `Dt::variant`)
+pub const IS_VARIANT: &str = "is_variant";
+
 /// The known drop flags and variant facts
 type Known = (HashMap<VarIdent, Term>, HashMap<(VarIdent, String), Term>);
 
@@ -3380,6 +3424,7 @@ pub fn export(merged: &Krate, local: &Krate, crate_name: &str, flags: Vec<String
         dts: merged.datatypes.iter().map(|d| (d.x.name.clone(), d)).collect(),
         copy_closures,
         cur_bounds: Vec::new(),
+        cur_no_dealloc: Vec::new(),
         funs,
         ids,
         next_opaque: 0,
@@ -3466,6 +3511,7 @@ pub fn export(merged: &Krate, local: &Krate, crate_name: &str, flags: Vec<String
             }
             ex.stable = None;
             ex.cur_bounds = Vec::new();
+            ex.cur_no_dealloc = Vec::new();
             let generic = mentions_typ_param(body);
             let body = ex.term(body);
             let params = f.x.params.iter().map(|p| p.x.name.0.to_string()).collect();
