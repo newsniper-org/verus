@@ -28,11 +28,12 @@ vargo build --release
     first of `z3-musl-{snmalloc,rpmalloc,scudo,mallocng}[.xz]` in `/mnt/project-files` whose
     decompressed binary has one of the sha256 checksums it lists (the checksums are of the binaries,
     not of the `.xz` files).
-  - Locally, `source/tools/get-z3.sh` downloads Z3's nightly, fails if the binary does not run (glibc
-    older than 2.43), and warns when its build differs from the tested one. The nightly moves every
-    day; the tested build is the one from commit 433f6dc.
+  - 5.4.2 was never released: Z3 released 5.5.0 on 2026-12-05 and its nightly moved to 5.5.x, so
+    `source/tools/get-z3.sh` (which downloads the 5.4.2 nightly) no longer finds it. The tested
+    build is the one from commit 433f6dc.
   - `source/tools/build-z3.sh` builds that commit from source (git, cmake, ninja; about 13 minutes
-    on 4 cores) and puts it at `source/z3`. CI's `z3` job does this once (cached) for the Linux jobs.
+    on 4 cores) and puts it at `source/z3` (`z3.exe` on Windows; `Z3_CMAKE_GENERATOR` picks another
+    CMake generator). CI's `z3` job does this once per platform (Linux, macOS x86_64, Windows; cached).
 - vargo copies `VERUS_Z3_PATH` into `source/target-verus/release/z3`, which later runs use. After
   a run with another Z3, put the right binary back, and check it by size or checksum: a wrapper
   or another build can report the same version (the musl build prints no build hashcode at all).
