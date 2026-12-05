@@ -110,7 +110,7 @@ fn cnt_export_contents_and_roundtrip() {
     assert_eq!(text, again);
 
     assert_eq!(ex.format, "verus-cnt-exchange");
-    assert_eq!(ex.version, "2.3");
+    assert_eq!(ex.version, "2.4");
     assert_eq!(
         ex.labels.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(),
         ["alloc", "dealloc", "stack", "rc_dup", "rc_drop", "arc_dup", "arc_drop"]
@@ -339,7 +339,7 @@ fn cnt_export_1_1_facts() {
     assert!(result.is_ok(), "verification failed: {:?}", result.err().map(|e| e.errors));
     let text = std::fs::read_to_string(&path).expect("the export was not written");
     let ex: Exchange = serde_json::from_str(&text).unwrap();
-    assert_eq!(ex.version, "2.3");
+    assert_eq!(ex.version, "2.4");
     // the implicit drop of `b`: drop_deallocations(b) is exactly 1 for a Box<u64>
     fn charges(b: &Body, out: &mut Vec<Term>) {
         match b {
@@ -599,7 +599,7 @@ fn cnt_export_method_and_call_bounds() {
     assert!(result.is_ok(), "verification failed: {:?}", result.err().map(|e| e.errors));
     let text = std::fs::read_to_string(&path).expect("the export was not written");
     let ex: Exchange = serde_json::from_str(&text).unwrap();
-    assert_eq!(ex.version, "2.3");
+    assert_eq!(ex.version, "2.4");
 
     let dup = find(&ex, "::dup");
     let mb = dup
@@ -698,7 +698,7 @@ fn cnt_export_local_closure_calls() {
     assert!(result.is_ok(), "verification failed: {:?}", result.err().map(|e| e.errors));
     let text = std::fs::read_to_string(&path).expect("the export was not written");
     let ex: Exchange = serde_json::from_str(&text).unwrap();
-    assert_eq!(ex.version, "2.3");
+    assert_eq!(ex.version, "2.4");
     fn local_call(b: &Body) -> Option<&CallRec> {
         match b {
             Body::Call(c) if matches!(c.callee, Callee::Local(_)) => Some(c),
@@ -836,4 +836,178 @@ fn cnt_export_seq_clone_and_vec_drop_bounds() {
         .find(|f| f["id"].as_str().is_some_and(|s| s.ends_with("::drop_it")));
     let app = find_app(&drop_it.unwrap()["body"], "drop_deallocations").unwrap();
     assert_eq!(app["bound"], serde_json::json!({ "lo": "0", "hi": "1" }), "{}", text);
+}
+
+// a loop's `invariant` / `ensures` bounds on the counters where it exits (`exit_bounds`): a
+// local's own bound is substituted (`deallocated() <= i`, `i <= n`), a `for` loop's wrapped
+// invariant is read, and `invariant_except_break` is not used
+#[test]
+fn cnt_export_loop_exit_bounds() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.json");
+    let opt = format!("emit-cnt={}", path.display());
+    let code = verus_code_str! {
+        use vstd::prelude::*;
+
+        fn consume(b: Box<u64>) deallocates 1 {}
+
+        fn while_let(v: &mut Vec<(Box<u64>, Box<u64>)>)
+            requires old(v)@.len() <= 100,
+            deallocates 200
+        {
+            while let Some((x, _)) = v.pop()
+                invariant_except_break deallocated() + 2 * v@.len() <= 200,
+                ensures deallocated() <= 200,
+                decreases v@.len(),
+            {
+                consume(x);
+            }
+        }
+
+        fn in_loop(v: &mut Vec<Box<u64>>, n: u64) deallocates n {
+            let mut i = 0;
+            while i < n
+                invariant i <= n, deallocated() <= i,
+                decreases n - i,
+            {
+                match v.pop() { Some(x) => consume(x), None => {} }
+                i = i + 1;
+            }
+        }
+
+        fn slice(s: &[u64]) -> (r: u64) allocates 0 deallocates 0 {
+            let mut r = 0u64;
+            for x in s.iter()
+                invariant allocated() == 0, deallocated() == 0,
+            {
+                r = *x;
+            }
+            r
+        }
+    };
+    let result =
+        verify_one_file("cnt_export_loop_exit_bounds", code.to_string(), &["-V alloc-check", &opt]);
+    assert!(result.is_ok(), "verification failed: {:?}", result.err().map(|e| e.errors));
+    let text = std::fs::read_to_string(&path).expect("the export was not written");
+    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+    fn find_loop(v: &serde_json::Value) -> Option<&serde_json::Value> {
+        match v {
+            serde_json::Value::Object(m) => {
+                m.get("loop").or_else(|| m.values().find_map(find_loop))
+            }
+            serde_json::Value::Array(a) => a.iter().find_map(find_loop),
+            _ => None,
+        }
+    }
+    let exit_bounds = |name: &str| {
+        let f = v["functions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["id"].as_str().is_some_and(|s| s.ends_with(name)))
+            .unwrap();
+        find_loop(&f["body"]).unwrap()["exit_bounds"].clone()
+    };
+    use serde_json::json;
+    assert_eq!(exit_bounds("::while_let"), json!([{ "label": "dealloc", "hi": { "int": "200" } }]));
+    assert_eq!(exit_bounds("::in_loop"), json!([{ "label": "dealloc", "hi": { "var": "n" } }]));
+    assert_eq!(
+        exit_bounds("::slice"),
+        json!([
+            { "label": "alloc", "lo": { "int": "0" }, "hi": { "int": "0" } },
+            { "label": "dealloc", "lo": { "int": "0" }, "hi": { "int": "0" } }
+        ])
+    );
+}
+
+// bounds from vstd's axioms at a call: `iter_next_cost::<Range<u8>>` is 0 (its axiom needs
+// `u8: Step`, which vstd's `impl StepSpec for u8` shows), `hash_lookup_cost` (an axiom with
+// two parameters) is 0, `seq_contains_allocates::<T>` is 0 for `T: FipPartialEq` (each `eq`
+// counts 0) and `ord_is_fbip::<T>()` holds for `T: FipOrd`; none of these for a plain
+// `T: PartialEq` / `T: Ord`
+#[test]
+fn cnt_export_vstd_cost_axioms() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.json");
+    let opt = format!("emit-cnt={}", path.display());
+    let code = verus_code_str! {
+        use vstd::prelude::*;
+        use std::collections::HashMap;
+        use vstd::alloc_check::{FipOrd, FipPartialEq};
+
+        fn next(r: &mut core::ops::Range<u8>) allocates 0 {
+            broadcast use vstd::std_specs::range::group_range_axioms;
+            let _x = r.next();
+        }
+
+        fn lookup(m: &HashMap<u64, u64>, k: &u64) -> bool allocates 0 {
+            broadcast use vstd::std_specs::hash::group_hash_axioms;
+            m.contains_key(k)
+        }
+
+        #[verifier::fip]
+        fn has<T: FipPartialEq>(s: &[T], x: &T) -> bool {
+            s.contains(x)
+        }
+
+        fn has_any<T: PartialEq>(s: &[T], x: &T) -> bool {
+            s.contains(x)
+        }
+
+        #[verifier::fip]
+        fn sort_it<T: FipOrd>(v: &mut [T])
+            requires vstd::laws_cmp::obeys_cmp::<T>(),
+        {
+            v.sort_unstable();
+        }
+
+        fn sort_any<T: Ord>(v: &mut [T])
+            requires vstd::laws_cmp::obeys_cmp::<T>(),
+        {
+            v.sort_unstable();
+        }
+    };
+    let result =
+        verify_one_file("cnt_export_vstd_cost_axioms", code.to_string(), &["-V alloc-check", &opt]);
+    assert!(result.is_ok(), "verification failed: {:?}", result.err().map(|e| e.errors));
+    let text = std::fs::read_to_string(&path).expect("the export was not written");
+    let ex: Exchange = serde_json::from_str(&text).unwrap();
+    fn first_call(b: &Body) -> Option<&CallRec> {
+        match b {
+            Body::Call(c) => Some(c),
+            Body::Seq(bs) => bs.iter().find_map(first_call),
+            _ => None,
+        }
+    }
+    let bounds = |name: &str| -> Vec<(String, Vec<String>, Option<String>, Option<String>)> {
+        let c = first_call(find(&ex, name).body.as_ref().unwrap()).unwrap();
+        c.app_bounds
+            .iter()
+            .map(|b| {
+                let f = b.fun.rsplit("::").next().unwrap().to_string();
+                (f, b.typ_args.clone(), b.bound.lo.clone(), b.bound.hi.clone())
+            })
+            .collect()
+    };
+    let has = |name: &str, f: &str, lo: &str, hi: &str| {
+        bounds(name)
+            .iter()
+            .any(|b| b.0 == f && b.2.as_deref() == Some(lo) && b.3.as_deref() == Some(hi))
+    };
+    assert!(has("::next", "iter_next_cost", "0", "0"), "{:?}", bounds("::next"));
+    assert!(has("::lookup", "hash_lookup_cost", "0", "0"), "{:?}", bounds("::lookup"));
+    assert!(has("::has", "seq_contains_allocates", "0", "0"), "{:?}", bounds("::has"));
+    assert!(has("::sort_it", "ord_is_fbip", "1", "1"), "{:?}", bounds("::sort_it"));
+    assert!(
+        !bounds("::has_any")
+            .iter()
+            .any(|b| b.0 == "seq_contains_allocates" || b.0 == "partial_eq_is_fip"),
+        "{:?}",
+        bounds("::has_any")
+    );
+    assert!(
+        !bounds("::sort_any").iter().any(|b| b.0 == "ord_is_fbip" || b.0 == "ord_is_fip"),
+        "{:?}",
+        bounds("::sort_any")
+    );
 }

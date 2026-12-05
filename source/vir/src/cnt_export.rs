@@ -33,7 +33,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 pub const FORMAT: &str = "verus-cnt-exchange";
-pub const VERSION: &str = "2.3";
+pub const VERSION: &str = "2.4";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Exchange {
@@ -271,7 +271,23 @@ pub struct LoopRec {
     pub iters: Option<Interval>,
     /// Some loop invariant mentions `allocated()` or `deallocated()`
     pub inv_mentions_counter: bool,
+    /// Bounds on a counter (`allocated()`, `deallocated()`: the count since the function's entry)
+    /// wherever the loop exits, from its `invariant` and `ensures` clauses, which Verus checks
+    /// at every exit (format 2.4)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exit_bounds: Vec<ExitBound>,
     pub body: Body,
+}
+
+/// `lo <= counter <= hi` where a loop exits (format 2.4)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExitBound {
+    /// "alloc" or "dealloc"
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lo: Option<Term>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hi: Option<Term>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -617,9 +633,10 @@ fn mentions_counter(e: &Expr) -> bool {
 
 const DROP_DEALLOCATIONS: &str = "vstd::alloc_check::drop_deallocations";
 
-/// A fact that a broadcast axiom states about a spec function, for arguments of a type: an
-/// integer `g(x) == c` (or `<=`, `>=`) for a one-parameter axiom, or a boolean `g::<..>()` (or
-/// its negation) for one without parameters. Only axioms whose `requires` are such booleans.
+/// A fact that a broadcast axiom states about a spec function, for type arguments: an integer
+/// `g::<..>(x1, .., xn) == c` (or `<=`, `>=`) for an axiom whose parameters are those
+/// arguments, or a boolean `g::<..>()` (or its negation) for one without parameters. Only axioms
+/// whose `requires` are such booleans.
 struct AxiomFact {
     name: Fun,
     typ_params: Idents,
@@ -630,8 +647,8 @@ struct AxiomFact {
 }
 
 enum FactKind {
-    /// `g(x: param_typ)` lies in `[lo, hi]`
-    Value { fun: Fun, param_typ: Typ, lo: Option<i128>, hi: Option<i128> },
+    /// `g::<typ_args>(x1, .., xn)` lies in `[lo, hi]` for all arguments
+    Value { fun: Fun, typ_args: Typs, lo: Option<i128>, hi: Option<i128> },
     /// `g::<typ_args>()` is `holds`
     Prop { fun: Fun, typ_args: Typs, holds: bool },
 }
@@ -675,16 +692,24 @@ fn axiom_fact(f: &Function) -> Option<AxiomFact> {
     let kind = if x.params.is_empty() {
         let (fun, typ_args, holds) = nullary_prop(ens)?;
         FactKind::Prop { fun, typ_args, holds }
-    } else if x.params.len() == 1 {
-        let p = &x.params[0].x;
+    } else {
         let ExprX::Binary(op, lhs, rhs) = &ens.x else { return None };
-        let ExprX::Call { target: CallTarget::Fun(_, fun, ..), args, .. } = &strip_wrappers(lhs).x
+        let ExprX::Call { target: CallTarget::Fun(_, fun, typ_args, ..), args, .. } =
+            &strip_wrappers(lhs).x
         else {
             return None;
         };
-        let is_param =
-            args.len() == 1 && matches!(&strip_wrappers(&args[0]).x, ExprX::Var(v) if *v == p.name);
-        if !is_param {
+        // the arguments are the axiom's parameters, each once (also as a place read:
+        // `ReadPlace(Local(i))`), so the fact holds for all argument values
+        let mut names: Vec<&VarIdent> = Vec::new();
+        for a in args.iter() {
+            let v = var_ident(strip_wrappers(a))?;
+            if names.contains(&v) {
+                return None;
+            }
+            names.push(v);
+        }
+        if names.len() != x.params.len() || !x.params.iter().all(|p| names.contains(&&p.x.name)) {
             return None;
         }
         let c = const_int_expr(rhs)?;
@@ -696,9 +721,7 @@ fn axiom_fact(f: &Function) -> Option<AxiomFact> {
             BinaryOp::Inequality(InequalityOp::Gt) => (Some(c + 1), None),
             _ => return None,
         };
-        FactKind::Value { fun: fun.clone(), param_typ: p.typ.clone(), lo, hi }
-    } else {
-        return None;
+        FactKind::Value { fun: fun.clone(), typ_args: typ_args.clone(), lo, hi }
     };
     Some(AxiomFact {
         name: x.name.clone(),
@@ -794,6 +817,8 @@ struct ImplRec {
 
 const COPY: &str = "core::marker::Copy";
 const CLONE_CLONE: &str = "core::clone::Clone::clone";
+const PARTIAL_EQ_EQ: &str = "core::cmp::PartialEq::eq";
+const PARTIAL_EQ_NE: &str = "core::cmp::PartialEq::ne";
 const NO_DEALLOC_DROP: &str = "vstd::alloc_check::NoDeallocDrop";
 
 fn has_typ_param(t: &Typ) -> bool {
@@ -874,11 +899,32 @@ struct AxiomCallBound<'a> {
 
 /// The `AxiomCallBound`s of the broadcast axioms among `functions`
 /// `seq_clone_allocates` and `seq_clone_deallocations` (vstd/std_specs/clone.rs): their label
-fn seq_clone_label(f: &Fun) -> Option<&'static str> {
+/// vstd's sums over a sequence of the counts of one trait method's calls, as `(label, method)`:
+/// each is 0 when every call of the method counts 0 (vstd/std_specs/clone.rs,
+/// `lemma_seq_clone_allocates_zero`, `lemma_seq_clone_deallocations_zero`;
+/// vstd/std_specs/slice.rs, `lemma_seq_contains_allocates_zero`,
+/// `lemma_seq_contains_deallocations_zero`, `lemma_seq_ne_deallocations_zero`, and
+/// `seq_eq_deallocations`, which is `seq_ne_deallocations` or 0)
+fn seq_sum_label(f: &Fun) -> Option<(&'static str, &'static str)> {
     match fun_as_friendly_rust_name(f).as_str() {
-        "vstd::std_specs::clone::seq_clone_allocates" => Some("alloc"),
-        "vstd::std_specs::clone::seq_clone_deallocations" => Some("dealloc"),
+        "vstd::std_specs::clone::seq_clone_allocates" => Some(("alloc", CLONE_CLONE)),
+        "vstd::std_specs::clone::seq_clone_deallocations" => Some(("dealloc", CLONE_CLONE)),
+        "vstd::std_specs::slice::seq_contains_allocates" => Some(("alloc", PARTIAL_EQ_EQ)),
+        "vstd::std_specs::slice::seq_contains_deallocations" => Some(("dealloc", PARTIAL_EQ_EQ)),
+        "vstd::std_specs::slice::seq_ne_deallocations"
+        | "vstd::std_specs::slice::seq_eq_deallocations" => Some(("dealloc", PARTIAL_EQ_NE)),
         _ => None,
+    }
+}
+
+/// The trait arguments (`Self` first) of the method that a sum (`seq_sum_label`) with type
+/// arguments `typs` counts: `T: Clone`; `T: PartialEq<T>` for `seq_contains_*::<T>`;
+/// `T: PartialEq<U>` for `seq_ne_deallocations::<T, U>`
+fn seq_sum_trait_typs(method: &str, typs: &Typs) -> Typs {
+    if method != CLONE_CLONE && typs.len() == 1 {
+        Arc::new(vec![typs[0].clone(), typs[0].clone()])
+    } else {
+        typs.clone()
     }
 }
 
@@ -1123,6 +1169,20 @@ impl<'a> Exporter<'a> {
                 return true;
             }
         }
+        // a trait with an `external_trait_extension(TSpec via ..)`: vstd declares `trait TSpec: T`
+        // (builtin_macros/src/syntax_trait.rs, `expand_extension_trait`), so an impl of `TSpec`
+        // shows `T` (vstd states `impl StepSpec for u8`, ..; not through the blanket
+        // `impl<A: T> TSpec for A`, which would need `T` itself)
+        if let Some(t) = self.traits.get(tr) {
+            let exts: Vec<String> =
+                t.x.external_trait_extension
+                    .iter()
+                    .map(|(tspec, _)| path_as_friendly_rust_name(tspec))
+                    .collect();
+            if exts.iter().any(|ts| self.trait_holds(ts, typs, fuel - 1)) {
+                return true;
+            }
+        }
         self.impls.iter().any(|i| {
             if i.trait_name != tr || i.trait_typ_args.len() != typs.len() {
                 return false;
@@ -1155,18 +1215,21 @@ impl<'a> Exporter<'a> {
         })
     }
 
-    /// Bounds on `g(v)` for a `v` of type `t` that the broadcast axioms state: the intersection
-    /// of the facts whose parameter type matches `t`, whose trait bounds hold and whose requires
-    /// the axioms show
-    fn axiom_bound(&self, g: &Fun, t: &Typ) -> (Option<i128>, Option<i128>) {
+    /// Bounds on `g::<typs>(..)` that the broadcast axioms state: the intersection of the facts
+    /// whose type arguments match `typs`, whose trait bounds hold and whose requires the axioms
+    /// show
+    fn axiom_bound(&self, g: &Fun, typs: &Typs) -> (Option<i128>, Option<i128>) {
         let (mut lo, mut hi): (Option<i128>, Option<i128>) = (None, None);
         for f in self.facts.iter() {
-            let FactKind::Value { fun, param_typ, lo: l, hi: h } = &f.kind else { continue };
-            if fun != g {
+            let FactKind::Value { fun, typ_args, lo: l, hi: h } = &f.kind else { continue };
+            if fun != g || typ_args.len() != typs.len() {
                 continue;
             }
             let mut map = HashMap::new();
-            if !match_typ(param_typ, t, &f.typ_params, &mut map)
+            if !typ_args
+                .iter()
+                .zip(typs.iter())
+                .all(|(p, t)| match_typ(p, t, &f.typ_params, &mut map))
                 || !f.typ_params.iter().all(|p| map.contains_key(p))
                 || !self.bounds_hold(&f.typ_bounds, &map)
             {
@@ -1297,20 +1360,26 @@ impl<'a> Exporter<'a> {
         }
     }
 
-    /// Whether every call of `<t as Clone>::clone` counts 0 for `label` ("alloc" or "dealloc"):
-    /// the `Clone` impl for `t` (an impl whose bounds hold, without `requires`) states `allocates
-    /// 0` (`deallocates 0`), or a vstd axiom bounds the call by 0 (`axiom_fbip_clone`)
-    fn clone_counts_zero(&mut self, t: &Typ, label: &str) -> bool {
+    /// Whether every call of the trait method `method` (friendly name) for the trait arguments
+    /// `trait_typs` (`Self` first) counts 0 for `label` ("alloc" or "dealloc"): the impl for
+    /// them (an impl whose bounds hold, without `requires`) states `allocates 0`
+    /// (`deallocates 0`), or a vstd axiom bounds the call by 0 (`axiom_fbip_clone`, ..)
+    fn method_counts_zero(&mut self, method_name: &str, trait_typs: &Typs, label: &str) -> bool {
         let funs: Vec<&'a Function> = self.funs.values().copied().collect();
         for f in funs {
             let FunctionKind::TraitMethodImpl { method, trait_typ_args, .. } = &f.x.kind else {
                 continue;
             };
-            if fun_as_friendly_rust_name(method) != CLONE_CLONE || trait_typ_args.is_empty() {
+            if fun_as_friendly_rust_name(method) != method_name
+                || trait_typ_args.len() != trait_typs.len()
+            {
                 continue;
             }
             let mut map = HashMap::new();
-            if !match_typ(&trait_typ_args[0], t, &f.x.typ_params, &mut map)
+            if !trait_typ_args
+                .iter()
+                .zip(trait_typs.iter())
+                .all(|(p, t)| match_typ(p, t, &f.x.typ_params, &mut map))
                 || !f.x.typ_params.iter().all(|p| map.contains_key(p))
                 || !self.bounds_hold(&f.x.typ_bounds, &map)
                 || !f.x.require.is_empty()
@@ -1322,13 +1391,12 @@ impl<'a> Exporter<'a> {
                 return true;
             }
         }
-        let clone = self.axioms.iter().find_map(|a| {
-            (fun_as_friendly_rust_name(&a.fun) == CLONE_CLONE).then(|| a.fun.clone())
+        let m = self.axioms.iter().find_map(|a| {
+            (fun_as_friendly_rust_name(&a.fun) == method_name).then(|| a.fun.clone())
         });
-        if let Some(clone) = clone {
-            let typs: Typs = Arc::new(vec![t.clone()]);
+        if let Some(m) = m {
             return self
-                .axiom_call_bounds(&clone, &typs)
+                .axiom_call_bounds(&m, trait_typs)
                 .iter()
                 .any(|b| b.label == label && b.hi == zero());
         }
@@ -1336,10 +1404,11 @@ impl<'a> Exporter<'a> {
     }
 
     /// Bounds on the spec function `g(v)` for a `v` of type `t`
-    fn value_bound(&self, g: &Fun, t: &Typ) -> Option<ValueBound> {
-        let (mut lo, mut hi) = self.axiom_bound(g, t);
-        if fun_as_friendly_rust_name(g) == DROP_DEALLOCATIONS {
-            if let Some((l, h)) = self.drop_bound(t) {
+    fn value_bound(&self, g: &Fun, typs: &Typs) -> Option<ValueBound> {
+        let (mut lo, mut hi) = self.axiom_bound(g, typs);
+        // `drop_deallocations::<T>(v: T)`
+        if fun_as_friendly_rust_name(g) == DROP_DEALLOCATIONS && typs.len() == 1 {
+            if let Some((l, h)) = self.drop_bound(&typs[0]) {
                 lo = Some(lo.map_or(l, |x| x.max(l)));
                 hi = match (hi, h) {
                     (Some(a), Some(b)) => Some(a.min(b)),
@@ -1355,11 +1424,12 @@ impl<'a> Exporter<'a> {
         }
     }
 
-    /// The bounds of the one-argument spec applications in `callee`'s bounds and `requires`
+    /// The bounds of the spec applications (with arguments) in `callee`'s bounds and `requires`
     /// whose type arguments mention its type parameters, at a call with the type arguments
     /// `typs` (the application's identity is its function and type arguments, as text)
     fn instance_bounds(&mut self, callee: &Function, typs: &Typs) -> Vec<AppBound> {
         let x = &callee.x;
+
         if typs.is_empty() || x.typ_params.len() != typs.len() {
             return vec![];
         }
@@ -1367,29 +1437,41 @@ impl<'a> Exporter<'a> {
             x.typ_params.iter().cloned().zip(typs.iter().cloned()).collect();
         let mut out: Vec<AppBound> = Vec::new();
         // (the applications first: the bounds need `&mut self`)
-        let mut apps: Vec<(Fun, Typs, Option<Typ>)> = Vec::new();
+        let mut apps: Vec<(Fun, Typs, bool)> = Vec::new();
         let exprs = x.allocates.iter().chain(x.deallocations.iter()).chain(x.require.iter());
         for e in exprs {
             crate::ast_visitor::expr_visitor_walk(e, &mut |e: &Expr| {
                 if let ExprX::Call { target: CallTarget::Fun(_, g, gtyps, ..), args, .. } = &e.x {
                     let spec = self.funs.get(g).is_some_and(|f| f.x.mode == Mode::Spec);
+
                     if spec && gtyps.iter().any(has_typ_param) {
-                        let arg = (args.len() == 1).then(|| subst_typ(&args[0].typ, &map));
                         let gtyps: Typs =
                             Arc::new(gtyps.iter().map(|t| subst_typ(t, &map)).collect());
-                        apps.push((g.clone(), gtyps, arg));
+                        apps.push((g.clone(), gtyps, !args.is_empty()));
                     }
                 }
                 VisitorControlFlow::Recurse
             });
         }
-        for (g, gtyps, arg) in apps {
-            let bound = match (seq_clone_label(&g), arg) {
-                (Some(label), _) if gtyps.len() == 1 => self
-                    .clone_counts_zero(&gtyps[0], label)
-                    .then(|| ValueBound { lo: Some("0".into()), hi: Some("0".into()) }),
-                (_, Some(t)) => self.value_bound(&g, &t),
-                _ => None,
+        for (g, gtyps, has_args) in apps {
+            let bound = match (seq_sum_label(&g), has_args) {
+                (Some((label, method)), _) => {
+                    let tt = seq_sum_trait_typs(method, &gtyps);
+                    self.method_counts_zero(method, &tt, label)
+                        .then(|| ValueBound { lo: Some("0".into()), hi: Some("0".into()) })
+                }
+                (_, true) => self.value_bound(&g, &gtyps),
+                // a boolean `g::<..>()` that the axioms decide (`ord_is_fbip::<T>()` for
+                // `T: FbipOrd`): 1 for true, 0 for false
+                (_, false) => {
+                    if self.prop_holds(&g, &gtyps, true) {
+                        Some(ValueBound { lo: Some("1".into()), hi: Some("1".into()) })
+                    } else if self.prop_holds(&g, &gtyps, false) {
+                        Some(ValueBound { lo: Some("0".into()), hi: Some("0".into()) })
+                    } else {
+                        None
+                    }
+                }
             };
             if let Some(bound) = bound {
                 let b = AppBound {
@@ -1924,12 +2006,11 @@ impl<'a> Exporter<'a> {
                 let typ_args = typs.iter().map(typ_str).collect();
                 let fun_id = self.fun_id(fun);
                 self.apps.insert(fun_id.clone(), fun.clone());
-                let mut bound =
-                    if args.len() == 1 { self.value_bound(fun, &args[0].typ) } else { None };
-                // vstd/std_specs/clone.rs, lemma_seq_clone_allocates_zero and
-                // lemma_seq_clone_deallocations_zero: 0 when every clone of an element counts 0
-                if let (Some(label), 1) = (seq_clone_label(fun), typs.len()) {
-                    if self.clone_counts_zero(&typs[0], label) {
+                let mut bound = if args.is_empty() { None } else { self.value_bound(fun, typs) };
+                // (`seq_sum_label`: 0 when every call of the method counts 0)
+                if let Some((label, method)) = seq_sum_label(fun) {
+                    let tt = seq_sum_trait_typs(method, typs);
+                    if self.method_counts_zero(method, &tt, label) {
                         bound = Some(ValueBound { lo: Some("0".into()), hi: Some("0".into()) });
                     }
                 }
@@ -2185,6 +2266,7 @@ impl<'a> Exporter<'a> {
                     decreases: !decrease.is_empty(),
                     iters,
                     inv_mentions_counter: invs.iter().any(|inv| mentions_counter(&inv.inv)),
+                    exit_bounds: self.exit_bounds(invs),
                     body: Self::seq(inner),
                 })));
             }
@@ -2406,6 +2488,155 @@ impl<'a> Exporter<'a> {
             VisitorControlFlow::Recurse
         });
         self.local_closures = found.into_iter().collect();
+    }
+
+    /// The bounds on `allocated()` / `deallocated()` that a loop's `invariant` and `ensures`
+    /// clauses (not `invariant_except_break`) state wherever it exits: a conjunct `c <= t`,
+    /// `c < t`, `c == t`, `c >= t` or `c > t` (either way round). A bare local `x` as `t` is
+    /// replaced by its own bound from another such conjunct (`c <= i`, `i <= n` gives `c <= n`).
+    /// Other locals become opaque (`term` inside a body), which the backend cannot bound.
+    fn exit_bounds(&mut self, invs: &crate::ast::LoopInvariants) -> Vec<ExitBound> {
+        use crate::ast::LoopInvariantKind;
+        fn conjuncts(e: &Expr, out: &mut Vec<Expr>) {
+            match &e.x {
+                ExprX::Logical(crate::ast::LogicalOp::And, a, b) => {
+                    conjuncts(a, out);
+                    conjuncts(b, out);
+                }
+                // `{ let x = ..; inv }`, as a `for` loop wraps each of its invariants (to bind the
+                // loop's pattern), where `inv` does not mention `x`
+                ExprX::Block(stmts, Some(tail))
+                    if stmts.iter().all(|st| match &st.x {
+                        crate::ast::StmtX::Decl { pattern, .. } => {
+                            let pat = format!("{:?}", pattern);
+                            !var_idents_of(tail).iter().any(|x| pat.contains(&format!("{:?}", x)))
+                        }
+                        _ => false,
+                    }) =>
+                {
+                    conjuncts(tail, out)
+                }
+                _ => out.push(e.clone()),
+            }
+        }
+        fn counter(e: &Expr) -> Option<&'static str> {
+            match &e.x {
+                ExprX::Call { target: CallTarget::BuiltinSpecFun(f, ..), .. } => match f {
+                    BuiltinSpecFun::Allocated => Some("alloc"),
+                    BuiltinSpecFun::Deallocated => Some("dealloc"),
+                    _ => None,
+                },
+                ExprX::Unary(UnaryOp::Clip { .. } | UnaryOp::CoerceMode { .. }, e1)
+                | ExprX::UnaryOpr(UnaryOpr::Box(_) | UnaryOpr::Unbox(_), e1) => counter(e1),
+                _ => None,
+            }
+        }
+        fn strip(e: &Expr) -> &Expr {
+            match &e.x {
+                ExprX::Unary(UnaryOp::Clip { .. } | UnaryOp::CoerceMode { .. }, e1)
+                | ExprX::UnaryOpr(UnaryOpr::Box(_) | UnaryOpr::Unbox(_), e1) => strip(e1),
+                _ => e,
+            }
+        }
+        // `a op b` as (a, b, -1/0/+1 for <, ==, >, strict)
+        #[derive(Clone, Copy, PartialEq)]
+        enum Rel {
+            Le,
+            Lt,
+            Eq,
+            Ge,
+            Gt,
+        }
+        fn rel(e: &Expr) -> Option<(&Expr, Rel, &Expr)> {
+            match &e.x {
+                ExprX::Binary(BinaryOp::Eq(_), a, b) => Some((a, Rel::Eq, b)),
+                ExprX::Binary(BinaryOp::Inequality(op), a, b) => Some((
+                    a,
+                    match op {
+                        InequalityOp::Le => Rel::Le,
+                        InequalityOp::Lt => Rel::Lt,
+                        InequalityOp::Ge => Rel::Ge,
+                        InequalityOp::Gt => Rel::Gt,
+                    },
+                    b,
+                )),
+                _ => None,
+            }
+        }
+        fn flip(r: Rel) -> Rel {
+            match r {
+                Rel::Le => Rel::Ge,
+                Rel::Lt => Rel::Gt,
+                Rel::Eq => Rel::Eq,
+                Rel::Ge => Rel::Le,
+                Rel::Gt => Rel::Lt,
+            }
+        }
+        let mut cs = Vec::new();
+        for inv in invs.iter() {
+            if inv.kind != LoopInvariantKind::InvariantExceptBreak {
+                conjuncts(&inv.inv, &mut cs);
+            }
+        }
+        // `x rel t` with `x` a local and no counter in `t`
+        let local_bound = |x: &VarIdent, want: Rel| -> Option<(Expr, i64)> {
+            cs.iter().find_map(|c| {
+                let (a, r, b) = rel(c)?;
+                let (r, t) = if var_ident(strip(a)) == Some(x) {
+                    (r, b)
+                } else if var_ident(strip(b)) == Some(x) {
+                    (flip(r), a)
+                } else {
+                    return None;
+                };
+                if mentions_counter(t) {
+                    return None;
+                }
+                match (want, r) {
+                    (Rel::Le, Rel::Le | Rel::Eq) | (Rel::Ge, Rel::Ge | Rel::Eq) => {
+                        Some((t.clone(), 0))
+                    }
+                    (Rel::Le, Rel::Lt) => Some((t.clone(), -1)),
+                    (Rel::Ge, Rel::Gt) => Some((t.clone(), 1)),
+                    _ => None,
+                }
+            })
+        };
+        let mut out: Vec<ExitBound> = Vec::new();
+        for c in cs.iter() {
+            let Some((a, r, b)) = rel(c) else { continue };
+            let (label, r, t) = match (counter(a), counter(b)) {
+                (Some(l), None) => (l, r, b),
+                (None, Some(l)) => (l, flip(r), a),
+                _ => continue,
+            };
+            if mentions_counter(t) || !is_int_typ(&t.typ) {
+                continue;
+            }
+            let k = |n: i64| Term::Int(n.to_string());
+            let plus = |t: Term, n: i64| if n == 0 { t } else { Term::Add(vec![t, k(n)]) };
+            // the bound `t + d`, with a bare local replaced by its bound in direction `dir`
+            let bound = |this: &mut Self, dir: Rel, d: i64| -> Term {
+                let t0 = strip(t);
+                if let Some(x) = var_ident(t0) {
+                    if !this.stable.as_ref().is_some_and(|s| s.contains(x)) {
+                        if let Some((u, e)) = local_bound(x, dir) {
+                            return plus(this.term(&u), d + e);
+                        }
+                    }
+                }
+                plus(this.term(t), d)
+            };
+            let (lo, hi) = match r {
+                Rel::Le => (None, Some(bound(self, Rel::Le, 0))),
+                Rel::Lt => (None, Some(bound(self, Rel::Le, -1))),
+                Rel::Eq => (Some(bound(self, Rel::Ge, 0)), Some(bound(self, Rel::Le, 0))),
+                Rel::Ge => (Some(bound(self, Rel::Ge, 0)), None),
+                Rel::Gt => (Some(bound(self, Rel::Ge, 1)), None),
+            };
+            out.push(ExitBound { label: label.to_string(), lo, hi });
+        }
+        out
     }
 
     /// `decreases_at_entry` for the body `e`: a loop that is a statement of a block, with one
