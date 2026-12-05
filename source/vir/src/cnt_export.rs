@@ -211,8 +211,13 @@ pub struct OpenTerm {
 /// the arguments `args` (`call_allocations(param, args)` for the label `alloc`)
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RowVar {
+    /// The function-typed parameter or local; or (format 2.6) `fn:` and a function's id, for the
+    /// counts of calling that function by name (`call_allocations(T::max, (a, b))`)
     pub param: String,
     pub args: Vec<Term>,
+    /// (format 2.6) For `fn:`: the function's type arguments, printed
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub typ_args: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -693,54 +698,136 @@ fn const_int_expr(e: &Expr) -> Option<i128> {
     }
 }
 
-fn axiom_fact(f: &Function) -> Option<AxiomFact> {
+/// The facts of a vstd broadcast axiom: one for each conjunct of its `ensures` that has a form
+/// below. For an axiom without parameters, also `g::<..>() == c` (an integer value), and
+/// `g::<A>() == h::<B>()` passes such a value on (`size_of::<u8>() == size_of::<i8>() == 1`).
+fn axiom_facts(f: &Function) -> Vec<AxiomFact> {
     let x = &f.x;
-    if !x.attrs.broadcast_forall || x.mode != Mode::Proof || x.ensure.0.len() != 1 {
-        return None;
+    if !x.attrs.broadcast_forall || x.mode != Mode::Proof {
+        return vec![];
     }
-    let requires = x.require.iter().map(nullary_prop).collect::<Option<Vec<_>>>()?;
-    let ens = strip_wrappers(&x.ensure.0[0]);
-    let kind = if x.params.is_empty() {
-        let (fun, typ_args, holds) = nullary_prop(ens)?;
-        FactKind::Prop { fun, typ_args, holds }
-    } else {
-        let ExprX::Binary(op, lhs, rhs) = &ens.x else { return None };
-        let ExprX::Call { target: CallTarget::Fun(_, fun, typ_args, ..), args, .. } =
-            &strip_wrappers(lhs).x
-        else {
-            return None;
-        };
-        // the arguments are the axiom's parameters, each once (also as a place read:
-        // `ReadPlace(Local(i))`), so the fact holds for all argument values
-        let mut names: Vec<&VarIdent> = Vec::new();
-        for a in args.iter() {
-            let v = var_ident(strip_wrappers(a))?;
-            if names.contains(&v) {
-                return None;
+    let Some(requires) = x.require.iter().map(nullary_prop).collect::<Option<Vec<_>>>() else {
+        return vec![];
+    };
+    let mut cs: Vec<&Expr> = Vec::new();
+    for e in x.ensure.0.iter() {
+        conjuncts(e, &mut cs);
+    }
+    // `g::<typs>()`, a call without arguments
+    fn nullary_app(e: &Expr) -> Option<(Fun, Typs)> {
+        match &strip_wrappers(e).x {
+            ExprX::Call { target: CallTarget::Fun(_, fun, typs, ..), args, .. }
+                if args.is_empty() =>
+            {
+                Some((fun.clone(), typs.clone()))
             }
-            names.push(v);
+            _ => None,
         }
-        if names.len() != x.params.len() || !x.params.iter().all(|p| names.contains(&&p.x.name)) {
-            return None;
-        }
-        let c = const_int_expr(rhs)?;
-        let (lo, hi) = match op {
+    }
+    fn bounds_of(op: &BinaryOp, c: i128) -> Option<(Option<i128>, Option<i128>)> {
+        Some(match op {
             BinaryOp::Eq(_) => (Some(c), Some(c)),
             BinaryOp::Inequality(InequalityOp::Le) => (None, Some(c)),
             BinaryOp::Inequality(InequalityOp::Lt) => (None, Some(c - 1)),
             BinaryOp::Inequality(InequalityOp::Ge) => (Some(c), None),
             BinaryOp::Inequality(InequalityOp::Gt) => (Some(c + 1), None),
             _ => return None,
+        })
+    }
+    let mut kinds: Vec<FactKind> = Vec::new();
+    let mut eqs: Vec<((Fun, Typs), (Fun, Typs))> = Vec::new();
+    for ens in cs {
+        let ens = strip_wrappers(ens);
+        if x.params.is_empty() {
+            if let Some((fun, typ_args, holds)) = nullary_prop(ens) {
+                kinds.push(FactKind::Prop { fun, typ_args, holds });
+                continue;
+            }
+            let ExprX::Binary(op, lhs, rhs) = &ens.x else { continue };
+            match (nullary_app(lhs), const_int_expr(rhs), nullary_app(rhs)) {
+                (Some((fun, typ_args)), Some(c), _) => {
+                    if let Some((lo, hi)) = bounds_of(op, c) {
+                        kinds.push(FactKind::Value { fun, typ_args, lo, hi });
+                    }
+                }
+                (Some(a), None, Some(b)) if matches!(op, BinaryOp::Eq(_)) => eqs.push((a, b)),
+                _ => {}
+            }
+            continue;
+        }
+        let ExprX::Binary(op, lhs, rhs) = &ens.x else { continue };
+        let ExprX::Call { target: CallTarget::Fun(_, fun, typ_args, ..), args, .. } =
+            &strip_wrappers(lhs).x
+        else {
+            continue;
         };
-        FactKind::Value { fun: fun.clone(), typ_args: typ_args.clone(), lo, hi }
+        // the arguments are the axiom's parameters, each once (also as a place read:
+        // `ReadPlace(Local(i))`), so the fact holds for all argument values
+        let mut names: Vec<&VarIdent> = Vec::new();
+        let mut ok = true;
+        for a in args.iter() {
+            match var_ident(strip_wrappers(a)) {
+                Some(v) if !names.contains(&v) => names.push(v),
+                _ => ok = false,
+            }
+        }
+        if !ok
+            || names.len() != x.params.len()
+            || !x.params.iter().all(|p| names.contains(&&p.x.name))
+        {
+            continue;
+        }
+        let Some(c) = const_int_expr(rhs) else { continue };
+        let Some((lo, hi)) = bounds_of(op, c) else { continue };
+        kinds.push(FactKind::Value { fun: fun.clone(), typ_args: typ_args.clone(), lo, hi });
+    }
+    // (an exact value passes along the equalities between applications without arguments)
+    let same = |(f1, t1): &(Fun, Typs), f2: &Fun, t2: &Typs| {
+        f1 == f2
+            && t1.len() == t2.len()
+            && t1.iter().zip(t2.iter()).all(|(a, b)| crate::ast_util::types_equal(a, b))
     };
-    Some(AxiomFact {
-        name: x.name.clone(),
-        typ_params: x.typ_params.clone(),
-        typ_bounds: x.typ_bounds.clone(),
-        requires,
-        kind,
-    })
+    loop {
+        let mut added = Vec::new();
+        for (a, b) in eqs.iter() {
+            for (from, to) in [(a, b), (b, a)] {
+                let value = kinds.iter().find_map(|k| match k {
+                    FactKind::Value { fun, typ_args, lo: Some(l), hi: Some(h) }
+                        if l == h && same(from, fun, typ_args) =>
+                    {
+                        Some(*l)
+                    }
+                    _ => None,
+                });
+                let known = kinds
+                    .iter()
+                    .chain(added.iter())
+                    .any(|k| matches!(k, FactKind::Value { fun, typ_args, .. } if same(to, fun, typ_args)));
+                if let (Some(v), false) = (value, known) {
+                    added.push(FactKind::Value {
+                        fun: to.0.clone(),
+                        typ_args: to.1.clone(),
+                        lo: Some(v),
+                        hi: Some(v),
+                    });
+                }
+            }
+        }
+        if added.is_empty() {
+            break;
+        }
+        kinds.extend(added);
+    }
+    kinds
+        .into_iter()
+        .map(|kind| AxiomFact {
+            name: x.name.clone(),
+            typ_params: x.typ_params.clone(),
+            typ_bounds: x.typ_bounds.clone(),
+            requires: requires.clone(),
+            kind,
+        })
+        .collect()
 }
 
 /// Match the type `pat` (whose type parameters are `params`) against `t`, binding the parameters
@@ -977,8 +1064,16 @@ fn axiom_call_bounds<'a>(functions: &'a [Function]) -> Vec<AxiomCallBound<'a>> {
                 _ => continue,
             };
             let [g, tuple] = &args[..] else { continue };
-            let TypX::FnDef(fun, typs, _) = &*crate::ast_util::undecorate_typ(&g.typ) else {
-                continue;
+            // a function by name (`T::clone`), or (format 2.6) a function-typed parameter, as
+            // `param:` and its name
+            let (fun_id, typ_args) = match &*crate::ast_util::undecorate_typ(&g.typ) {
+                TypX::FnDef(fun, typs, _) => {
+                    (self.fun_id(fun), typs.iter().map(typ_str).collect())
+                }
+                _ => match var_name(g) {
+                    Some(x) if self.params.contains(&x) => (format!("param:{x}"), vec![]),
+                    _ => continue,
+                },
             };
             let ExprX::Ctor(Dt::Tuple(_), _, fields, None) = &strip_wrappers(tuple).x else {
                 continue;
@@ -1017,6 +1112,11 @@ struct Exporter<'a> {
     copy_closures: HashSet<usize>,
     /// the trait bounds of the function being exported: (trait name, type arguments)
     cur_bounds: Vec<(String, Typs)>,
+    /// The operator markers of the closed types (`closed_op_marker_impls`)
+    closed_markers: crate::alloc_check::ClosedOpMarkers,
+    /// The operator markers that hold in the function being exported: its bounds' and the
+    /// closed types' (as `ast_to_sst_func` gives the alloc check)
+    cur_markers: Vec<(Typs, &'static str, crate::alloc_check::OpLevel)>,
     /// the types `T` whose drops the function being exported requires not to deallocate
     /// (`!drop_may_deallocate::<T>()`)
     cur_no_dealloc: Vec<Typ>,
@@ -1497,7 +1597,8 @@ impl<'a> Exporter<'a> {
                     } else if self.prop_holds(&g, &gtyps, false) {
                         Some(ValueBound { lo: Some("0".into()), hi: Some("0".into()) })
                     } else {
-                        None
+                        // (an integer `g::<..>()` that the axioms give a value: `size_of`)
+                        self.value_bound(&g, &gtyps)
                     }
                 }
             };
@@ -1814,8 +1915,8 @@ impl<'a> Exporter<'a> {
                 continue;
             }
             out.push(MethodBound {
-                fun: self.fun_id(fun),
-                typ_args: typs.iter().map(typ_str).collect(),
+                fun: fun_id,
+                typ_args,
                 label: label.to_string(),
                 params: names,
                 hi: self.term(rhs),
@@ -1855,6 +1956,84 @@ impl<'a> Exporter<'a> {
                 }
             }
         }
+    }
+
+    /// The bounds that the markers and vstd's axioms give the functions that the bounds of
+    /// `callee::<typs>` count by name (`allocates call_allocations(T::max, (v1, v2))`), at the
+    /// type arguments of this instance
+    fn named_fn_bounds(&mut self, callee: &Fun, typs: &Typs) -> Vec<MethodBound> {
+        let Some(f) = self.funs.get(callee).copied() else { return vec![] };
+        if f.x.typ_params.len() != typs.len() {
+            return vec![];
+        }
+        let map: HashMap<Ident, Typ> =
+            f.x.typ_params.iter().cloned().zip(typs.iter().cloned()).collect();
+        let mut found: Vec<(Fun, Typs, usize)> = Vec::new();
+        for e in [&f.x.allocates, &f.x.deallocations, &f.x.deallocates].into_iter().flatten() {
+            crate::ast_visitor::expr_visitor_walk(e, &mut |e: &Expr| {
+                if let ExprX::Call { target: CallTarget::BuiltinSpecFun(b, _, _), args, .. } = &e.x {
+                    if matches!(
+                        b,
+                        BuiltinSpecFun::ClosureAlloc
+                            | BuiltinSpecFun::ClosureDeallocations
+                            | BuiltinSpecFun::ClosureAllocates
+                            | BuiltinSpecFun::ClosureDealloc
+                    ) {
+                        if let Some(TypX::FnDef(g, ts, _)) = args.first().map(|a| &*a.typ) {
+                            let n = match args.get(1).map(|a| &a.x) {
+                                Some(ExprX::Ctor(Dt::Tuple(_), _, binders, None)) => binders.len(),
+                                _ => args.len() - 1,
+                            };
+                            let ts: Typs = Arc::new(
+                                ts.iter().map(|t| crate::sst_util::subst_typ(&map, t)).collect(),
+                            );
+                            if !found.iter().any(|(g2, ts2, _)| {
+                                g2 == g
+                                    && ts2.len() == ts.len()
+                                    && ts2
+                                        .iter()
+                                        .zip(ts.iter())
+                                        .all(|(a, b)| crate::ast_util::types_equal(a, b))
+                            }) {
+                                found.push((g.clone(), ts, n));
+                            }
+                        }
+                    }
+                }
+                VisitorControlFlow::Recurse
+            });
+        }
+        let mut out = Vec::new();
+        for (g, ts, n) in found {
+            out.extend(self.marker_call_bounds(&g, &ts, n));
+            out.extend(self.axiom_call_bounds(&g, &ts));
+        }
+        out
+    }
+
+    /// The bounds that an operator marker gives a call of the trait method `fun::<typs>` with
+    /// `n` arguments, as the alloc check counts it (`alloc_count_after_call`,
+    /// `dealloc_count_after_call`): `T: FbipOp` makes its allocations 0, and `T: FipOp` also its
+    /// deallocations
+    fn marker_call_bounds(&mut self, fun: &Fun, typs: &Typs, n: usize) -> Vec<MethodBound> {
+        use crate::alloc_check::{OpLevel, op_marker_covers_call};
+        let Some(f) = self.funs.get(fun).copied() else { return vec![] };
+        let crate::ast::FunctionKind::TraitMethodDecl { trait_path, .. } = &f.x.kind else {
+            return vec![];
+        };
+        let mut out = Vec::new();
+        for (label, level) in [("alloc", OpLevel::Fbip), ("dealloc", OpLevel::Fip)] {
+            if op_marker_covers_call(&self.cur_markers, trait_path, typs, level) {
+                out.push(MethodBound {
+                    fun: self.fun_id(fun),
+                    typ_args: typs.iter().map(typ_str).collect(),
+                    label: label.to_string(),
+                    params: (0..n).map(|i| format!("a{i}")).collect(),
+                    hi: zero(),
+                });
+            }
+        }
+        out
     }
 
     /// The bounds that `self.axioms` give a call of `fun::<typs>`: those whose type parameters'
@@ -1910,7 +2089,14 @@ impl<'a> Exporter<'a> {
 
     fn row_var(&mut self, args: &[Expr]) -> Option<RowVar> {
         // `call_allocations(f, args)`: the args are one tuple expression, or several terms
-        let f = args.first().and_then(var_name)?;
+        let first = args.first()?;
+        let (f, typ_args) = match (&first.x, &*first.typ) {
+            // a function by name: `fn:` and its id, with its type arguments
+            (ExprX::ExecFnByName(_), TypX::FnDef(fun, typs, _)) => {
+                (format!("fn:{}", self.fun_id(fun)), typs.iter().map(typ_str).collect())
+            }
+            _ => (var_name(first)?, vec![]),
+        };
         let mut targs = Vec::new();
         for a in args.iter().skip(1) {
             match &a.x {
@@ -1922,7 +2108,7 @@ impl<'a> Exporter<'a> {
                 _ => targs.push(self.term(a)),
             }
         }
-        Some(RowVar { param: f, args: targs })
+        Some(RowVar { param: f, args: targs, typ_args })
     }
 
     fn term(&mut self, e: &Expr) -> Term {
@@ -2059,7 +2245,11 @@ impl<'a> Exporter<'a> {
                 let typ_args = typs.iter().map(typ_str).collect();
                 let fun_id = self.fun_id(fun);
                 self.apps.insert(fun_id.clone(), fun.clone());
-                let mut bound = if args.is_empty() { None } else { self.value_bound(fun, typs) };
+                let mut bound = if args.is_empty() && matches!(&*e.typ, TypX::Bool) {
+                    None
+                } else {
+                    self.value_bound(fun, typs)
+                };
                 // (`seq_sum_label`: 0 when every call of the method counts 0)
                 if let Some((label, method)) = seq_sum_label(fun) {
                     let tt = seq_sum_trait_typs(method, typs);
@@ -2487,7 +2677,21 @@ impl<'a> Exporter<'a> {
                                     }
                                 }
                             }
-                            let call_bounds = self.axiom_call_bounds(fun, typs);
+                            let mut call_bounds = self.axiom_call_bounds(fun, typs);
+                            call_bounds.extend(self.marker_call_bounds(fun, typs, args.len()));
+                            // (and those of the functions that the callee's bounds count by
+                            // name, at this call's type arguments)
+                            let mut named = vec![(fun.clone(), typs.clone())];
+                            if let CallTargetKind::DynamicResolved { resolved, typs, .. } = kind {
+                                named.push((resolved.clone(), typs.clone()));
+                            }
+                            for (g, ts) in named {
+                                for b in self.named_fn_bounds(&g, &ts) {
+                                    if !call_bounds.contains(&b) {
+                                        call_bounds.push(b);
+                                    }
+                                }
+                            }
                             let mut arg_closures: Vec<Option<String>> =
                                 args.iter().map(|a| self.closure_arg(a)).collect();
                             if arg_closures.iter().all(|c| c.is_none()) {
@@ -2534,9 +2738,27 @@ impl<'a> Exporter<'a> {
                 self.children(e, &[], out);
                 self.forget_variants(place);
                 if *charge_drop {
+                    // (Verus charges `drop_deallocations::<typ>(old value)`: its bound for the
+                    // type, of a value that is not named otherwise)
+                    let drop_fun = crate::def::fn_drop_deallocations();
+                    let typs: Typs = Arc::new(vec![typ.clone()]);
+                    let bound = self.value_bound(&drop_fun, &typs);
+                    let amount = match &bound {
+                        Some(ValueBound { lo: Some(l), hi: Some(h) }) if l == h => {
+                            Term::Int(l.clone())
+                        }
+                        _ => {
+                            let fun_id = self.fun_id(&drop_fun);
+                            self.apps.insert(fun_id.clone(), drop_fun.clone());
+                            let id = self.next_opaque;
+                            self.next_opaque += 1;
+                            let old = Term::Opaque { id, free_vars: vec![], site: site_of(&e.span) };
+                            Term::App { fun: fun_id, args: vec![old], typ_args: vec![typ_str(typ)], bound }
+                        }
+                    };
                     out.push(Body::Charge {
                         label: "dealloc".to_string(),
-                        amount: None,
+                        amount: Some(amount),
                         origin: "assign_drop".to_string(),
                     });
                     self.rc_drop_charge(typ, None, "assign_drop", out);
@@ -3049,6 +3271,8 @@ impl<'a> Exporter<'a> {
             })
             .collect();
         self.cur = id.clone();
+        self.cur_markers = crate::alloc_check::op_marker_bounds(&x.typ_bounds);
+        self.cur_markers.extend(self.closed_markers.iter().cloned());
         self.cur_bounds = x
             .typ_bounds
             .iter()
@@ -3384,7 +3608,7 @@ pub fn export(merged: &Krate, local: &Krate, crate_name: &str, flags: Vec<String
         }
     }
 
-    let facts: Vec<AxiomFact> = merged.functions.iter().filter_map(|f| axiom_fact(f)).collect();
+    let facts: Vec<AxiomFact> = merged.functions.iter().flat_map(|f| axiom_facts(f)).collect();
     // (an impl with bounds on auto traits has `typ_bounds` that overstate where it applies)
     let impls: Vec<ImplRec> = merged
         .trait_impls
@@ -3424,6 +3648,8 @@ pub fn export(merged: &Krate, local: &Krate, crate_name: &str, flags: Vec<String
         dts: merged.datatypes.iter().map(|d| (d.x.name.clone(), d)).collect(),
         copy_closures,
         cur_bounds: Vec::new(),
+        closed_markers: crate::alloc_check::closed_op_marker_impls(merged),
+        cur_markers: Vec::new(),
         cur_no_dealloc: Vec::new(),
         funs,
         ids,
