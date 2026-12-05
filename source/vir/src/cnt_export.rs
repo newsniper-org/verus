@@ -33,7 +33,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 pub const FORMAT: &str = "verus-cnt-exchange";
-pub const VERSION: &str = "2.2";
+pub const VERSION: &str = "2.3";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Exchange {
@@ -293,6 +293,11 @@ pub struct CallRec {
     /// such as `T: FbipClone` making `call_allocations(<T as Clone>::clone, (a,)) == 0`
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub call_bounds: Vec<MethodBound>,
+    /// For a call of a local function value (`callee` is `local`): the closure (`closures`'
+    /// `id`) that the local always holds, where it is an immutable local initialized by that
+    /// closure expression (format 2.3)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closure: Option<String>,
     pub site: Site,
     /// The callee is the allocator runtime's code or `encapsulates` an allocator: each call is
     /// a source of the counted events
@@ -492,6 +497,28 @@ fn expr_place(e: &Expr) -> Option<&crate::ast::Place> {
         | ExprX::TwoPhaseBorrowMut(p)
         | ExprX::BorrowMutTracked(p) => Some(p),
         _ => None,
+    }
+}
+
+/// The locals that `e` reads (with their disambiguators)
+fn var_idents_of(e: &Expr) -> Vec<VarIdent> {
+    let mut out: Vec<VarIdent> = Vec::new();
+    crate::ast_visitor::expr_visitor_walk(e, &mut |e: &Expr| {
+        if let Some(x) = var_ident(e) {
+            if !out.contains(x) {
+                out.push(x.clone());
+            }
+        }
+        VisitorControlFlow::Recurse
+    });
+    out
+}
+
+fn is_int_typ(t: &Typ) -> bool {
+    match &**t {
+        TypX::Int(_) => true,
+        TypX::Decorate(_, _, t) => is_int_typ(t),
+        _ => false,
     }
 }
 
@@ -910,6 +937,8 @@ fn axiom_call_bounds<'a>(functions: &'a [Function]) -> Vec<AxiomCallBound<'a>> {
 }
 
 struct Exporter<'a> {
+    /// The immutable locals that a closure expression initializes, with the closure's id
+    local_closures: HashMap<VarIdent, String>,
     /// vstd's axioms on the counts of calls (`axiom_call_bounds`)
     axioms: Vec<AxiomCallBound<'a>>,
     /// The traits, by friendly name (for their supertraits)
@@ -924,6 +953,9 @@ struct Exporter<'a> {
     /// `for` loops over integer ranges in the current body: the iterator variable
     /// (`VERUS_iter`, which the loop's `match` scrutinizes) to the range's (start, end)
     for_ranges: HashMap<VarIdent, (Term, Term)>,
+    /// The value at entry of a loop's `decreases` (by the loop expression's address), where it
+    /// is one integer expression whose locals are known there (`find_decreases_at_entry`)
+    decreases_at_entry: HashMap<usize, Term>,
     /// The range of the `for` loop whose `match` is being exported, for its `loop`
     next_for_range: Option<(Term, Term)>,
     /// the spec functions that terms apply, by id
@@ -2025,7 +2057,7 @@ impl<'a> Exporter<'a> {
             ExprX::Loop { is_for_loop, label, cond, body, invs, decrease, .. } => {
                 // a `for` loop over `start..end` completes at most `end - start` iterations (if
                 // `start <= end`, else none); the one that finds the iterator empty breaks
-                let iters = match (*is_for_loop, self.next_for_range.take()) {
+                let mut iters = match (*is_for_loop, self.next_for_range.take()) {
                     (true, Some((start, end))) => Some(Interval {
                         lo: zero(),
                         hi: Some(Term::Ite(
@@ -2040,6 +2072,29 @@ impl<'a> Exporter<'a> {
                 let mut inner = Vec::new();
                 if let Some(cond) = cond {
                     self.effects(cond, &mut inner);
+                }
+                // `decreases d`, one integer: every iteration that completes (or continues)
+                // checks `0 <= d < d at its start` (recursion.rs, `check_decrease`), so at most
+                // `d0` complete (`d0` its value at entry). The evaluation of the condition that
+                // ends the loop is one more start; it costs something only if the condition does.
+                if iters.is_none() {
+                    if let Some(d0) = self.decreases_at_entry.get(&(Arc::as_ptr(e) as usize)) {
+                        let extra = if inner.is_empty() { 0 } else { 1 };
+                        let k = |n: i64| Term::Int(n.to_string());
+                        let d0 = d0.clone();
+                        iters = Some(Interval {
+                            lo: zero(),
+                            hi: Some(Term::Ite(
+                                Box::new(Term::Le(Box::new(zero()), Box::new(d0.clone()))),
+                                Box::new(if extra == 0 {
+                                    d0
+                                } else {
+                                    Term::Add(vec![d0, k(extra)])
+                                }),
+                                Box::new(k(extra)),
+                            )),
+                        });
+                    }
                 }
                 self.effects(body, &mut inner);
                 let source = if *is_for_loop {
@@ -2076,6 +2131,13 @@ impl<'a> Exporter<'a> {
                                 Some(x) => Callee::Local(x),
                                 None => Callee::Unknown,
                             };
+                            let closure = match &callee {
+                                Callee::Local(_) => args
+                                    .first()
+                                    .and_then(var_ident)
+                                    .and_then(|x| self.local_closures.get(x).cloned()),
+                                _ => None,
+                            };
                             // the arguments as a row variable's (`row_var`): a tuple is its
                             // fields, so that `f(x)` matches `call_allocations(f, (x,))`
                             let mut call_args = Vec::new();
@@ -2097,6 +2159,7 @@ impl<'a> Exporter<'a> {
                                 resolved_typ_args: vec![],
                                 app_bounds: vec![],
                                 call_bounds: vec![],
+                                closure,
                                 site: site_of(&e.span),
                                 is_alloc_source: false,
                             }));
@@ -2136,6 +2199,7 @@ impl<'a> Exporter<'a> {
                                 resolved_typ_args,
                                 app_bounds,
                                 call_bounds,
+                                closure: None,
                                 site: site_of(&e.span),
                                 is_alloc_source,
                             }));
@@ -2185,7 +2249,7 @@ impl<'a> Exporter<'a> {
                 ..
             } => {
                 let site = site_of(&e.span);
-                let id = format!("{}@{}:{}:{}", self.cur, site.file, site.line, site.col);
+                let id = self.closure_id(e);
                 let called = called_vars(body);
                 let param_names: HashSet<String> =
                     params.iter().map(|p| p.name.0.to_string()).collect();
@@ -2230,6 +2294,114 @@ impl<'a> Exporter<'a> {
             }
             _ => self.children(e, &[], out),
         }
+    }
+
+    /// The id of the closure expression `e` (`ClosureRec.id`)
+    fn closure_id(&self, e: &Expr) -> String {
+        let site = site_of(&e.span);
+        format!("{}@{}:{}:{}", self.cur, site.file, site.line, site.col)
+    }
+
+    /// `local_closures` for the body `e`: `let f = |..| ..;` with `f` not `mut`
+    fn find_local_closures(&mut self, e: &Expr) {
+        let mut found: Vec<(VarIdent, String)> = Vec::new();
+        crate::ast_visitor::expr_visitor_walk(e, &mut |e: &Expr| {
+            if let ExprX::Block(stmts, _) = &e.x {
+                for st in stmts.iter() {
+                    let crate::ast::StmtX::Decl { pattern, init: Some(init), .. } = &st.x else {
+                        continue;
+                    };
+                    let crate::ast::PatternX::Var(b) = &pattern.x else { continue };
+                    let crate::ast::PlaceX::Temporary(ie) = &init.x else { continue };
+                    let mut ie = strip_wrappers(ie);
+                    // (`{ |..| .. }`)
+                    while let ExprX::Block(ss, Some(tail)) = &ie.x {
+                        if !ss.is_empty() {
+                            break;
+                        }
+                        ie = strip_wrappers(tail);
+                    }
+                    if b.user_mut == Some(false)
+                        && matches!(&ie.x, ExprX::NonSpecClosure { proof_fn_modes: None, .. })
+                    {
+                        found.push((b.name.clone(), self.closure_id(ie)));
+                    }
+                }
+            }
+            VisitorControlFlow::Recurse
+        });
+        self.local_closures = found.into_iter().collect();
+    }
+
+    /// `decreases_at_entry` for the body `e`: a loop that is a statement of a block, with one
+    /// integer `decreases` whose locals are declared earlier in that block (`let mut i = init;`)
+    /// and not mentioned between their declaration and the loop: the value of `decreases` with
+    /// those locals replaced by their initial values
+    fn find_decreases_at_entry(&mut self, e: &Expr) {
+        let mut found: Vec<(usize, Expr)> = Vec::new();
+        crate::ast_visitor::expr_visitor_walk(e, &mut |e: &Expr| {
+            let ExprX::Block(stmts, tail) = &e.x else { return VisitorControlFlow::Recurse };
+            // the loops that are statements of the block, or its tail
+            let loops = stmts
+                .iter()
+                .enumerate()
+                .filter_map(|(k, st)| match &st.x {
+                    crate::ast::StmtX::Expr(le) => Some((k, le)),
+                    _ => None,
+                })
+                .chain(tail.iter().map(|t| (stmts.len(), t)));
+            for (k, le) in loops {
+                let ExprX::Loop { decrease, .. } = &le.x else { continue };
+                if decrease.len() != 1 || !is_int_typ(&decrease[0].typ) {
+                    continue;
+                }
+                let mut d = decrease[0].clone();
+                let mut ok = true;
+                for x in var_idents_of(&d) {
+                    // the latest declaration of `x` before the loop
+                    let decl =
+                        stmts[..k].iter().enumerate().rev().find_map(|(j, st)| match &st.x {
+                            crate::ast::StmtX::Decl { pattern, init: Some(init), .. } => {
+                                match (&pattern.x, &init.x) {
+                                    (
+                                        crate::ast::PatternX::Var(b),
+                                        crate::ast::PlaceX::Temporary(ie),
+                                    ) if b.name == x => Some((j, ie.clone())),
+                                    _ => None,
+                                }
+                            }
+                            _ => None,
+                        });
+                    let Some((j, init)) = decl else {
+                        // (a parameter, which `term` reads as its entry value where it is
+                        // stable)
+                        continue;
+                    };
+                    let needle = format!("{:?}", x);
+                    if stmts[j + 1..k].iter().any(|st| format!("{:?}", st).contains(&needle))
+                        || format!("{:?}", init).contains(&needle)
+                    {
+                        ok = false;
+                        break;
+                    }
+                    d = crate::ast_visitor::map_expr_visitor(&d, &|e: &Expr| {
+                        Ok(match &e.x {
+                            ExprX::Var(y) if *y == x => init.clone(),
+                            _ if expr_place(e).is_some() && var_ident(e) == Some(&x) => {
+                                init.clone()
+                            }
+                            _ => e.clone(),
+                        })
+                    })
+                    .expect("the map does not fail");
+                }
+                if ok {
+                    found.push((Arc::as_ptr(le) as usize, d));
+                }
+            }
+            VisitorControlFlow::Recurse
+        });
+        self.decreases_at_entry = found.into_iter().map(|(k, d)| (k, self.term(&d))).collect();
     }
 
     fn arg(&mut self, a: &Expr) -> Arg {
@@ -2324,7 +2496,11 @@ impl<'a> Exporter<'a> {
             _ => HashMap::new(),
         };
         let body = match &x.body {
-            Some(b) if with_body && !skip_body => Some(self.body(b)),
+            Some(b) if with_body && !skip_body => {
+                self.find_local_closures(b);
+                self.find_decreases_at_entry(b);
+                Some(self.body(b))
+            }
             _ => None,
         };
         self.stable = None;
@@ -2456,9 +2632,11 @@ pub fn export(merged: &Krate, local: &Krate, crate_name: &str, flags: Vec<String
         }
     }
     let mut ex = Exporter {
+        local_closures: HashMap::new(),
         axioms: axiom_call_bounds(&merged.functions),
         traits: merged.traits.iter().map(|t| (path_as_friendly_rust_name(&t.x.name), t)).collect(),
         for_ranges: HashMap::new(),
+        decreases_at_entry: HashMap::new(),
         next_for_range: None,
         apps: HashMap::new(),
         facts,
