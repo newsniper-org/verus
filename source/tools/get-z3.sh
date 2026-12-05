@@ -1,9 +1,10 @@
 #! /bin/bash -eu
 
 z3_version="5.4.2"
-# (fork) 5.4.2 is not released yet: take it from Z3's nightly build, which is replaced every
-# day. Verus was last tested with the nightly built from Z3 commit $z3_tested_build. When 5.4.2 is
-# released, set z3_tag="z3-$z3_version" (and check the asset names below).
+# (fork) 5.4.2 was never released: Z3 went from the 5.4.2 nightly to 5.5.0 (2026-12-05), and the
+# nightly now carries 5.5.x, so this download of 5.4.2 fails. Verus was tested with the nightly
+# built from Z3 commit $z3_tested_build; tools/build-z3.sh builds that commit from source (CI does
+# this on every platform).
 z3_tag="Nightly"
 z3_tested_build="433f6dc34c1b92a9d3e4aa53fb5a7b9952788809"
 

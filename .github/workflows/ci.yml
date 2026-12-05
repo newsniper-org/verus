@@ -161,11 +161,27 @@ jobs:
         working-directory: ./source/tools/line_count
         run: cargo nextest run
 
-  # (fork) Z3 5.4.2 is not released, and Z3's nightly release is replaced every day: build the
-  # commit whose nightly Verus was tested with (`z3_tested_build` in tools/get-z3.sh) once, cached,
-  # for the Linux jobs
+  # (fork) Verus pins Z3 5.4.2, which was never released (Z3 went from the 5.4.2 nightly to 5.5.0),
+  # and the nightly release has moved on: build the commit whose nightly Verus was tested with
+  # (`z3_tested_build` in tools/get-z3.sh) once per platform, cached
   z3:
-    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        build: [linux, macos-x86_64, windows]
+        include:
+          - build: linux
+            os: ubuntu-24.04
+          - build: macos-x86_64
+            os: macos-15-intel
+          - build: windows
+            os: windows-2022
+
+    runs-on: ${{ matrix.os }}
+
+    defaults:
+      run:
+        shell: bash
+
     steps:
       - name: checkout
         uses: actions/checkout@v6
@@ -174,28 +190,44 @@ jobs:
         id: cache
         uses: actions/cache@v4
         with:
-          path: source/z3
-          key: z3-ubuntu-24.04-${{ hashFiles('source/tools/get-z3.sh', 'source/tools/build-z3.sh') }}
+          path: |
+            source/z3
+            source/z3.exe
+          key: z3-${{ matrix.os }}-${{ hashFiles('source/tools/get-z3.sh', 'source/tools/build-z3.sh') }}
 
       - name: build z3
         if: steps.cache.outputs.cache-hit != 'true'
         working-directory: ./source
         run: |
-          sudo apt-get update
-          sudo apt-get install -y ninja-build
+          case "${{ matrix.build }}" in
+            linux)
+              sudo apt-get update
+              sudo apt-get install -y ninja-build
+              ;;
+            macos-x86_64)
+              brew install ninja
+              ;;
+            windows)
+              export Z3_CMAKE_GENERATOR="Visual Studio 17 2022"
+              ;;
+          esac
           ./tools/build-z3.sh "$RUNNER_TEMP/z3-build"
 
       - name: check z3
         working-directory: ./source
         run: |
-          ./z3 --version
-          ./z3 --version | grep -q "build hashcode $(sed -n 's/^z3_tested_build="\(.*\)"$/\1/p' tools/get-z3.sh)"
+          z3=./z3; [ -f z3.exe ] && z3=./z3.exe
+          $z3 --version
+          $z3 --version | grep -q "build hashcode $(sed -n 's/^z3_tested_build="\(.*\)"$/\1/p' tools/get-z3.sh)"
 
       - name: upload z3
         uses: actions/upload-artifact@v4
         with:
-          name: z3-linux
-          path: source/z3
+          name: z3-${{ matrix.build }}
+          path: |
+            source/z3
+            source/z3.exe
+          if-no-files-found: error
           retention-days: 1
 
   # check if it builds and runs on linux, running the full test suite
@@ -290,20 +322,17 @@ jobs:
         uses: actions/checkout@v6
 
       - name: get z3 (the tested build, from the z3 job)
-        if: matrix.build == 'linux'
         uses: actions/download-artifact@v4
         with:
-          name: z3-linux
+          name: z3-${{ matrix.build }}
           path: ./source
 
-      - name: get z3
+      - name: check z3
         working-directory: ./source
         run: |
-          # (fork) other platforms take Z3's current nightly (get-z3.sh warns when it is not the
-          # tested build)
-          if [ "${{ matrix.build }}" != "linux" ]; then ./tools/get-z3.sh; fi
-          chmod +x z3 || true
-          echo z3 version `./z3 --version`
+          chmod +x z3 z3.exe 2>/dev/null || true
+          z3=./z3; [ -f z3.exe ] && z3=./z3.exe
+          echo z3 version `$z3 --version`
 
       - name: setup rust
         uses: dtolnay/rust-toolchain@master
