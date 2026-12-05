@@ -110,7 +110,7 @@ fn cnt_export_contents_and_roundtrip() {
     assert_eq!(text, again);
 
     assert_eq!(ex.format, "verus-cnt-exchange");
-    assert_eq!(ex.version, "2.3");
+    assert_eq!(ex.version, "2.4");
     assert_eq!(
         ex.labels.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(),
         ["alloc", "dealloc", "stack", "rc_dup", "rc_drop", "arc_dup", "arc_drop"]
@@ -339,7 +339,7 @@ fn cnt_export_1_1_facts() {
     assert!(result.is_ok(), "verification failed: {:?}", result.err().map(|e| e.errors));
     let text = std::fs::read_to_string(&path).expect("the export was not written");
     let ex: Exchange = serde_json::from_str(&text).unwrap();
-    assert_eq!(ex.version, "2.3");
+    assert_eq!(ex.version, "2.4");
     // the implicit drop of `b`: drop_deallocations(b) is exactly 1 for a Box<u64>
     fn charges(b: &Body, out: &mut Vec<Term>) {
         match b {
@@ -599,7 +599,7 @@ fn cnt_export_method_and_call_bounds() {
     assert!(result.is_ok(), "verification failed: {:?}", result.err().map(|e| e.errors));
     let text = std::fs::read_to_string(&path).expect("the export was not written");
     let ex: Exchange = serde_json::from_str(&text).unwrap();
-    assert_eq!(ex.version, "2.3");
+    assert_eq!(ex.version, "2.4");
 
     let dup = find(&ex, "::dup");
     let mb = dup
@@ -698,7 +698,7 @@ fn cnt_export_local_closure_calls() {
     assert!(result.is_ok(), "verification failed: {:?}", result.err().map(|e| e.errors));
     let text = std::fs::read_to_string(&path).expect("the export was not written");
     let ex: Exchange = serde_json::from_str(&text).unwrap();
-    assert_eq!(ex.version, "2.3");
+    assert_eq!(ex.version, "2.4");
     fn local_call(b: &Body) -> Option<&CallRec> {
         match b {
             Body::Call(c) if matches!(c.callee, Callee::Local(_)) => Some(c),
@@ -836,4 +836,86 @@ fn cnt_export_seq_clone_and_vec_drop_bounds() {
         .find(|f| f["id"].as_str().is_some_and(|s| s.ends_with("::drop_it")));
     let app = find_app(&drop_it.unwrap()["body"], "drop_deallocations").unwrap();
     assert_eq!(app["bound"], serde_json::json!({ "lo": "0", "hi": "1" }), "{}", text);
+}
+
+// a loop's `invariant` / `ensures` bounds on the counters where it exits (`exit_bounds`): a
+// local's own bound is substituted (`deallocated() <= i`, `i <= n`), a `for` loop's wrapped
+// invariant is read, and `invariant_except_break` is not used
+#[test]
+fn cnt_export_loop_exit_bounds() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.json");
+    let opt = format!("emit-cnt={}", path.display());
+    let code = verus_code_str! {
+        use vstd::prelude::*;
+
+        fn consume(b: Box<u64>) deallocates 1 {}
+
+        fn while_let(v: &mut Vec<(Box<u64>, Box<u64>)>)
+            requires old(v)@.len() <= 100,
+            deallocates 200
+        {
+            while let Some((x, _)) = v.pop()
+                invariant_except_break deallocated() + 2 * v@.len() <= 200,
+                ensures deallocated() <= 200,
+                decreases v@.len(),
+            {
+                consume(x);
+            }
+        }
+
+        fn in_loop(v: &mut Vec<Box<u64>>, n: u64) deallocates n {
+            let mut i = 0;
+            while i < n
+                invariant i <= n, deallocated() <= i,
+                decreases n - i,
+            {
+                match v.pop() { Some(x) => consume(x), None => {} }
+                i = i + 1;
+            }
+        }
+
+        fn slice(s: &[u64]) -> (r: u64) allocates 0 deallocates 0 {
+            let mut r = 0u64;
+            for x in s.iter()
+                invariant allocated() == 0, deallocated() == 0,
+            {
+                r = *x;
+            }
+            r
+        }
+    };
+    let result =
+        verify_one_file("cnt_export_loop_exit_bounds", code.to_string(), &["-V alloc-check", &opt]);
+    assert!(result.is_ok(), "verification failed: {:?}", result.err().map(|e| e.errors));
+    let text = std::fs::read_to_string(&path).expect("the export was not written");
+    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+    fn find_loop(v: &serde_json::Value) -> Option<&serde_json::Value> {
+        match v {
+            serde_json::Value::Object(m) => {
+                m.get("loop").or_else(|| m.values().find_map(find_loop))
+            }
+            serde_json::Value::Array(a) => a.iter().find_map(find_loop),
+            _ => None,
+        }
+    }
+    let exit_bounds = |name: &str| {
+        let f = v["functions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["id"].as_str().is_some_and(|s| s.ends_with(name)))
+            .unwrap();
+        find_loop(&f["body"]).unwrap()["exit_bounds"].clone()
+    };
+    use serde_json::json;
+    assert_eq!(exit_bounds("::while_let"), json!([{ "label": "dealloc", "hi": { "int": "200" } }]));
+    assert_eq!(exit_bounds("::in_loop"), json!([{ "label": "dealloc", "hi": { "var": "n" } }]));
+    assert_eq!(
+        exit_bounds("::slice"),
+        json!([
+            { "label": "alloc", "lo": { "int": "0" }, "hi": { "int": "0" } },
+            { "label": "dealloc", "lo": { "int": "0" }, "hi": { "int": "0" } }
+        ])
+    );
 }
