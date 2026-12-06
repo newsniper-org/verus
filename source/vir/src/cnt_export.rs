@@ -650,12 +650,20 @@ fn first_mut_borrows(e: &Expr, x: &VarIdent, needle: &str, out: &mut Vec<usize>)
         return;
     }
     match &e.x {
+        // `&mut *x` (a reborrow), and `x` itself (a move of the reference, or its implicit
+        // reborrow): each gives the callee the referent as it is now
         ExprX::TwoPhaseBorrowMut(p) | ExprX::BorrowMut(p) => {
             if let PlaceX::DerefMut(q) = &p.x {
                 if matches!(&q.x, PlaceX::Local(y) if y == x) {
                     out.push(Arc::as_ptr(e) as usize);
                 }
             }
+        }
+        ExprX::ReadPlace(p, _) | ExprX::ImplicitReborrowOrSpecRead(p, _, _)
+            if matches!(&p.x, PlaceX::Local(y) if y == x)
+                && is_mut_ref_typ(&crate::ast_util::undecorate_typ(&e.typ)) =>
+        {
+            out.push(Arc::as_ptr(e) as usize);
         }
         ExprX::Block(stmts, tail) => {
             for st in stmts.iter() {
@@ -1150,6 +1158,9 @@ fn seq_sum_label(f: &Fun) -> Option<(&'static str, &'static str)> {
         "vstd::std_specs::slice::seq_contains_deallocations" => Some(("dealloc", PARTIAL_EQ_EQ)),
         "vstd::std_specs::slice::seq_ne_deallocations"
         | "vstd::std_specs::slice::seq_eq_deallocations" => Some(("dealloc", PARTIAL_EQ_NE)),
+        // (`lemma_seq_ne_allocates_zero`; `seq_eq_allocates` is `seq_ne_allocates` or 0)
+        "vstd::std_specs::slice::seq_ne_allocates"
+        | "vstd::std_specs::slice::seq_eq_allocates" => Some(("alloc", PARTIAL_EQ_NE)),
         _ => None,
     }
 }
@@ -1630,6 +1641,22 @@ impl<'a> Exporter<'a> {
     /// (`deallocates 0`), or a vstd axiom bounds the call by 0 (`axiom_fbip_clone`, ..)
     fn method_counts_zero(&mut self, method_name: &str, trait_typs: &Typs, label: &str) -> bool {
         let funs: Vec<&'a Function> = self.funs.values().copied().collect();
+        // an operator marker of the function being exported (`T: FipPartialEq`): the method's
+        // calls at its type arguments allocate (deallocate) nothing, as the marker's
+        // `call_allocates` bound states
+        {
+            use crate::alloc_check::{OpLevel, op_marker_covers_call};
+            let level = if label == "alloc" { OpLevel::Fbip } else { OpLevel::Fip };
+            for f in funs.iter() {
+                if let FunctionKind::TraitMethodDecl { trait_path, .. } = &f.x.kind {
+                    if fun_as_friendly_rust_name(&f.x.name) == method_name
+                        && op_marker_covers_call(&self.cur_markers, trait_path, trait_typs, level)
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
         for f in funs {
             let FunctionKind::TraitMethodImpl { method, trait_typ_args, .. } = &f.x.kind else {
                 continue;
@@ -2020,21 +2047,41 @@ impl<'a> Exporter<'a> {
             if q.quant != air::ast::Quant::Forall {
                 continue;
             }
-            let ExprX::Binary(BinaryOp::Inequality(InequalityOp::Le), lhs, rhs) =
-                &strip_wrappers(body).x
-            else {
-                continue;
+            // `call_<label>(g, (xs,)) <= e`, `call_<label>(g, (xs,)) == e` (or `e == ..`), and
+            // `!g.allocates(xs)` / `!g.deallocates(xs)` (the call counts nothing: 0)
+            let counter = |e: &Expr| match &strip_wrappers(e).x {
+                ExprX::Call { target: CallTarget::BuiltinSpecFun(f, _, _), args, .. } => {
+                    match f {
+                        BuiltinSpecFun::ClosureAlloc => Some(("alloc", args.clone())),
+                        BuiltinSpecFun::ClosureDeallocations => Some(("dealloc", args.clone())),
+                        _ => None,
+                    }
+                }
+                _ => None,
             };
-            let ExprX::Call { target: CallTarget::BuiltinSpecFun(f, _, _), args, .. } =
-                &strip_wrappers(lhs).x
-            else {
-                continue;
-            };
-            let label = match f {
-                BuiltinSpecFun::ClosureAlloc => "alloc",
-                BuiltinSpecFun::ClosureDeallocations => "dealloc",
-                _ => continue,
-            };
+            let (label, args, hi): (&str, Arc<Vec<Expr>>, Option<&Expr>) =
+                match &strip_wrappers(body).x {
+                    ExprX::Binary(BinaryOp::Inequality(InequalityOp::Le), lhs, rhs) => {
+                        let Some((l, a)) = counter(lhs) else { continue };
+                        (l, a, Some(rhs))
+                    }
+                    ExprX::Binary(BinaryOp::Eq(_), lhs, rhs) => match (counter(lhs), counter(rhs)) {
+                        (Some((l, a)), None) => (l, a, Some(rhs)),
+                        (None, Some((l, a))) => (l, a, Some(lhs)),
+                        _ => continue,
+                    },
+                    ExprX::Unary(UnaryOp::Not, e1) => match &strip_wrappers(e1).x {
+                        ExprX::Call {
+                            target: CallTarget::BuiltinSpecFun(f, _, _), args, ..
+                        } => match f {
+                            BuiltinSpecFun::ClosureAllocates => ("alloc", args.clone(), None),
+                            BuiltinSpecFun::ClosureDealloc => ("dealloc", args.clone(), None),
+                            _ => continue,
+                        },
+                        _ => continue,
+                    },
+                    _ => continue,
+                };
             let [g, tuple] = &args[..] else { continue };
             // a function by name (`T::clone`), or (format 2.6) a function-typed parameter, as
             // `param:` and its name
@@ -2063,7 +2110,10 @@ impl<'a> Exporter<'a> {
                 typ_args,
                 label: label.to_string(),
                 params: names,
-                hi: self.term(rhs),
+                hi: match hi {
+                    Some(rhs) => self.term(rhs),
+                    None => zero(),
+                },
             });
         }
         out
