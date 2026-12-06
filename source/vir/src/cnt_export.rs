@@ -1894,7 +1894,9 @@ impl<'a> Exporter<'a> {
             return None;
         }
         let add = |a: Option<i128>, b: Option<i128>| Some(a?.checked_add(b?)?);
-        if self.no_dealloc(t) {
+        // (a drop that cannot deallocate may still drop an `Rc` that is not the last one, in a
+        // `Drop::drop` that clones it first: only a drop that runs no such code is 0)
+        if self.no_dealloc(t) && !self.drop_runs_code(t, 8) {
             return Some((0, Some(0)));
         }
         let rec = |t: &Typ| self.rc_drop_bound(arc, t, fuel - 1);
@@ -2048,10 +2050,90 @@ impl<'a> Exporter<'a> {
         }
     }
 
+    /// Whether dropping a value of type `t` may run code other than std's and vstd's (whose drops
+    /// only drop what the value holds): a `Drop::drop` of the crate or of another one, or one
+    /// that is not seen (a type parameter, a `dyn` or opaque type, an external datatype's hidden
+    /// fields, a closure's captures)
+    fn drop_runs_code(&self, t: &Typ, fuel: u32) -> bool {
+        if fuel == 0 {
+            return true;
+        }
+        let rec = |t: &Typ| self.drop_runs_code(t, fuel - 1);
+        let std_or_vstd = |k: &crate::ast::CrateId| match k {
+            crate::ast::CrateId::Core | crate::ast::CrateId::Alloc | crate::ast::CrateId::Vstd => {
+                true
+            }
+            crate::ast::CrateId::Id(n, _) => n.as_str() == "std",
+            crate::ast::CrateId::Internal => false,
+        };
+        match &**t {
+            TypX::Bool
+            | TypX::Int(_)
+            | TypX::Real
+            | TypX::Float(_)
+            | TypX::SpecFn(..)
+            | TypX::FnDef(..)
+            | TypX::ConstInt(_)
+            | TypX::ConstBool(_)
+            | TypX::TypeId
+            | TypX::Air(_)
+            | TypX::MutRef(_) => false,
+            TypX::Decorate(
+                TypDecoration::Ref | TypDecoration::ConstPtr | TypDecoration::Ghost,
+                _,
+                _,
+            ) => false,
+            TypX::Decorate(_, a, inner) => {
+                a.as_ref().is_some_and(|a| rec(&a.allocator_typ)) || rec(inner)
+            }
+            TypX::Boxed(inner) => rec(inner),
+            TypX::Primitive(Primitive::Ptr | Primitive::Global, _) => false,
+            TypX::Primitive(_, args) => args.iter().any(|a| rec(a)),
+            TypX::Datatype(Dt::Tuple(_), args, _) => args.iter().any(|a| rec(a)),
+            TypX::Datatype(dt @ Dt::Path(p), args, _) => {
+                if std_or_vstd(&p.krate) {
+                    // (std's and vstd's drops drop what the value holds: its type arguments)
+                    return args.iter().any(|a| rec(a));
+                }
+                let Some(d) = self.dts.get(dt) else { return true };
+                if d.x.destructor
+                    || matches!(d.x.transparency, crate::ast::DatatypeTransparency::Never)
+                    || d.x.typ_params.len() != args.len()
+                {
+                    return true;
+                }
+                let map: HashMap<Ident, Typ> =
+                    d.x.typ_params
+                        .iter()
+                        .map(|(x, _)| x.clone())
+                        .zip(args.iter().cloned())
+                        .collect();
+                d.x.variants.iter().any(|v| {
+                    v.fields.iter().any(|f| f.a.1 == Mode::Exec && rec(&subst_typ(&f.a.0, &map)))
+                })
+            }
+            // (a `Copy` type has no drop glue)
+            TypX::TypParam(_) | TypX::Projection { .. } | TypX::PointeeMetadata(_) => {
+                let typs: Typs = Arc::new(vec![t.clone()]);
+                !self.trait_holds(COPY, &typs, 8)
+            }
+            TypX::AnonymousClosure(_, _, _, id) => !self.copy_closures.contains(id),
+            TypX::Dyn(..) | TypX::Opaque { .. } => true,
+        }
+    }
+
     /// The RC drop charges for dropping a value of type `t` (`v`: its expression, if any)
     fn rc_drop_charge(&mut self, t: &Typ, v: Option<&Expr>, origin: &str, out: &mut Vec<Body>) {
         for (_, label, arc, dup) in RC_LABELS.iter() {
             if *dup {
+                // (a `Drop::drop` may clone an `Rc` or an `Arc`: how often is not known)
+                if self.drop_runs_code(t, 8) {
+                    out.push(Body::Charge {
+                        label: label.to_string(),
+                        amount: None,
+                        origin: origin.to_string(),
+                    });
+                }
                 continue;
             }
             let bound = self.rc_drop_bound(*arc, t, 8);
@@ -3061,7 +3143,7 @@ impl<'a> Exporter<'a> {
                                 arg_closures.clear();
                             }
                             let args = args.iter().map(|a| self.arg(a)).collect();
-                            out.push(Body::Call(CallRec {
+                            let call = Body::Call(CallRec {
                                 callee: Callee::Fun { id: self.fun_id(fun), resolved },
                                 args,
                                 typ_args,
@@ -3072,12 +3154,37 @@ impl<'a> Exporter<'a> {
                                 arg_closures,
                                 site: site_of(&e.span),
                                 is_alloc_source,
-                            }));
+                            });
+                            // calling an `async fn` makes a future and runs none of its body,
+                            // which runs (once) where the future is awaited, perhaps elsewhere:
+                            // here, at most the body's cost
+                            let is_async =
+                                |g: &Fun| self.funs.get(g).is_some_and(|f| f.x.attrs.is_async);
+                            let async_callee = is_async(fun)
+                                || matches!(kind, CallTargetKind::DynamicResolved { resolved, .. }
+                                    if is_async(resolved));
+                            if async_callee {
+                                let cond = self.opaque(e);
+                                out.push(Body::If { cond, then: Box::new(call), els: None });
+                            } else {
+                                out.push(call);
+                            }
                         }
                     }
                     CallTarget::FnSpec(_)
                     | CallTarget::BuiltinSpecFun(..)
                     | CallTarget::AssumeExternal => {}
+                }
+            }
+            // (awaiting a future runs what is left of it, not known here)
+            ExprX::Await(_) => {
+                self.children(e, &[], out);
+                for label in ["alloc", "dealloc"].into_iter().chain(RC_LABELS.iter().map(|l| l.1)) {
+                    out.push(Body::Charge {
+                        label: label.to_string(),
+                        amount: None,
+                        origin: "await".to_string(),
+                    });
                 }
             }
             ExprX::ChargeDeallocations(amount) => {
@@ -3843,6 +3950,7 @@ fn is_structured(e: &Expr) -> bool {
             | ExprX::Loop { .. }
             | ExprX::Call { .. }
             | ExprX::ChargeDeallocations(..)
+            | ExprX::Await(..)
             | ExprX::Assign { charge_drop: true, .. }
             | ExprX::Return(..)
             | ExprX::BreakOrContinue { .. }

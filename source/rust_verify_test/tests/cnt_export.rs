@@ -1487,3 +1487,77 @@ fn cnt_export_spec_definitions_without_function_context() {
         .clone();
     assert!(my["body"]["app"].get("bound").is_none(), "{my}");
 }
+
+/// A drop that may run a `Drop::drop` (of the crate, or one not seen: a type parameter's) may
+/// clone an `Rc`: its `rc_dup` count is not known. Calling an `async fn` runs none of its body
+/// (here, at most the body's cost); awaiting runs what is left of a future, which is not known.
+/// (Verus does not check the `rc_dup` bounds below: only the backend does.)
+#[test]
+fn cnt_export_drops_that_run_code_and_async_calls() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.json");
+    let opt = format!("emit-cnt={}", path.display());
+    let code = verus_code_str! {
+        use vstd::prelude::*;
+        use std::rc::Rc;
+
+        pub struct S { pub a: Rc<u64> }
+
+        impl Drop for S {
+            fn drop(&mut self)
+                opens_invariants none
+                no_unwind
+            {
+                let k = self.a.clone();
+            }
+        }
+
+        fn drops_s(s: S)
+            ensures vstd::cnt::counts_at_most(vstd::cnt::RcLabel::RcDup, 0)
+        {
+        }
+
+        fn drops_t<T>(x: T)
+            ensures vstd::cnt::counts_at_most(vstd::cnt::RcLabel::RcDup, 0)
+        {
+        }
+
+        fn drops_rc(x: Rc<u64>)
+            ensures vstd::cnt::counts_at_most(vstd::cnt::RcLabel::RcDup, 0)
+        {
+        }
+
+        async fn g(r: Rc<u64>) -> Rc<u64> {
+            r.clone()
+        }
+
+        fn makes_future(r: Rc<u64>) {
+            let fut = g(r);
+        }
+
+        async fn awaits(r: Rc<u64>) {
+            let x = g(r).await;
+        }
+    };
+    let result = verify_one_file(
+        "cnt_export_drops_that_run_code_and_async_calls",
+        code.to_string(),
+        &["-V alloc-check", &opt],
+    );
+    assert!(result.is_ok(), "verification failed: {:?}", result.err().map(|e| e.errors));
+    let text = std::fs::read_to_string(&path).expect("the export was not written");
+    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let unknown_dup = |name: &str| {
+        let f = export_fn(&v, name);
+        f["body"].to_string().contains(r#"{"charge":{"label":"rc_dup","amount":null"#)
+    };
+    assert!(unknown_dup("::drops_s"), "{}", export_fn(&v, "::drops_s")["body"]);
+    assert!(unknown_dup("::drops_t"), "{}", export_fn(&v, "::drops_t")["body"]);
+    assert!(!unknown_dup("::drops_rc"), "{}", export_fn(&v, "::drops_rc")["body"]);
+    // the call of `g` is under a condition that is not known
+    let f = export_fn(&v, "::makes_future");
+    let i = find_key(&f["body"], "if").unwrap_or_else(|| panic!("no if: {}", f["body"]));
+    assert!(i.to_string().contains("::g\""), "{i}");
+    let f = export_fn(&v, "::awaits");
+    assert!(f["body"].to_string().contains(r#""origin":"await""#), "{}", f["body"]);
+}
