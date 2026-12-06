@@ -2892,6 +2892,10 @@ impl<'a> Exporter<'a> {
                     self.flags.remove(x);
                 }
                 self.vfacts.clear();
+                // the bounds where the loop exits, read with what holds at every exit (a break,
+                // or the condition): the facts at the top of an iteration, before the condition
+                // and the body add their own
+                let exit_bounds = self.exit_bounds(invs);
                 // the condition is evaluated on every iteration
                 let mut inner = Vec::new();
                 if let Some(cond) = cond {
@@ -2934,7 +2938,7 @@ impl<'a> Exporter<'a> {
                     decreases: !decrease.is_empty(),
                     iters,
                     inv_mentions_counter: invs.iter().any(|inv| mentions_counter(&inv.inv)),
-                    exit_bounds: self.exit_bounds(invs),
+                    exit_bounds,
                     body: Self::seq(inner),
                 })));
                 for x in assigned.iter() {

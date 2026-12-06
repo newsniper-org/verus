@@ -1226,3 +1226,79 @@ fn cnt_export_entry_referents_and_axioms() {
     assert!(mb.contains(r#""fun":"param:g","typ_args":[],"label":"alloc""#), "{mb}");
     assert!(mb.contains(r#""fun":"param:g","typ_args":[],"label":"dealloc""#), "{mb}");
 }
+
+// a loop's exit bounds are read with the facts that hold at every exit, not with those at the end
+// of its body: here the loop leaves at a `break` where `opt is None` and `f` is false, while at
+// the end of the body `opt is Some` (the `None` arm breaks) and `f` is true
+#[test]
+fn cnt_export_exit_bounds_facts_at_every_exit() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.json");
+    let opt = format!("emit-cnt={}", path.display());
+    let code = verus_code_str! {
+        use vstd::prelude::*;
+
+        fn variant_at_break() allocates 1 {
+            let mut opt: Option<u8> = Some(1);
+            loop
+                invariant_except_break opt is Some, allocated() == 0,
+                invariant allocated() <= (if opt is Some { 0int } else { 1int }),
+                decreases 1int,
+            {
+                let b = Box::new(0u8);
+                opt = None;
+                match opt { None => { break; } Some(_) => {} }
+            }
+        }
+
+        fn flag_at_break(c: bool) allocates 1 {
+            let mut f = false;
+            let mut k: u8 = 0;
+            while k < 10
+                invariant_except_break allocated() == 0, c ==> !f,
+                invariant k <= 10, allocated() <= (if f { 0int } else { 1int }),
+                decreases 10 - k,
+            {
+                if c {
+                    let b = Box::new(0u8);
+                    break;
+                }
+                f = true;
+                k = k + 1;
+            }
+        }
+    };
+    let result = verify_one_file(
+        "cnt_export_exit_bounds_facts_at_every_exit",
+        code.to_string(),
+        &["-V alloc-check", &opt],
+    );
+    assert!(result.is_ok(), "verification failed: {:?}", result.err().map(|e| e.errors));
+    let text = std::fs::read_to_string(&path).expect("the export was not written");
+    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+    fn find_loop(v: &serde_json::Value) -> Option<&serde_json::Value> {
+        match v {
+            serde_json::Value::Object(m) => m.get("loop").or_else(|| m.values().find_map(find_loop)),
+            serde_json::Value::Array(a) => a.iter().find_map(find_loop),
+            _ => None,
+        }
+    }
+    for name in ["::variant_at_break", "::flag_at_break"] {
+        let f = v["functions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["id"].as_str().is_some_and(|s| s.ends_with(name)))
+            .unwrap();
+        let eb = find_loop(&f["body"]).unwrap()["exit_bounds"].clone();
+        let hi = eb
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|b| b["label"] == "alloc")
+            .map(|b| b["hi"].clone())
+            .unwrap_or_else(|| panic!("{name}: {eb}"));
+        assert!(hi.get("ite").is_some(), "{name}: {hi}");
+        assert_ne!(hi["ite"][0], serde_json::json!({ "bool": true }), "{name}: {hi}");
+    }
+}
