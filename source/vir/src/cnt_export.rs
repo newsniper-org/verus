@@ -291,7 +291,7 @@ pub enum Body {
     If { cond: Term, then: Box<Body>, els: Option<Box<Body>> },
     Match { arms: Vec<Arm> },
     Loop(Box<LoopRec>),
-    Call(CallRec),
+    Call(Box<CallRec>),
     Charge { label: String, amount: Option<Term>, origin: String },
     Closure(String),
     Return,
@@ -3778,7 +3778,7 @@ impl<'a> Exporter<'a> {
                                 }
                             }
                             let args = call_args;
-                            out.push(Body::Call(CallRec {
+                            out.push(Body::Call(Box::new(CallRec {
                                 callee,
                                 args,
                                 typ_args: vec![],
@@ -3791,7 +3791,7 @@ impl<'a> Exporter<'a> {
                                 result: None,
                                 site: site_of(&e.span),
                                 is_alloc_source: false,
-                            }));
+                            })));
                         } else if mode == Some(Mode::Exec) || mode.is_none() {
                             let resolved = match kind {
                                 CallTargetKind::DynamicResolved { resolved, .. } => {
@@ -3842,7 +3842,7 @@ impl<'a> Exporter<'a> {
                                 arg_closures.clear();
                             }
                             let args = args.iter().map(|a| self.arg(a)).collect();
-                            let call = Body::Call(CallRec {
+                            let call = Body::Call(Box::new(CallRec {
                                 callee: Callee::Fun { id: self.fun_id(fun), resolved },
                                 args,
                                 typ_args,
@@ -3855,7 +3855,7 @@ impl<'a> Exporter<'a> {
                                 result,
                                 site: site_of(&e.span),
                                 is_alloc_source,
-                            });
+                            }));
                             // calling an `async fn` makes a future and runs none of its body,
                             // which runs (once) where the future is awaited, perhaps elsewhere:
                             // here, at most the body's cost
