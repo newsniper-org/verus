@@ -4039,7 +4039,7 @@ impl<'a> Exporter<'a> {
     /// What is known after one of several cases: `if c1 { s1 } else if c2 { s2 } .. else
     /// { last }`. A value that one case knows and another does not is a fresh condition there.
     fn merge_known(&mut self, cases: &[(Term, Known)], last: Known) -> Known {
-        fn merge<K: Clone + Eq + std::hash::Hash>(
+        fn merge<K: Clone + Eq + std::hash::Hash + std::fmt::Debug>(
             cases: Vec<(&Term, &HashMap<K, Term>)>,
             last: &HashMap<K, Term>,
             fresh: &mut dyn FnMut() -> Term,
@@ -4048,6 +4048,9 @@ impl<'a> Exporter<'a> {
             for (_, s) in cases.iter() {
                 keys.extend(s.keys());
             }
+            // (in a fixed order, so that the fresh conditions' ids do not depend on the maps'
+            // order: the same crate gives the same export)
+            keys.sort_by_cached_key(|k| format!("{:?}", k));
             let mut out = HashMap::new();
             for k in keys {
                 if out.contains_key(k) {
