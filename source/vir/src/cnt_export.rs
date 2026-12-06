@@ -1962,7 +1962,12 @@ impl<'a> Exporter<'a> {
                         // a datatype without a `Drop` impl: its fields' drops, those of the
                         // variant it holds (the least and the most over the variants)
                         let d = self.dts.get(dt)?;
-                        if d.x.destructor || d.x.typ_params.len() != args.len() {
+                        // (an external or `external_body` datatype has no fields here, although
+                        // its value has some that its drop drops)
+                        if d.x.destructor
+                            || d.x.typ_params.len() != args.len()
+                            || matches!(d.x.transparency, crate::ast::DatatypeTransparency::Never)
+                        {
                             return None;
                         }
                         let map: HashMap<Ident, Typ> =
@@ -2361,23 +2366,26 @@ impl<'a> Exporter<'a> {
                 && ax.typ_params.iter().all(|p| map.contains_key(p))
                 && self.bounds_hold_fuel(&ax.bounds, &map, 8)
             {
-                found.push(i);
+                found.push((i, map));
             }
         }
         let saved = self.stable.take();
         let out = found
             .into_iter()
-            .map(|i| {
+            .map(|(i, map)| {
                 let (label, params, hi, fun) = {
                     let ax = &self.axioms[i];
                     (ax.label, ax.params.clone(), ax.hi, ax.fun.clone())
                 };
+                // (the bound is the axiom's at this instance: its type parameters are this
+                // call's type arguments)
+                let hi = subst_expr_typs(hi, &map);
                 MethodBound {
                     fun: self.fun_id(&fun),
                     typ_args: typs.iter().map(typ_str).collect(),
                     label: label.to_string(),
                     params,
-                    hi: self.term(hi),
+                    hi: self.term(&hi),
                 }
             })
             .collect();
@@ -2871,7 +2879,9 @@ impl<'a> Exporter<'a> {
                 let arms = done.into_iter().map(|(a, _)| a).collect();
                 out.push(Body::Match { arms });
             }
-            ExprX::Loop { is_for_loop, label, cond, body, invs, decrease, .. } => {
+            ExprX::Loop {
+                is_for_loop, label, cond, body, invs, decrease, loop_isolation, ..
+            } => {
                 // a `for` loop over `start..end` completes at most `end - start` iterations (if
                 // `start <= end`, else none); the one that finds the iterator empty breaks
                 let mut iters = match (*is_for_loop, self.next_for_range.take()) {
@@ -2895,12 +2905,18 @@ impl<'a> Exporter<'a> {
                 // the bounds where the loop exits, read with what holds at every exit (a break,
                 // or the condition): the facts at the top of an iteration, before the condition
                 // and the body add their own
-                let exit_bounds = self.exit_bounds(invs);
+                // (without loop isolation, Verus does not check the invariants at a `break`:
+                // sst_to_air.rs, `is_air_break`; no bounds then)
+                let exit_bounds = if *loop_isolation { self.exit_bounds(invs) } else { Vec::new() };
                 // the condition is evaluated on every iteration
                 let mut inner = Vec::new();
                 if let Some(cond) = cond {
                     self.effects(cond, &mut inner);
                 }
+                // (the invariants hold before the condition is evaluated, so a bound read from
+                // them does not count what the condition does: no bounds then)
+                let exit_bounds =
+                    if inner.iter().any(counts_something) { Vec::new() } else { exit_bounds };
                 // `decreases d`, one integer: every iteration that completes (or continues)
                 // checks `0 <= d < d at its start` (recursion.rs, `check_decrease`), so at most
                 // `d0` complete (`d0` its value at entry). The evaluation of the condition that
@@ -3886,6 +3902,25 @@ fn cond_flag_assigns(e: &Expr) -> HashSet<usize> {
     out
 }
 
+/// Whether running `b` may count something or leave it early: it has a call, a charge, a loop,
+/// a closure, or a `return`, `break` or `continue`
+fn counts_something(b: &Body) -> bool {
+    match b {
+        Body::Seq(bs) => bs.iter().any(counts_something),
+        Body::If { then, els, .. } => {
+            counts_something(then) || els.as_deref().is_some_and(counts_something)
+        }
+        Body::Match { arms } => arms.iter().any(|a| counts_something(&a.body)),
+        Body::Loop(_)
+        | Body::Call(_)
+        | Body::Charge { .. }
+        | Body::Closure(_)
+        | Body::Return
+        | Body::Break(_)
+        | Body::Continue(_) => true,
+    }
+}
+
 /// Whether no path through `b` reaches its end (it ends in `return`, `break` or `continue`
 /// on every path); false where that is not seen
 fn diverges(b: &Body) -> bool {
@@ -4138,10 +4173,21 @@ pub fn export(merged: &Krate, local: &Krate, crate_name: &str, flags: Vec<String
             if f.x.mode != Mode::Spec || calls_fun(body, &fun) {
                 continue;
             }
+            // (a definition holds for every instance: no context of the last exported function,
+            // and no bound on the definition's own type parameters)
             ex.stable = None;
+            ex.cur = id.clone();
             ex.cur_bounds = Vec::new();
             ex.cur_no_dealloc = Vec::new();
-            let generic = mentions_typ_param(body);
+            ex.cur_markers = ex.closed_markers.iter().cloned().collect();
+            ex.cur_param_idents = f.x.params.iter().map(|p| p.x.name.clone()).collect();
+            ex.params = HashSet::new();
+            ex.callable = HashSet::new();
+            ex.flags = Default::default();
+            ex.vfacts = Default::default();
+            // (a type parameter can reach the definition's terms in many ways, a const
+            // generic among them: a definition with type parameters is generic)
+            let generic = !f.x.typ_params.is_empty();
             let body = ex.term(body);
             let params = f.x.params.iter().map(|p| p.x.name.0.to_string()).collect();
             if generic {
@@ -4279,19 +4325,26 @@ pub fn export(merged: &Krate, local: &Krate, crate_name: &str, flags: Vec<String
     }
 }
 
-/// Whether the type arguments of a call in `e` mention a type parameter
-fn mentions_typ_param(e: &Expr) -> bool {
-    let mut found = false;
-    crate::ast_visitor::expr_visitor_walk(e, &mut |e: &Expr| {
-        // (only a call's type arguments reach a term: `typ_args`)
-        if let ExprX::Call { target: CallTarget::Fun(_, _, typs, ..), .. } = &e.x {
-            if typs.iter().any(has_typ_param) {
-                found = true;
-            }
-        }
-        VisitorControlFlow::Recurse
-    });
-    found
+/// `e` with the type parameters in `map` replaced by their types (all at once)
+fn subst_expr_typs(e: &Expr, map: &HashMap<Ident, Typ>) -> Expr {
+    crate::ast_visitor::map_expr_visitor_env(
+        e,
+        &mut air::scope_map::ScopeMap::new(),
+        &mut (),
+        &|_, _, e| Ok(e.clone()),
+        &|_, _, s| Ok(vec![s.clone()]),
+        // (the visitor rebuilds a type from its parts first, so only a parameter itself is
+        // replaced here, and a type put in is not read again)
+        &|_, t: &Typ| {
+            Ok(match &**t {
+                TypX::TypParam(p) => map.get(p).cloned().unwrap_or_else(|| t.clone()),
+                _ => t.clone(),
+            })
+        },
+        &|_, _, p| Ok(p.clone()),
+        &|_, _, p| Ok(p.clone()),
+    )
+    .expect("the map does not fail")
 }
 
 /// Whether `e` calls `fun`
