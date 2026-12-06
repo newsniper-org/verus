@@ -110,7 +110,7 @@ fn cnt_export_contents_and_roundtrip() {
     assert_eq!(text, again);
 
     assert_eq!(ex.format, "verus-cnt-exchange");
-    assert_eq!(ex.version, "2.5");
+    assert_eq!(ex.version, "2.6");
     assert_eq!(
         ex.labels.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(),
         ["alloc", "dealloc", "stack", "rc_dup", "rc_drop", "arc_dup", "arc_drop"]
@@ -339,7 +339,7 @@ fn cnt_export_1_1_facts() {
     assert!(result.is_ok(), "verification failed: {:?}", result.err().map(|e| e.errors));
     let text = std::fs::read_to_string(&path).expect("the export was not written");
     let ex: Exchange = serde_json::from_str(&text).unwrap();
-    assert_eq!(ex.version, "2.5");
+    assert_eq!(ex.version, "2.6");
     // the implicit drop of `b`: drop_deallocations(b) is exactly 1 for a Box<u64>
     fn charges(b: &Body, out: &mut Vec<Term>) {
         match b {
@@ -599,7 +599,7 @@ fn cnt_export_method_and_call_bounds() {
     assert!(result.is_ok(), "verification failed: {:?}", result.err().map(|e| e.errors));
     let text = std::fs::read_to_string(&path).expect("the export was not written");
     let ex: Exchange = serde_json::from_str(&text).unwrap();
-    assert_eq!(ex.version, "2.5");
+    assert_eq!(ex.version, "2.6");
 
     let dup = find(&ex, "::dup");
     let mb = dup
@@ -698,7 +698,7 @@ fn cnt_export_local_closure_calls() {
     assert!(result.is_ok(), "verification failed: {:?}", result.err().map(|e| e.errors));
     let text = std::fs::read_to_string(&path).expect("the export was not written");
     let ex: Exchange = serde_json::from_str(&text).unwrap();
-    assert_eq!(ex.version, "2.5");
+    assert_eq!(ex.version, "2.6");
     fn local_call(b: &Body) -> Option<&CallRec> {
         match b {
             Body::Call(c) if matches!(c.callee, Callee::Local(_)) => Some(c),
@@ -1062,7 +1062,7 @@ fn cnt_export_drop_flags_and_closure_args() {
     assert!(result.is_ok(), "verification failed: {:?}", result.err().map(|e| e.errors));
     let text = std::fs::read_to_string(&path).expect("the export was not written");
     let ex: Exchange = serde_json::from_str(&text).expect("the export does not parse");
-    assert_eq!(ex.version, "2.5");
+    assert_eq!(ex.version, "2.6");
     let v: serde_json::Value = serde_json::from_str(&text).unwrap();
     let body = |name: &str| {
         let f = v["functions"]
@@ -1091,4 +1091,74 @@ fn cnt_export_drop_flags_and_closure_args() {
     assert!(body("::b3").contains("\"arg_closures\":[null,\""), "{}", body("::b3"));
     // a function item argument
     assert!(body("::fn_item").contains("\"arg_closures\":[null,\"fn:"), "{}", body("::fn_item"));
+}
+
+#[test]
+fn cnt_export_entry_referents_and_axioms() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.json");
+    let opt = format!("emit-cnt={}", path.display());
+    let code = verus_code_str! {
+        use vstd::prelude::*;
+        use vstd::std_specs::vec::spec_vec_capacity;
+
+        #[verifier::fip]
+        fn push_spare(v: &mut Vec<u64>)
+            requires
+                old(v)@.len() < spec_vec_capacity(&*old(v)),
+        {
+            v.push(1);
+            let _ = v.pop();
+        }
+
+        #[verifier::fip]
+        fn compose<F: Fn(u64) -> u64, G: Fn(u64) -> u64>(f: &F, g: &G, x: u64) -> (r: u64)
+            requires
+                f.requires((x,)),
+                forall|y: u64| g.requires((y,)),
+                !(*f).deallocates(x),
+                forall|y: u64| !(*g).deallocates(y),
+                forall|y: u64| (*g).allocations(y) == 0,
+            allocates
+                (*f).allocations(x),
+        {
+            let y = f(x);
+            g(y)
+        }
+    };
+    let result = verify_one_file(
+        "cnt_export_entry_referents_and_axioms",
+        code.to_string(),
+        &["-V alloc-check", &opt],
+    );
+    assert!(result.is_ok(), "verification failed: {:?}", result.err().map(|e| e.errors));
+    let text = std::fs::read_to_string(&path).expect("the export was not written");
+    let ex: Exchange = serde_json::from_str(&text).expect("the export does not parse");
+    assert_eq!(ex.version, "2.6");
+    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let fun = |name: &str| {
+        v["functions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["id"].as_str().is_some_and(|s| s.ends_with(name)))
+            .unwrap()
+            .clone()
+    };
+    // the referent of `v` at entry is `var v` in the requires and at the first call; the second
+    // call sees it after `push`
+    let p = fun("::push_spare");
+    let req = serde_json::to_string(&p["requires"]).unwrap();
+    assert!(!req.contains("opaque"), "{req}");
+    assert_eq!(req.matches(r#"{"var":"v"}"#).count(), 2, "{req}");
+    let calls = p["body"]["seq"].as_array().unwrap();
+    assert_eq!(calls[0]["call"]["args"][0]["term"], serde_json::json!({ "var": "v" }));
+    assert!(calls[1]["call"]["args"][0]["term"].get("opaque").is_some());
+    // the capacity axiom
+    let ax = serde_json::to_string(&v["lin_axioms"]).unwrap();
+    assert!(ax.contains("axiom_spec_capacity"), "{ax}");
+    // the bounds on `g` for all arguments
+    let mb = serde_json::to_string(&fun("::compose")["method_bounds"]).unwrap();
+    assert!(mb.contains(r#""fun":"param:g","typ_args":[],"label":"alloc""#), "{mb}");
+    assert!(mb.contains(r#""fun":"param:g","typ_args":[],"label":"dealloc""#), "{mb}");
 }

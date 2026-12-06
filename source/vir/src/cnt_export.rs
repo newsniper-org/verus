@@ -33,7 +33,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 pub const FORMAT: &str = "verus-cnt-exchange";
-pub const VERSION: &str = "2.5";
+pub const VERSION: &str = "2.6";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Exchange {
@@ -878,7 +878,12 @@ fn axiom_facts(f: &Function) -> Vec<AxiomFact> {
                     match c {
                         Some(c) => {
                             for (fun, typ_args) in apps {
-                                kinds.push(FactKind::Value { fun, typ_args, lo: Some(c), hi: Some(c) });
+                                kinds.push(FactKind::Value {
+                                    fun,
+                                    typ_args,
+                                    lo: Some(c),
+                                    hi: Some(c),
+                                });
                             }
                         }
                         None => {
@@ -1159,8 +1164,9 @@ fn seq_sum_label(f: &Fun) -> Option<(&'static str, &'static str)> {
         "vstd::std_specs::slice::seq_ne_deallocations"
         | "vstd::std_specs::slice::seq_eq_deallocations" => Some(("dealloc", PARTIAL_EQ_NE)),
         // (`lemma_seq_ne_allocates_zero`; `seq_eq_allocates` is `seq_ne_allocates` or 0)
-        "vstd::std_specs::slice::seq_ne_allocates"
-        | "vstd::std_specs::slice::seq_eq_allocates" => Some(("alloc", PARTIAL_EQ_NE)),
+        "vstd::std_specs::slice::seq_ne_allocates" | "vstd::std_specs::slice::seq_eq_allocates" => {
+            Some(("alloc", PARTIAL_EQ_NE))
+        }
         _ => None,
     }
 }
@@ -2050,13 +2056,11 @@ impl<'a> Exporter<'a> {
             // `call_<label>(g, (xs,)) <= e`, `call_<label>(g, (xs,)) == e` (or `e == ..`), and
             // `!g.allocates(xs)` / `!g.deallocates(xs)` (the call counts nothing: 0)
             let counter = |e: &Expr| match &strip_wrappers(e).x {
-                ExprX::Call { target: CallTarget::BuiltinSpecFun(f, _, _), args, .. } => {
-                    match f {
-                        BuiltinSpecFun::ClosureAlloc => Some(("alloc", args.clone())),
-                        BuiltinSpecFun::ClosureDeallocations => Some(("dealloc", args.clone())),
-                        _ => None,
-                    }
-                }
+                ExprX::Call { target: CallTarget::BuiltinSpecFun(f, _, _), args, .. } => match f {
+                    BuiltinSpecFun::ClosureAlloc => Some(("alloc", args.clone())),
+                    BuiltinSpecFun::ClosureDeallocations => Some(("dealloc", args.clone())),
+                    _ => None,
+                },
                 _ => None,
             };
             let (label, args, hi): (&str, Arc<Vec<Expr>>, Option<&Expr>) =
@@ -2065,11 +2069,13 @@ impl<'a> Exporter<'a> {
                         let Some((l, a)) = counter(lhs) else { continue };
                         (l, a, Some(rhs))
                     }
-                    ExprX::Binary(BinaryOp::Eq(_), lhs, rhs) => match (counter(lhs), counter(rhs)) {
-                        (Some((l, a)), None) => (l, a, Some(rhs)),
-                        (None, Some((l, a))) => (l, a, Some(lhs)),
-                        _ => continue,
-                    },
+                    ExprX::Binary(BinaryOp::Eq(_), lhs, rhs) => {
+                        match (counter(lhs), counter(rhs)) {
+                            (Some((l, a)), None) => (l, a, Some(rhs)),
+                            (None, Some((l, a))) => (l, a, Some(lhs)),
+                            _ => continue,
+                        }
+                    }
                     ExprX::Unary(UnaryOp::Not, e1) => match &strip_wrappers(e1).x {
                         ExprX::Call {
                             target: CallTarget::BuiltinSpecFun(f, _, _), args, ..
@@ -2086,9 +2092,7 @@ impl<'a> Exporter<'a> {
             // a function by name (`T::clone`), or (format 2.6) a function-typed parameter, as
             // `param:` and its name
             let (fun_id, typ_args) = match &*crate::ast_util::undecorate_typ(&g.typ) {
-                TypX::FnDef(fun, typs, _) => {
-                    (self.fun_id(fun), typs.iter().map(typ_str).collect())
-                }
+                TypX::FnDef(fun, typs, _) => (self.fun_id(fun), typs.iter().map(typ_str).collect()),
                 _ => match var_name(g) {
                     Some(x) if self.params.contains(&x) => (format!("param:{x}"), vec![]),
                     _ => continue,
@@ -2165,7 +2169,8 @@ impl<'a> Exporter<'a> {
         let mut found: Vec<(Fun, Typs, usize)> = Vec::new();
         for e in [&f.x.allocates, &f.x.deallocations, &f.x.deallocates].into_iter().flatten() {
             crate::ast_visitor::expr_visitor_walk(e, &mut |e: &Expr| {
-                if let ExprX::Call { target: CallTarget::BuiltinSpecFun(b, _, _), args, .. } = &e.x {
+                if let ExprX::Call { target: CallTarget::BuiltinSpecFun(b, _, _), args, .. } = &e.x
+                {
                     if matches!(
                         b,
                         BuiltinSpecFun::ClosureAlloc
@@ -2345,7 +2350,9 @@ impl<'a> Exporter<'a> {
             _ if self.mut_entry.contains_key(&(Arc::as_ptr(e) as usize)) => {
                 Term::Var(self.mut_entry[&(Arc::as_ptr(e) as usize)].clone())
             }
-            _ if is_mut_ref_typ(&crate::ast_util::undecorate_typ(&e.typ)) && var_name(e).is_some() => {
+            _ if is_mut_ref_typ(&crate::ast_util::undecorate_typ(&e.typ))
+                && var_name(e).is_some() =>
+            {
                 self.opaque(e)
             }
             _ if self
@@ -2981,8 +2988,14 @@ impl<'a> Exporter<'a> {
                             self.apps.insert(fun_id.clone(), drop_fun.clone());
                             let id = self.next_opaque;
                             self.next_opaque += 1;
-                            let old = Term::Opaque { id, free_vars: vec![], site: site_of(&e.span) };
-                            Term::App { fun: fun_id, args: vec![old], typ_args: vec![typ_str(typ)], bound }
+                            let old =
+                                Term::Opaque { id, free_vars: vec![], site: site_of(&e.span) };
+                            Term::App {
+                                fun: fun_id,
+                                args: vec![old],
+                                typ_args: vec![typ_str(typ)],
+                                bound,
+                            }
                         }
                     };
                     out.push(Body::Charge {
@@ -3209,7 +3222,8 @@ impl<'a> Exporter<'a> {
                             let mut rhs_found: Vec<Expr> = Vec::new();
                             crate::ast_visitor::expr_visitor_walk(we, &mut |e: &Expr| {
                                 if let ExprX::Assign { place, rhs, op: None, .. } = &e.x {
-                                    if matches!(&place.x, crate::ast::PlaceX::Local(x) if x == tmp) {
+                                    if matches!(&place.x, crate::ast::PlaceX::Local(x) if x == tmp)
+                                    {
                                         rhs_found.push(rhs.clone());
                                     }
                                 }
@@ -4041,12 +4055,7 @@ pub fn export(merged: &Krate, local: &Krate, crate_name: &str, flags: Vec<String
         }
         for ens in cs {
             let ens = strip_wrappers(ens);
-            let ExprX::Binary(
-                BinaryOp::Eq(_) | BinaryOp::Inequality(_),
-                lhs,
-                rhs,
-            ) = &ens.x
-            else {
+            let ExprX::Binary(BinaryOp::Eq(_) | BinaryOp::Inequality(_), lhs, rhs) = &ens.x else {
                 continue;
             };
             if const_int_expr(lhs).is_some() || const_int_expr(rhs).is_some() {
