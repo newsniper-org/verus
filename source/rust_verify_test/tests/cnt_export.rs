@@ -506,6 +506,46 @@ const RC_CODE: &str = verus_code_str! {
     fn vec_np(v: Vec<Rc<u64>>)
         ensures counts_at_most(RcLabel::RcDrop, 0),
     { }
+
+    // `as` keeps the low bits: `n == 256` meets the requires, and the loop clones 256 times
+    fn cast_requires_np(r: &Rc<u64>, n: u64)
+        requires (n as u8) == 0,
+        ensures counts_at_most(RcLabel::RcDup, 0),
+    {
+        for i in 0..n {
+            let a = r.clone();
+        }
+    }
+
+    // `n as usize` for `n == -1` is `usize::MAX`: the loop clones `usize::MAX` times
+    fn cast_range_np(r: &Rc<u64>, n: i64)
+        requires n < 0,
+        ensures counts_at_most(RcLabel::RcDup, 0),
+    {
+        for i in 0..(n as usize) {
+            let a = r.clone();
+        }
+    }
+
+    // spec `add` wraps: `n == u64::MAX` meets the requires
+    fn wrapping_add_np(r: &Rc<u64>, n: u64)
+        requires add(n, 1) == 0,
+        ensures counts_at_most(RcLabel::RcDup, 0),
+    {
+        for i in 0..n {
+            let a = r.clone();
+        }
+    }
+
+    // a cast that keeps every value stays a term
+    fn cast_lossless_ok(r: &Rc<u64>, n: u32)
+        requires n < 10,
+        ensures counts(RcLabel::RcDup, 0, n as int),
+    {
+        for i in 0..(n as usize) {
+            let a = r.clone();
+        }
+    }
 };
 
 #[test]
@@ -563,6 +603,30 @@ fn cnt_export_rc_counts() {
         let rc = f.row.closed.keys().any(|l| l != "alloc" && l != "dealloc");
         assert!(!rc || f.id.ends_with("::clone"), "{}", f.id);
     }
+    // a cast that can lose a value (`n as u8`, `i64 as usize`) and wrapping arithmetic (spec
+    // `add`) are opaque, not the identity or the integers' `+`; a cast that keeps every value
+    // (`u32 as usize`) is the identity
+    fn loop_iters(b: &Body) -> Vec<String> {
+        match b {
+            Body::Seq(bs) => bs.iter().flat_map(loop_iters).collect(),
+            Body::If { then, els, .. } => {
+                let mut v = loop_iters(then);
+                v.extend(els.iter().flat_map(|e| loop_iters(e)));
+                v
+            }
+            Body::Match { arms } => arms.iter().flat_map(|a| loop_iters(&a.body)).collect(),
+            Body::Loop(l) => vec![format!("{:?}", l.iters)],
+            _ => vec![],
+        }
+    }
+    for f in ["::cast_requires_np", "::wrapping_add_np"] {
+        let r = format!("{:?}", find(&ex, f).requires);
+        assert!(r.contains("Opaque") && !r.contains("Var(\"n\")"), "{f}: {r}");
+    }
+    let it = loop_iters(find(&ex, "::cast_range_np").body.as_ref().unwrap());
+    assert!(it.len() == 1 && it[0].contains("Opaque") && !it[0].contains("Var(\"n\")"), "{it:?}");
+    let it = loop_iters(find(&ex, "::cast_lossless_ok").body.as_ref().unwrap());
+    assert!(it.len() == 1 && !it[0].contains("Opaque") && it[0].contains("Var(\"n\")"), "{it:?}");
 }
 
 // format 2.1: a bound specification's method bound is in `method_bounds`; vstd's axiom
