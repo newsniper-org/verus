@@ -1701,6 +1701,30 @@ fn scrub_fmt_formatter_args(e: &crate::ast::Expr) -> Result<crate::ast::Expr, Vi
     }))
 }
 
+/// `-V alloc-check`: the call of `name` (whose function is `callee`) with `n_args` arguments and
+/// `n_typs` type arguments is `core::fmt::Arguments::new(template, &args)`, which
+/// `format_args!` expands to (vstd's `arguments_new` only supplies its spec). Verus assumes
+/// `fmt_allocates` of its result from the template (ast_to_sst.rs,
+/// `fmt_arguments_allocates_assume`); the cnt exporter reads it the same way.
+pub(crate) fn is_fmt_arguments_new(
+    name: &crate::ast::Fun,
+    callee: &crate::ast::Function,
+    n_args: usize,
+    n_typs: usize,
+) -> bool {
+    let segments = &name.path.segments;
+    name.path.krate == crate::ast::CrateId::Core
+        && segments.last() == Some(&crate::ast::Segment::V(Arc::new("new".to_string()), 0))
+        && n_args == 2
+        && n_typs == 2
+        && match &*callee.x.outer_ret.x.typ {
+            crate::ast::TypX::Datatype(crate::ast::Dt::Path(p), _, _) => {
+                crate::ast_util::path_as_friendly_rust_name(p) == "core::fmt::Arguments"
+            }
+            _ => false,
+        }
+}
+
 /// Decode the template bytes that rustc 1.99.1 passes to `core::fmt::Arguments::new` (see the
 /// "Internal representation" comment on `Arguments` in `core/src/fmt/mod.rs`, and the
 /// interpreter loop in `core::fmt::write`), returning how many times each of the `num_args`

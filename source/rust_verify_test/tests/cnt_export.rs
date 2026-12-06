@@ -110,7 +110,7 @@ fn cnt_export_contents_and_roundtrip() {
     assert_eq!(text, again);
 
     assert_eq!(ex.format, "verus-cnt-exchange");
-    assert_eq!(ex.version, "2.6");
+    assert_eq!(ex.version, "2.7");
     assert_eq!(
         ex.labels.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(),
         ["alloc", "dealloc", "stack", "rc_dup", "rc_drop", "arc_dup", "arc_drop"]
@@ -339,7 +339,7 @@ fn cnt_export_1_1_facts() {
     assert!(result.is_ok(), "verification failed: {:?}", result.err().map(|e| e.errors));
     let text = std::fs::read_to_string(&path).expect("the export was not written");
     let ex: Exchange = serde_json::from_str(&text).unwrap();
-    assert_eq!(ex.version, "2.6");
+    assert_eq!(ex.version, "2.7");
     // the implicit drop of `b`: drop_deallocations(b) is exactly 1 for a Box<u64>
     fn charges(b: &Body, out: &mut Vec<Term>) {
         match b {
@@ -663,7 +663,7 @@ fn cnt_export_method_and_call_bounds() {
     assert!(result.is_ok(), "verification failed: {:?}", result.err().map(|e| e.errors));
     let text = std::fs::read_to_string(&path).expect("the export was not written");
     let ex: Exchange = serde_json::from_str(&text).unwrap();
-    assert_eq!(ex.version, "2.6");
+    assert_eq!(ex.version, "2.7");
 
     let dup = find(&ex, "::dup");
     let mb = dup
@@ -762,7 +762,7 @@ fn cnt_export_local_closure_calls() {
     assert!(result.is_ok(), "verification failed: {:?}", result.err().map(|e| e.errors));
     let text = std::fs::read_to_string(&path).expect("the export was not written");
     let ex: Exchange = serde_json::from_str(&text).unwrap();
-    assert_eq!(ex.version, "2.6");
+    assert_eq!(ex.version, "2.7");
     fn local_call(b: &Body) -> Option<&CallRec> {
         match b {
             Body::Call(c) if matches!(c.callee, Callee::Local(_)) => Some(c),
@@ -1126,7 +1126,7 @@ fn cnt_export_drop_flags_and_closure_args() {
     assert!(result.is_ok(), "verification failed: {:?}", result.err().map(|e| e.errors));
     let text = std::fs::read_to_string(&path).expect("the export was not written");
     let ex: Exchange = serde_json::from_str(&text).expect("the export does not parse");
-    assert_eq!(ex.version, "2.6");
+    assert_eq!(ex.version, "2.7");
     let v: serde_json::Value = serde_json::from_str(&text).unwrap();
     let body = |name: &str| {
         let f = v["functions"]
@@ -1198,7 +1198,7 @@ fn cnt_export_entry_referents_and_axioms() {
     assert!(result.is_ok(), "verification failed: {:?}", result.err().map(|e| e.errors));
     let text = std::fs::read_to_string(&path).expect("the export was not written");
     let ex: Exchange = serde_json::from_str(&text).expect("the export does not parse");
-    assert_eq!(ex.version, "2.6");
+    assert_eq!(ex.version, "2.7");
     let v: serde_json::Value = serde_json::from_str(&text).unwrap();
     let fun = |name: &str| {
         v["functions"]
@@ -1225,6 +1225,383 @@ fn cnt_export_entry_referents_and_axioms() {
     let mb = serde_json::to_string(&fun("::compose")["method_bounds"]).unwrap();
     assert!(mb.contains(r#""fun":"param:g","typ_args":[],"label":"alloc""#), "{mb}");
     assert!(mb.contains(r#""fun":"param:g","typ_args":[],"label":"dealloc""#), "{mb}");
+}
+
+// format 2.7, the code of the four functions that `verus-cnt` could not decide before
+const CODE_2_7: &str = verus_code_str! {
+    use vstd::prelude::*;
+    use core::fmt::{Display, Formatter, Error};
+    use std::rc::Rc;
+
+    fn boxes(n: usize) -> (r: Vec<Box<usize>>)
+        allocates 1 + n
+    {
+        broadcast use vstd::std_specs::vec::group_vec_axioms;
+        let mut v: Vec<Box<usize>> = Vec::with_capacity(n);
+        for i in 0..n
+            invariant
+                v@.len() == i,
+                n <= vstd::std_specs::vec::spec_vec_capacity(&v),
+                allocated() <= 1 + i,
+        {
+            v.push(Box::new(i));
+        }
+        v
+    }
+
+    // not at the loop's exit: the range starts at 1, the loop breaks, the end is a cast
+    fn from_one(n: usize) requires 1 <= n, allocates n {
+        for i in 1..n
+            invariant allocated() <= i,
+        {
+            let b = Box::new(i);
+        }
+    }
+
+    fn breaks(n: usize) allocates n {
+        for i in 0..n
+            invariant allocated() <= i,
+        {
+            if i == 3 { break; }
+            let b = Box::new(i);
+        }
+    }
+
+    fn cast_end(m: u64) allocates m {
+        for i in 0..(m as usize)
+            invariant allocated() <= i,
+        {
+            let b = Box::new(i);
+        }
+    }
+
+    fn clone_rc(o: &Option<Rc<u8>>) -> (res: Option<Rc<u8>>)
+        allocates 0
+    {
+        o.clone()
+    }
+
+    fn clone_box(o: &Option<Box<u8>>) -> (res: Option<Box<u8>>)
+        allocates 1
+    {
+        o.clone()
+    }
+
+    fn drop_vec() deallocates 1 {
+        let mut v: Vec<u64> = Vec::new();
+        v.push(1);
+    }
+
+    pub struct P(pub u8, pub bool, pub char);
+
+    impl Display for P {
+        fn fmt(&self, f: &mut Formatter<'_>) -> Result<(), Error>
+            allocates 0
+        {
+            write!(f, "{} {:?} {:x} {:#b} {}", self.0, self.1, self.0, self.0, self.2)
+        }
+    }
+
+    pub struct Literal;
+
+    impl Display for Literal {
+        fn fmt(&self, f: &mut Formatter<'_>) -> Result<(), Error>
+            allocates 0
+        {
+            write!(f, "lit")
+        }
+    }
+
+    pub assume_specification[ std::process::exit ](code: i32) -> !
+        allocates 0 deallocates 0;
+
+    fn quits() -> (r: u64)
+        allocates 0
+    {
+        std::process::exit(1)
+    }
+
+    fn calls_quits() -> (r: u64)
+        allocates 0
+    {
+        quits()
+    }
+
+    fn mut_ret(v: &mut Vec<u64>) -> (r: &mut Vec<u64>) allocates 0 { v }
+
+    fn uses_mut_ret(v: &mut Vec<u64>) allocates 0 { let w = mut_ret(v); }
+
+    fn no_input(x: core::convert::Infallible) allocates 0 {}
+
+    // an impl's bound read at a call: the impl's type parameters are replaced at once (`T` by the
+    // caller's `U`, `U` by `u8`), not one after the other
+    uninterp spec fn cost<X>() -> int;
+
+    pub struct Pair<T, U>(T, U);
+
+    impl<T, U> Clone for Pair<T, U> {
+        #[verifier::external_body]
+        fn clone(&self) -> Self allocates cost::<Vec<T>>() { unimplemented!() }
+    }
+
+    fn clone_pair<U: vstd::alloc_check::AllocFreeDrop>(p: &Option<Pair<U, u8>>) -> Option<Pair<U, u8>>
+        allocates if cost::<Vec<U>>() >= 0 { cost::<Vec<U>>() } else { 0 }
+    {
+        p.clone()
+    }
+
+    // a variable bound by a `match` in the impl's bound is not one of the caller's
+    pub struct M(pub Option<u8>);
+
+    impl Clone for M {
+        #[verifier::external_body]
+        fn clone(&self) -> Self allocates match self.0 { Some(k) => k as int, None => 0 } {
+            unimplemented!()
+        }
+    }
+
+    fn clone_m(o: &Option<M>, k: u8) -> Option<M> allocates 255 {
+        o.clone()
+    }
+
+    // an impl is read at a call only when no other impl of the trait matches: here the blanket
+    // impl's `T: Sized` does not hold for `[u8]`, and the impl that applies is `external`
+    pub trait Tr {
+        fn m(&self);
+    }
+
+    impl<T> Tr for Box<T> {
+        fn m(&self) allocates 0 {}
+    }
+
+    #[verifier::external]
+    impl Tr for Box<[u8]> {
+        fn m(&self) {}
+    }
+
+    fn call_m<X: Tr>(x: &X) allocates call_allocations(X::m, (x,)) {
+        x.m()
+    }
+
+    fn m_of_slice(b: &Box<[u8]>) {
+        call_m(b)
+    }
+
+    fn m_of_box(b: &Box<u8>) allocates 0 {
+        call_m(b)
+    }
+
+    // an impl has its trait method's `requires`, which may hold for no input
+    pub trait Q {
+        fn q(&self, n: u8) requires n > 200;
+    }
+
+    impl Q for u8 {
+        fn q(&self, n: u8) {}
+    }
+
+    // a function passed as a value may be called: `spin` does not return, so neither does
+    // `passes`
+    #[verifier::exec_allows_no_decreases_clause]
+    fn spin(x: u8) -> (r: u8) ensures false allocates 0 deallocates 0 {
+        loop {}
+    }
+
+    fn passes() allocates 0 {
+        let o = Some(1u8).map(spin);
+    }
+
+    // an `external_body` datatype hides its fields (here of an empty type)
+    #[verifier::external]
+    pub enum Void {}
+
+    #[verifier::external_body]
+    pub struct Hidden {
+        v: Void,
+    }
+
+    fn takes_hidden(h: &Hidden) allocates 0 {}
+
+    // a trusted function of the crate may panic where its spec says nothing (`x == u64::MAX`)
+    #[verifier::external_body]
+    fn inc(x: u64) -> (r: u64) ensures r == x + 1 allocates 0 deallocates 0 {
+        x + 1
+    }
+
+    fn calls_inc() allocates 0 {
+        let y = inc(1);
+    }
+
+    // an `ensures` that names a closure's counts is not a fact about the result
+    #[verifier::external_body]
+    fn mk<F: Fn(u64) -> u64>(f: F) -> (r: Vec<u64>)
+        requires call_allocations(f, (1u64,)) == 0,
+        ensures
+            vstd::std_specs::vec::spec_vec_capacity(&r) == call_allocations(f, (1u64,)),
+            vstd::std_specs::vec::spec_vec_capacity(&r) == 0,
+    {
+        Vec::new()
+    }
+};
+
+#[test]
+fn cnt_export_format_2_7() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.json");
+    let opt = format!("emit-cnt={}", path.display());
+    let result =
+        verify_one_file("cnt_export_format_2_7", CODE_2_7.to_string(), &["-V alloc-check", &opt]);
+    assert!(result.is_ok(), "verification failed: {:?}", result.err().map(|e| e.errors));
+    let text = std::fs::read_to_string(&path).expect("the export was not written");
+    if let Ok(p) = std::env::var("CNT_EXPORT_2_7_DUMP") {
+        std::fs::write(p, &text).unwrap();
+    }
+    let ex: Exchange = serde_json::from_str(&text).expect("the export does not parse");
+    assert_eq!(ex.version, "2.7");
+    use serde_json::{Value, json};
+    let v: Value = serde_json::from_str(&text).unwrap();
+    let rec = |list: &str, name: &str| -> Value {
+        v[list]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["id"].as_str().is_some_and(|s| s.ends_with(name)))
+            .unwrap_or_else(|| panic!("no {} in {}", name, list))
+            .clone()
+    };
+    let fun = |name: &str| rec("functions", name);
+    fn collect<'a>(v: &'a Value, key: &str, out: &mut Vec<&'a Value>) {
+        match v {
+            Value::Object(m) => {
+                if let Some(x) = m.get(key) {
+                    out.push(x);
+                }
+                m.values().for_each(|x| collect(x, key, out));
+            }
+            Value::Array(a) => a.iter().for_each(|x| collect(x, key, out)),
+            _ => {}
+        }
+    }
+    let all = |v: &Value, key: &str| {
+        let mut out = vec![];
+        collect(v, key, &mut out);
+        out.into_iter().cloned().collect::<Vec<Value>>()
+    };
+    let exit_bounds = |name: &str| all(&fun(name)["body"], "loop")[0]["exit_bounds"].clone();
+
+    // boxes: a `for` loop over `0..n` that leaves only at its end has `i == n` there
+    assert_eq!(
+        exit_bounds("::boxes"),
+        json!([{ "label": "alloc", "hi": { "add": [{ "int": "1" }, { "var": "n" }] } }])
+    );
+    // not when the range starts above 0, when the loop breaks, or when the end is a cast that
+    // can lose a value
+    assert_eq!(exit_bounds("::from_one"), Value::Null);
+    assert_eq!(exit_bounds("::breaks"), Value::Null);
+    let cast = serde_json::to_string(&exit_bounds("::cast_end")).unwrap();
+    assert!(!cast.contains(r#"{"var":"m"}"#) && !cast.contains(r#"{"var":"i"}"#), "{cast}");
+
+    // clone_rc: `Option<Rc<u8>>::clone` counts `<Rc<u8> as Clone>::clone`, whose impl allocates
+    // and deallocates 0
+    let calls = |name: &str| all(&fun(name)["body"], "call");
+    let bounds = |name: &str| calls(name)[0]["call_bounds"].clone();
+    for label in ["alloc", "dealloc"] {
+        assert!(
+            bounds("::clone_rc").as_array().unwrap().iter().any(|b| b["label"] == label
+                && b["fun"].as_str().unwrap().ends_with("Clone::clone")
+                && b["typ_args"] == json!(["Rc<u8, alloc::alloc::Global>"])
+                && b["hi"] == json!({ "int": "0" })),
+            "{label}: {}",
+            bounds("::clone_rc")
+        );
+    }
+    // not for `Box<u8>`, whose clone allocates
+    assert!(
+        !bounds("::clone_box")
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|b| b["label"] == "alloc" && b["hi"] == json!({ "int": "0" })),
+        "{}",
+        bounds("::clone_box")
+    );
+    // the impl's type parameters replaced at once: `cost::<Vec<U>>`, not `cost::<Vec<u8>>`
+    let pair = serde_json::to_string(&bounds("::clone_pair")).unwrap();
+    assert!(pair.contains("Vec<U,") && !pair.contains("Vec<u8,"), "{pair}");
+    // every variable of an impl's bound is one of its parameters
+    for name in ["::clone_rc", "::clone_box", "::clone_pair", "::clone_m"] {
+        for b in bounds(name).as_array().unwrap() {
+            for x in all(&b["hi"], "var") {
+                assert!(b["params"].as_array().unwrap().contains(&x), "{name}: {b}");
+            }
+        }
+    }
+
+    // drop_vec: `Vec::new`'s result names it (`ret`) in its `ensures`, the call carries it
+    // (`result`), and the `push` that follows is passed the same term
+    let new = rec("external_functions", "alloc::vec::impl&%0::new");
+    assert_eq!(new["ret"], json!("v"));
+    assert!(serde_json::to_string(&new["ensures"]).unwrap().contains("spec_vec_capacity"));
+    let c = calls("::drop_vec");
+    assert!(c[0]["result"].get("opaque").is_some(), "{}", c[0]);
+    assert_eq!(c[1]["args"][0]["term"], c[0]["result"]);
+    // an `ensures` that names a closure's counts is left out
+    let mk = serde_json::to_string(&fun("::mk")["ensures"]).unwrap();
+    assert!(!mk.contains("call_count") && !mk.contains("call_bound"), "{mk}");
+    assert!(mk.contains("spec_vec_capacity"), "{mk}");
+    // a callee that returns a `&mut` has no `ret`
+    assert_eq!(fun("::mut_ret")["ret"], Value::Null);
+
+    // formatting: the allocations of the `Arguments` passed to `write_fmt` (`fmt_allocates`) are
+    // the sum over its template, 0 for these arguments and for a literal
+    for name in ["::P::fmt", "::Literal::fmt"] {
+        let w = calls(name).into_iter().find(|c| {
+            c["callee"]["fun"]["id"].as_str().is_some_and(|s| s.ends_with("::write_fmt"))
+        });
+        assert_eq!(
+            w.unwrap()["arg_apps"],
+            json!([{ "index": 1, "fun": "vstd::std_specs::fmt::fmt_allocates", "value": { "int": "0" } }]),
+            "{name}"
+        );
+    }
+
+    // `returns`: a function that may not return (`-> !`, a call to one) is not shown to return;
+    // `inputs_exist`: a parameter of an empty type
+    assert_eq!(fun("::boxes")["returns"], json!(true));
+    assert_eq!(fun("::boxes")["inputs_exist"], json!(true));
+    assert_eq!(fun("std::process::exit")["returns"], Value::Null);
+    assert_eq!(fun("::quits")["returns"], Value::Null);
+    assert_eq!(fun("::calls_quits")["returns"], Value::Null);
+    assert_eq!(fun("::no_input")["inputs_exist"], Value::Null);
+    assert_eq!(fun("::no_input")["returns"], json!(true));
+    let impl_bounds = |name: &str| {
+        calls(name)
+            .iter()
+            .flat_map(|c| c["call_bounds"].as_array().cloned().unwrap_or_default())
+            .filter(|b| b["fun"].as_str().is_some_and(|f| f.ends_with("Tr::m")))
+            .collect::<Vec<Value>>()
+    };
+    assert!(impl_bounds("::m_of_slice").is_empty(), "{:?}", impl_bounds("::m_of_slice"));
+    assert!(
+        impl_bounds("::m_of_box").iter().any(|b| b["hi"] == json!({ "int": "0" })),
+        "{:?}",
+        impl_bounds("::m_of_box")
+    );
+    let q_impl = v["functions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["kind"] == "trait_method_impl" && f["id"].as_str().unwrap().ends_with("::q"))
+        .unwrap();
+    assert_eq!(q_impl["inputs_exist"], Value::Null);
+    assert_eq!(fun("::spin")["returns"], Value::Null);
+    assert_eq!(fun("::takes_hidden")["inputs_exist"], Value::Null);
+    assert_eq!(fun("::inc")["returns"], Value::Null);
+    assert_eq!(fun("::calls_inc")["returns"], Value::Null);
+    assert_eq!(fun("::passes")["returns"], Value::Null);
+    // (`Arguments::new` states only facts about its inputs, so a function that formats is not
+    // shown to return either: a limit, see the format's documentation)
+    assert_eq!(fun("::P::fmt")["returns"], Value::Null);
 }
 
 // a loop's exit bounds are read with the facts that hold at every exit, not with those at the end
@@ -1811,4 +2188,353 @@ fn cnt_export_drops_and_calls_that_run_user_code() {
     unknown("::clones_rc_in", "rc_dup");
     let f = export_fn(&v, "::drops_rc");
     assert!(!f["body"].to_string().contains(r#""amount":null"#), "{}", f["body"]);
+}
+
+/// (format 2.7) A function whose termination is assumed, or that has such a loop, or that drops
+/// a value whose `Drop::drop` may not return, is not known to return
+#[test]
+fn cnt_export_assumed_termination_and_drops_do_not_return() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.json");
+    let opt = format!("emit-cnt={}", path.display());
+    let code = verus_code_str! {
+        use vstd::prelude::*;
+
+        #[verifier::assume_termination]
+        fn rec_forever() ensures false allocates 0 deallocates 0 { rec_forever() }
+
+        #[verifier::assume_termination]
+        fn loop_forever() ensures false allocates 0 deallocates 0 { loop {} }
+
+        fn g1(r: &mut Box<u64>) deallocates 0 { rec_forever(); *r = Box::new(1); }
+
+        fn g2(r: &mut Box<u64>) deallocates 0 { loop_forever(); *r = Box::new(1); }
+
+        fn g3(r: &mut Box<u64>) deallocates 0 {
+            let mut x: u8 = 0;
+            #[verifier::assume_termination]
+            while x < 10 invariant x == 0, { }
+            *r = Box::new(1);
+        }
+
+        pub struct S { pub a: u8 }
+
+        impl Drop for S {
+            #[verifier::exec_allows_no_decreases_clause]
+            fn drop(&mut self)
+                opens_invariants none
+                no_unwind
+                allocates 0
+                deallocates 0
+            {
+                loop {}
+            }
+        }
+
+        pub fn f()
+            ensures vstd::cnt::counts_at_least(vstd::cnt::RcLabel::RcDup, 1)
+        {
+            let s = S { a: 1 };
+        }
+    };
+    let result = verify_one_file(
+        "cnt_export_assumed_termination_and_drops_do_not_return",
+        code.to_string(),
+        &["-V alloc-check", &opt],
+    );
+    assert!(result.is_ok(), "verification failed: {:?}", result.err().map(|e| e.errors));
+    let text = std::fs::read_to_string(&path).expect("the export was not written");
+    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let flag = |f: &serde_json::Value, k: &str| f.get(k).and_then(|b| b.as_bool()).unwrap_or(false);
+    for name in ["::rec_forever", "::loop_forever", "::g1", "::g2", "::g3", "::f"] {
+        let f = export_fn(&v, name);
+        assert!(!flag(&f, "returns"), "{name}: {f}");
+    }
+    for name in ["::rec_forever", "::loop_forever", "::g3"] {
+        let f = export_fn(&v, name);
+        assert!(!flag(&f, "terminates"), "{name}: {f}");
+    }
+}
+
+/// (format 2.7) A function whose drops may run a `Drop::drop` that is not exported, or one on a
+/// cycle of calls through a drop (whose termination Verus does not check), or that awaits, is
+/// not known to return
+#[test]
+fn cnt_export_unexported_and_cyclic_drops_and_awaits_do_not_return() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.json");
+    let opt = format!("emit-cnt={}", path.display());
+    let code = verus_code_str! {
+        use vstd::prelude::*;
+
+        pub struct Ext { pub x: u64 }
+
+        #[verifier::external]
+        impl Drop for Ext {
+            fn drop(&mut self) { loop {} }
+        }
+
+        fn drops_ext() -> (r: u8) {
+            let s = Ext { x: 1 };
+            1
+        }
+
+        pub struct Cyc { pub x: u64 }
+
+        impl Drop for Cyc {
+            fn drop(&mut self)
+                opens_invariants none
+                no_unwind
+            {
+                makes_cyc();
+            }
+        }
+
+        fn makes_cyc()
+            opens_invariants none
+            no_unwind
+        {
+            let s = Cyc { x: 1 };
+        }
+
+        fn calls_makes_cyc() -> (r: u8) {
+            makes_cyc();
+            1
+        }
+
+        async fn g() -> u8 {
+            1
+        }
+
+        async fn awaits() -> u8 {
+            g().await
+        }
+
+        fn plain() -> (r: u8) {
+            1
+        }
+    };
+    let result = verify_one_file(
+        "cnt_export_unexported_and_cyclic_drops_and_awaits_do_not_return",
+        code.to_string(),
+        &["-V alloc-check", &opt],
+    );
+    assert!(result.is_ok(), "verification failed: {:?}", result.err().map(|e| e.errors));
+    let text = std::fs::read_to_string(&path).expect("the export was not written");
+    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let flag = |f: &serde_json::Value, k: &str| f.get(k).and_then(|b| b.as_bool()).unwrap_or(false);
+    for name in ["::drops_ext", "::makes_cyc", "::calls_makes_cyc", "::awaits"] {
+        let f = export_fn(&v, name);
+        assert!(!flag(&f, "returns"), "{name}: {f}");
+    }
+    let f = export_fn(&v, "::plain");
+    assert!(flag(&f, "returns"), "plain: {f}");
+}
+
+/// (format 2.7) Code that is not std's, run where std's code runs, may not return: a field with a
+/// `ghost` qualifier (there at run time) whose type's `Drop::drop` is not exported; a std
+/// datatype whose drop calls its type arguments' code (`BufWriter<W>`: `W::write`); an allocator
+/// that is not std's (its `deallocate` in a drop; its `clone` in `Rc::clone`); a std function at
+/// a type argument whose code it calls (`Vec::<T>::clone`: `T::clone`)
+#[test]
+fn cnt_export_user_code_run_by_std_may_not_return() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.json");
+    let opt = format!("emit-cnt={}", path.display());
+    let code = verus_code_str! {
+        use vstd::prelude::*;
+        use vstd::cnt::*;
+        use std::rc::Rc;
+        use std::io::BufWriter;
+        use std::alloc::{Allocator, AllocError, Global, Layout};
+        use std::ptr::NonNull;
+
+        pub struct D { pub a: u64 }
+
+        #[verifier::external]
+        impl Drop for D {
+            fn drop(&mut self) { loop {} }
+        }
+
+        pub struct S { pub x: u64, pub ghost d: D }
+
+        pub fn drops_ghost_field(s: S, r: &Rc<u8>) -> (o: Rc<u8>)
+            ensures counts_at_most(RcLabel::RcDup, 0)
+        {
+            r.clone()
+        }
+
+        #[verifier::reject_recursive_types(W)]
+        #[verifier::external_type_specification]
+        #[verifier::external_body]
+        pub struct ExBufWriter<W>(std::io::BufWriter<W>) where W: std::io::Write + ?Sized;
+
+        pub struct Wr { pub r: u64 }
+
+        #[verifier::external]
+        impl std::io::Write for Wr {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                loop {}
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        pub fn drops_bufwriter(b: BufWriter<Wr>, r: &Rc<u8>) -> (o: Rc<u8>)
+            ensures counts_at_most(RcLabel::RcDup, 0)
+        {
+            r.clone()
+        }
+
+        #[derive(Clone)]
+        pub struct Fwd;
+
+        unsafe impl Allocator for Fwd {
+            fn allocate(&self, layout: Layout) -> (r: Result<NonNull<[u8]>, AllocError>) {
+                Global.allocate(layout)
+            }
+
+            unsafe fn deallocate(&self, ptr: NonNull<u8>, layout: Layout) {
+                #[verifier::trusted_call] { unsafe { Global.deallocate(ptr, layout) } }
+            }
+        }
+
+        pub fn drops_box_in(b: Box<u64, Fwd>, r: &Rc<u8>) -> (o: Rc<u8>)
+            ensures counts_at_most(RcLabel::RcDup, 0)
+        {
+            r.clone()
+        }
+
+        pub fn clones_rc_in(r: &Rc<u8, Rc<Fwd>>) -> (o: Rc<u8, Rc<Fwd>>)
+            ensures counts_at_most(RcLabel::RcDup, 0)
+        {
+            r.clone()
+        }
+
+        pub struct Cl { pub x: u64 }
+
+        #[verifier::external]
+        impl Clone for Cl {
+            fn clone(&self) -> Self { loop {} }
+        }
+
+        pub fn clones_vec(v: &Vec<Cl>, r: &Rc<u8>) -> (o: (Vec<Cl>, Rc<u8>))
+            ensures counts_at_most(RcLabel::RcDup, 0)
+        {
+            (v.clone(), r.clone())
+        }
+
+        // (controls: std's own code)
+        pub fn drops_box(b: Box<u64>, r: &Rc<u8>) -> (o: Rc<u8>)
+            ensures counts_at_most(RcLabel::RcDup, 0)
+        {
+            r.clone()
+        }
+
+        pub fn clones_vec_u64(v: &Vec<u64>, r: &Rc<u8>) -> (o: (Vec<u64>, Rc<u8>))
+            ensures counts_at_most(RcLabel::RcDup, 0)
+        {
+            (v.clone(), r.clone())
+        }
+    };
+    let result = verify_one_file(
+        "cnt_export_user_code_run_by_std_may_not_return",
+        code.to_string(),
+        &["-V alloc-check", &opt],
+    );
+    assert!(result.is_ok(), "verification failed: {:?}", result.err().map(|e| e.errors));
+    let text = std::fs::read_to_string(&path).expect("the export was not written");
+    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let flag = |f: &serde_json::Value, k: &str| f.get(k).and_then(|b| b.as_bool()).unwrap_or(false);
+    for name in [
+        "::drops_ghost_field",
+        "::drops_bufwriter",
+        "::drops_box_in",
+        "::clones_rc_in",
+        "::clones_vec",
+    ] {
+        let f = export_fn(&v, name);
+        assert!(!flag(&f, "returns"), "{}: {}", name, f);
+    }
+    for name in ["::drops_box", "::clones_vec_u64"] {
+        let f = export_fn(&v, name);
+        assert!(flag(&f, "returns"), "{}: {}", name, f);
+    }
+}
+
+/// (format 2.7) A non-regular type (`P<T>` with a field of type `P<(T, T)>`) inside a
+/// `ManuallyDrop` (no drop glue, so nothing of it is dropped) does not blow up the walk over the
+/// types that drops may drop; where it is walked (a value of it outside `ManuallyDrop`), the walk
+/// stops and the function is not known to return
+#[test]
+fn cnt_export_non_regular_type_in_manually_drop() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.json");
+    let opt = format!("emit-cnt={}", path.display());
+    let code = verus_code_str! {
+        use vstd::prelude::*;
+        use std::mem::ManuallyDrop;
+        struct P<T> { v: T, next: Option<Box<P<(T, T)>>> }
+        fn f(p: ManuallyDrop<P<u8>>) allocates 0 {}
+        fn g(p: &P<u8>) -> (r: bool) { p.next.is_some() }
+    };
+    let result = verify_one_file(
+        "cnt_export_non_regular_type_in_manually_drop",
+        code.to_string(),
+        &["-V alloc-check", &opt],
+    );
+    assert!(result.is_ok(), "verification failed: {:?}", result.err().map(|e| e.errors));
+    let text = std::fs::read_to_string(&path).expect("the export was not written");
+    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let flag = |f: &serde_json::Value, k: &str| f.get(k).and_then(|b| b.as_bool()).unwrap_or(false);
+    let f = export_fn(&v, "::f");
+    assert!(flag(&f, "returns"), "{}", f);
+    let g = export_fn(&v, "::g");
+    assert!(!flag(&g, "returns"), "{}", g);
+}
+
+/// (format 2.7) A trait impl is matched to a call's type arguments with its own type parameters
+/// replaced: in `impl<A: It, B> Tr<A::Item> for W<A, B>`, the `A` of `A::Item` is what `W<A, B>`
+/// binds it to, not a type parameter of the caller that has the same name (here `g`'s `A` is the
+/// impl's `B`, so the impl does not apply to `Tr<<A as It>::Item>`, and the impl that runs for
+/// `g::<A3, A2>` is the other one, which allocates). No call bound comes from it. (Verus rejects
+/// `g`; the export is still written.)
+#[test]
+fn cnt_export_impl_match_replaces_projection_params() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.json");
+    let opt = format!("emit-cnt={}", path.display());
+    let code = verus_code_str! {
+        use vstd::prelude::*;
+        pub trait It { type Item; }
+        pub struct A2;
+        impl It for A2 { type Item = u16; }
+        pub struct A3;
+        impl It for A3 { type Item = u8; }
+        pub struct W<P, Q>(pub P, pub Q);
+        pub trait Tr<Y> { fn m(&self) -> u8; }
+        impl<A: It, B> Tr<A::Item> for W<A, B> {
+            fn m(&self) -> u8 allocates 0 { 0 }
+        }
+        impl Tr<u8> for W<A2, A3> {
+            fn m(&self) -> u8 allocates 1 { let b = Box::new(1u8); *b }
+        }
+        pub fn f<X: Tr<Y>, Y>(x: &X) -> u8 allocates call_allocations(X::m, (x,)) { x.m() }
+        pub fn g<A: It, B: It>(w: &W<B, A>) -> u8 where W<B, A>: Tr<A::Item> allocates 0 {
+            f::<W<B, A>, A::Item>(w)
+        }
+    };
+    let result = verify_one_file(
+        "cnt_export_impl_match_replaces_projection_params",
+        code.to_string(),
+        &["-V alloc-check", &opt],
+    );
+    assert!(result.is_err());
+    let text = std::fs::read_to_string(&path).expect("the export was not written");
+    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let g = export_fn(&v, "::g");
+    let body = g["body"].to_string();
+    assert!(body.contains("\"call\""), "{}", body);
+    assert!(!body.contains("call_bounds"), "{}", body);
 }
