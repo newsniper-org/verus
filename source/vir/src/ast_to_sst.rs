@@ -1868,21 +1868,8 @@ fn fmt_arguments_allocates_assume(
 ) -> Option<Exp> {
     let friendly = crate::ast_util::fun_as_friendly_rust_name;
     // The call names `core::fmt::Arguments::new` itself (vstd's stand-in only supplies its spec)
-    let segments = &name.path.segments;
-    if name.path.krate != crate::ast::CrateId::Core
-        || segments.last() != Some(&crate::ast::Segment::V(Arc::new("new".to_string()), 0))
-        || args.len() != 2
-        || typs.len() != 2
-    {
-        return None;
-    }
-    let returns_arguments = match &*get_function(ctx, span, name).ok()?.x.outer_ret.x.typ {
-        TypX::Datatype(crate::ast::Dt::Path(p), _, _) => {
-            crate::ast_util::path_as_friendly_rust_name(&p) == "core::fmt::Arguments"
-        }
-        _ => false,
-    };
-    if !returns_arguments {
+    let callee = get_function(ctx, span, name).ok()?;
+    if !crate::alloc_check::is_fmt_arguments_new(name, &callee, args.len(), typs.len()) {
         return None;
     }
     let ExpX::Const(Constant::ByteStr(bytes)) = &args[0].x else {
