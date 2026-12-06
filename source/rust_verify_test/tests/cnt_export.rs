@@ -1278,7 +1278,9 @@ fn cnt_export_exit_bounds_facts_at_every_exit() {
     let v: serde_json::Value = serde_json::from_str(&text).unwrap();
     fn find_loop(v: &serde_json::Value) -> Option<&serde_json::Value> {
         match v {
-            serde_json::Value::Object(m) => m.get("loop").or_else(|| m.values().find_map(find_loop)),
+            serde_json::Value::Object(m) => {
+                m.get("loop").or_else(|| m.values().find_map(find_loop))
+            }
             serde_json::Value::Array(a) => a.iter().find_map(find_loop),
             _ => None,
         }
@@ -1301,4 +1303,187 @@ fn cnt_export_exit_bounds_facts_at_every_exit() {
         assert!(hi.get("ite").is_some(), "{name}: {hi}");
         assert_ne!(hi["ite"][0], serde_json::json!({ "bool": true }), "{name}: {hi}");
     }
+}
+
+/// Read the export at `path` and find the function whose id ends with `name`
+fn export_fn(v: &serde_json::Value, name: &str) -> serde_json::Value {
+    v["functions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["id"].as_str().is_some_and(|s| s.ends_with(name)))
+        .unwrap_or_else(|| panic!("no {name}"))
+        .clone()
+}
+
+fn find_key<'a>(v: &'a serde_json::Value, key: &str) -> Option<&'a serde_json::Value> {
+    match v {
+        serde_json::Value::Object(m) => {
+            m.get(key).or_else(|| m.values().find_map(|x| find_key(x, key)))
+        }
+        serde_json::Value::Array(a) => a.iter().find_map(|x| find_key(x, key)),
+        _ => None,
+    }
+}
+
+/// A loop whose condition counts, and a loop without loop isolation (where Verus checks no
+/// invariant at a `break`), have no exit bounds
+#[test]
+fn cnt_export_loops_without_exit_bounds() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.json");
+    let opt = format!("emit-cnt={}", path.display());
+    let code = verus_code_str! {
+        use vstd::prelude::*;
+
+        fn alloc_false() -> (r: bool)
+            ensures !r,
+            allocates 1
+        {
+            let b = Box::new(0u8);
+            false
+        }
+
+        fn cond_allocates() allocates 1 {
+            while alloc_false()
+                invariant allocated() == 0,
+                decreases 1int,
+            {
+            }
+        }
+
+        #[verifier::loop_isolation(false)]
+        fn iso_off() allocates 1 {
+            loop
+                invariant allocated() == 0,
+                decreases 1int,
+            {
+                let b = Box::new(0u8);
+                break;
+            }
+        }
+    };
+    let result = verify_one_file(
+        "cnt_export_loops_without_exit_bounds",
+        code.to_string(),
+        &["-V alloc-check", &opt],
+    );
+    assert!(result.is_ok(), "verification failed: {:?}", result.err().map(|e| e.errors));
+    let text = std::fs::read_to_string(&path).expect("the export was not written");
+    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+    for name in ["::cond_allocates", "::iso_off"] {
+        let f = export_fn(&v, name);
+        let l = find_key(&f["body"], "loop").unwrap_or_else(|| panic!("{name}: no loop"));
+        assert!(
+            l.get("exit_bounds").is_none_or(|b| b.as_array().is_some_and(|a| a.is_empty())),
+            "{name}: {l}"
+        );
+    }
+}
+
+/// A broadcast axiom's bound on a call is read at the call's type arguments; the drop of an
+/// external datatype's value (which has fields that Verus does not see) is not bounded by its
+/// fields; a spec function with a const generic is exported as generic
+#[test]
+fn cnt_export_axiom_instances_external_drops_const_generics() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.json");
+    let opt = format!("emit-cnt={}", path.display());
+    let code = verus_code_str! {
+        use vstd::prelude::*;
+        use std::rc::Rc;
+        use core::cell::UnsafeCell;
+
+        pub trait Sz {
+            spec fn n() -> nat;
+            fn alloc_n() allocates Self::n();
+        }
+
+        impl Sz for u8 {
+            open spec fn n() -> nat { 1 }
+            fn alloc_n() allocates 1 { let b = Box::new(1u8); }
+        }
+
+        pub fn g<U: Sz>() allocates U::n() {
+            U::alloc_n();
+        }
+
+        pub broadcast proof fn ax<T: Sz>()
+            ensures #[trigger] call_allocations(g::<T>, ()) <= T::n()
+        {
+        }
+
+        pub fn caller<T: Sz>() allocates 1 {
+            g::<u8>();
+        }
+
+        pub fn drops_cell(c: UnsafeCell<Rc<u8>>)
+            ensures vstd::cnt::counts_at_most(vstd::cnt::RcLabel::RcDrop, 1)
+        {
+        }
+
+        pub open spec fn k<const N: usize>() -> int { if N > 2 { 1 } else { 0 } }
+
+        pub fn g1<const N: usize>() allocates k::<N>() {
+            if N > 2 { let b = Box::new(1u8); }
+        }
+    };
+    let result = verify_one_file(
+        "cnt_export_axiom_instances_external_drops_const_generics",
+        code.to_string(),
+        &["-V alloc-check", &opt],
+    );
+    assert!(result.is_ok(), "verification failed: {:?}", result.err().map(|e| e.errors));
+    let text = std::fs::read_to_string(&path).expect("the export was not written");
+    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+    // the axiom's bound at `g::<u8>`: `<u8 as Sz>::n()`, not the axiom's `T::n()`
+    let f = export_fn(&v, "::caller");
+    let cb = find_key(&f["body"], "call_bounds").unwrap_or_else(|| panic!("no call bounds: {f}"));
+    let s = cb.to_string();
+    assert!(s.contains("u8") && !s.contains("\"T\""), "{s}");
+    // the drop of an `UnsafeCell<Rc<u8>>` (vstd: external_body) is charged to `rc_drop`
+    let f = export_fn(&v, "::drops_cell");
+    assert!(f["body"].to_string().contains("\"label\":\"rc_drop\""), "{}", f["body"]);
+    // `k` is generic
+    let gs = v["generic_spec_functions"].as_array().unwrap();
+    assert!(gs.iter().any(|s| s["id"].as_str().is_some_and(|i| i.ends_with("::k"))), "{gs:?}");
+}
+
+/// A spec function's definition is read without the context of any exported function (here,
+/// the last one's operator marker on its own `T`)
+#[test]
+fn cnt_export_spec_definitions_without_function_context() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.json");
+    let opt = format!("emit-cnt={}", path.display());
+    let code = verus_code_str! {
+        use vstd::prelude::*;
+        use vstd::std_specs::clone::seq_clone_allocates;
+
+        #[verifier::prophetic]
+        pub open spec fn my<T: Clone>(s: Seq<T>) -> int {
+            seq_clone_allocates::<T>(s, s.len())
+        }
+
+        pub fn zzz<T: vstd::alloc_check::FbipClone>(v: &Vec<T>)
+            requires my::<T>(v@) >= 0
+        {
+        }
+    };
+    let result = verify_one_file(
+        "cnt_export_spec_definitions_without_function_context",
+        code.to_string(),
+        &["-V alloc-check", &opt],
+    );
+    assert!(result.is_ok(), "verification failed: {:?}", result.err().map(|e| e.errors));
+    let text = std::fs::read_to_string(&path).expect("the export was not written");
+    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let my = v["generic_spec_functions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"].as_str().is_some_and(|i| i.ends_with("::my")))
+        .unwrap()
+        .clone();
+    assert!(my["body"]["app"].get("bound").is_none(), "{my}");
 }
