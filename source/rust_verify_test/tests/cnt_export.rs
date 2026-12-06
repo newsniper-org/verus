@@ -2538,3 +2538,34 @@ fn cnt_export_impl_match_replaces_projection_params() {
     assert!(body.contains("\"call\""), "{}", body);
     assert!(!body.contains("call_bounds"), "{}", body);
 }
+
+/// The same crate gives the same export: the fresh conditions made where cases that know
+/// different drop flags or variants join get ids in a fixed order (not the order of a hash map,
+/// which differs from run to run)
+#[test]
+fn cnt_export_is_deterministic_where_cases_join() {
+    let code = verus_code_str! {
+        use vstd::prelude::*;
+        pub fn consume(b: Box<u64>) deallocates 1 { }
+        pub fn guard(v: &mut Vec<Box<u64>>) deallocates 1 {
+            match v.pop() { Some(x) if *x > 0 => consume(x), _ => {} }
+        }
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut texts = vec![];
+    for i in 0..4 {
+        let path = dir.path().join(format!("t{}.json", i));
+        let opt = format!("emit-cnt={}", path.display());
+        let result = verify_one_file(
+            "cnt_export_is_deterministic_where_cases_join",
+            code.to_string(),
+            &["-V alloc-check", &opt],
+        );
+        assert!(result.is_ok(), "verification failed: {:?}", result.err().map(|e| e.errors));
+        texts.push(std::fs::read_to_string(&path).expect("the export was not written"));
+    }
+    assert!(texts.iter().any(|t| t.contains("\"unknown\"")), "{}", texts[0]);
+    for t in texts.iter().skip(1) {
+        assert!(*t == texts[0], "{}\n----\n{}", texts[0], t);
+    }
+}
