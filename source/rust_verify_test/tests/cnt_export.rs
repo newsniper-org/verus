@@ -506,6 +506,46 @@ const RC_CODE: &str = verus_code_str! {
     fn vec_np(v: Vec<Rc<u64>>)
         ensures counts_at_most(RcLabel::RcDrop, 0),
     { }
+
+    // `as` keeps the low bits: `n == 256` meets the requires, and the loop clones 256 times
+    fn cast_requires_np(r: &Rc<u64>, n: u64)
+        requires (n as u8) == 0,
+        ensures counts_at_most(RcLabel::RcDup, 0),
+    {
+        for i in 0..n {
+            let a = r.clone();
+        }
+    }
+
+    // `n as usize` for `n == -1` is `usize::MAX`: the loop clones `usize::MAX` times
+    fn cast_range_np(r: &Rc<u64>, n: i64)
+        requires n < 0,
+        ensures counts_at_most(RcLabel::RcDup, 0),
+    {
+        for i in 0..(n as usize) {
+            let a = r.clone();
+        }
+    }
+
+    // spec `add` wraps: `n == u64::MAX` meets the requires
+    fn wrapping_add_np(r: &Rc<u64>, n: u64)
+        requires add(n, 1) == 0,
+        ensures counts_at_most(RcLabel::RcDup, 0),
+    {
+        for i in 0..n {
+            let a = r.clone();
+        }
+    }
+
+    // a cast that keeps every value stays a term
+    fn cast_lossless_ok(r: &Rc<u64>, n: u32)
+        requires n < 10,
+        ensures counts(RcLabel::RcDup, 0, n as int),
+    {
+        for i in 0..(n as usize) {
+            let a = r.clone();
+        }
+    }
 };
 
 #[test]
@@ -563,6 +603,30 @@ fn cnt_export_rc_counts() {
         let rc = f.row.closed.keys().any(|l| l != "alloc" && l != "dealloc");
         assert!(!rc || f.id.ends_with("::clone"), "{}", f.id);
     }
+    // a cast that can lose a value (`n as u8`, `i64 as usize`) and wrapping arithmetic (spec
+    // `add`) are opaque, not the identity or the integers' `+`; a cast that keeps every value
+    // (`u32 as usize`) is the identity
+    fn loop_iters(b: &Body) -> Vec<String> {
+        match b {
+            Body::Seq(bs) => bs.iter().flat_map(loop_iters).collect(),
+            Body::If { then, els, .. } => {
+                let mut v = loop_iters(then);
+                v.extend(els.iter().flat_map(|e| loop_iters(e)));
+                v
+            }
+            Body::Match { arms } => arms.iter().flat_map(|a| loop_iters(&a.body)).collect(),
+            Body::Loop(l) => vec![format!("{:?}", l.iters)],
+            _ => vec![],
+        }
+    }
+    for f in ["::cast_requires_np", "::wrapping_add_np"] {
+        let r = format!("{:?}", find(&ex, f).requires);
+        assert!(r.contains("Opaque") && !r.contains("Var(\"n\")"), "{f}: {r}");
+    }
+    let it = loop_iters(find(&ex, "::cast_range_np").body.as_ref().unwrap());
+    assert!(it.len() == 1 && it[0].contains("Opaque") && !it[0].contains("Var(\"n\")"), "{it:?}");
+    let it = loop_iters(find(&ex, "::cast_lossless_ok").body.as_ref().unwrap());
+    assert!(it.len() == 1 && !it[0].contains("Opaque") && it[0].contains("Var(\"n\")"), "{it:?}");
 }
 
 // format 2.1: a bound specification's method bound is in `method_bounds`; vstd's axiom
@@ -1161,4 +1225,80 @@ fn cnt_export_entry_referents_and_axioms() {
     let mb = serde_json::to_string(&fun("::compose")["method_bounds"]).unwrap();
     assert!(mb.contains(r#""fun":"param:g","typ_args":[],"label":"alloc""#), "{mb}");
     assert!(mb.contains(r#""fun":"param:g","typ_args":[],"label":"dealloc""#), "{mb}");
+}
+
+// a loop's exit bounds are read with the facts that hold at every exit, not with those at the end
+// of its body: here the loop leaves at a `break` where `opt is None` and `f` is false, while at
+// the end of the body `opt is Some` (the `None` arm breaks) and `f` is true
+#[test]
+fn cnt_export_exit_bounds_facts_at_every_exit() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.json");
+    let opt = format!("emit-cnt={}", path.display());
+    let code = verus_code_str! {
+        use vstd::prelude::*;
+
+        fn variant_at_break() allocates 1 {
+            let mut opt: Option<u8> = Some(1);
+            loop
+                invariant_except_break opt is Some, allocated() == 0,
+                invariant allocated() <= (if opt is Some { 0int } else { 1int }),
+                decreases 1int,
+            {
+                let b = Box::new(0u8);
+                opt = None;
+                match opt { None => { break; } Some(_) => {} }
+            }
+        }
+
+        fn flag_at_break(c: bool) allocates 1 {
+            let mut f = false;
+            let mut k: u8 = 0;
+            while k < 10
+                invariant_except_break allocated() == 0, c ==> !f,
+                invariant k <= 10, allocated() <= (if f { 0int } else { 1int }),
+                decreases 10 - k,
+            {
+                if c {
+                    let b = Box::new(0u8);
+                    break;
+                }
+                f = true;
+                k = k + 1;
+            }
+        }
+    };
+    let result = verify_one_file(
+        "cnt_export_exit_bounds_facts_at_every_exit",
+        code.to_string(),
+        &["-V alloc-check", &opt],
+    );
+    assert!(result.is_ok(), "verification failed: {:?}", result.err().map(|e| e.errors));
+    let text = std::fs::read_to_string(&path).expect("the export was not written");
+    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+    fn find_loop(v: &serde_json::Value) -> Option<&serde_json::Value> {
+        match v {
+            serde_json::Value::Object(m) => m.get("loop").or_else(|| m.values().find_map(find_loop)),
+            serde_json::Value::Array(a) => a.iter().find_map(find_loop),
+            _ => None,
+        }
+    }
+    for name in ["::variant_at_break", "::flag_at_break"] {
+        let f = v["functions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["id"].as_str().is_some_and(|s| s.ends_with(name)))
+            .unwrap();
+        let eb = find_loop(&f["body"]).unwrap()["exit_bounds"].clone();
+        let hi = eb
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|b| b["label"] == "alloc")
+            .map(|b| b["hi"].clone())
+            .unwrap_or_else(|| panic!("{name}: {eb}"));
+        assert!(hi.get("ite").is_some(), "{name}: {hi}");
+        assert_ne!(hi["ite"][0], serde_json::json!({ "bool": true }), "{name}: {hi}");
+    }
 }

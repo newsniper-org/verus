@@ -20,14 +20,15 @@
 
 use crate::ast::{
     ArithOp, BinaryOp, BuiltinSpecFun, CallTarget, CallTargetKind, Constant, Dt, Expr, ExprX, Fun,
-    Function, FunctionKind, GenericBoundX, GenericBounds, Ident, Idents, InequalityOp, Krate,
-    LogicalOp, Mode, Primitive, TraitId, Typ, TypDecoration, TypDecorationArg, TypX, Typs, UnaryOp,
-    UnaryOpr, UnwindSpec, VarIdent,
+    Function, FunctionKind, GenericBoundX, GenericBounds, Ident, Idents, InequalityOp, IntRange,
+    Krate, LogicalOp, Mode, OverflowBehavior, Primitive, TraitId, Typ, TypDecoration,
+    TypDecorationArg, TypX, Typs, UnaryOp, UnaryOpr, UnwindSpec, VarIdent,
 };
 use crate::ast_util::{
     fun_as_friendly_rust_name, path_as_friendly_rust_name, typ_to_diagnostic_str,
 };
 use crate::visitor::VisitorControlFlow;
+use num_bigint::BigInt;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -790,12 +791,108 @@ enum FactKind {
     Prop { fun: Fun, typ_args: Typs, holds: bool },
 }
 
+/// The integer range of a type (through decorations and boxes)
+fn int_range(t: &Typ) -> Option<IntRange> {
+    match &**t {
+        TypX::Int(r) => Some(*r),
+        TypX::Decorate(_, _, t) | TypX::Boxed(t) => int_range(t),
+        _ => None,
+    }
+}
+
+/// The values of a range as `[lo, hi]` (None: unbounded), with `usize` and `isize` of
+/// `word_bits` bits
+fn range_bounds(r: IntRange, word_bits: u32) -> (Option<BigInt>, Option<BigInt>) {
+    let two = |n: u32| BigInt::from(1) << (n as usize);
+    match r {
+        IntRange::Int => (None, None),
+        IntRange::Nat => (Some(BigInt::from(0)), None),
+        IntRange::U(n) => (Some(BigInt::from(0)), Some(two(n) - 1)),
+        IntRange::I(n) => (Some(-two(n - 1)), Some(two(n - 1) - 1)),
+        IntRange::USize => range_bounds(IntRange::U(word_bits), word_bits),
+        IntRange::ISize => range_bounds(IntRange::I(word_bits), word_bits),
+        // (a Unicode scalar value)
+        IntRange::Char => (Some(BigInt::from(0)), Some(BigInt::from(0x10FFFF))),
+    }
+}
+
+/// Whether the integer cast `e1 as <to>` (`UnaryOp::Clip { range: to, .. }`) keeps every value
+/// of `e1`'s type, so that it is the identity. A cast that does not wraps (Rust's `as` keeps the
+/// low bits): it is not the identity. `word_bits` is the crate's `usize` width, if it is fixed;
+/// otherwise a cast must keep every value for 32 bits and for 64 bits.
+fn clip_lossless(to: IntRange, e1: &Expr, word_bits: Option<u32>) -> bool {
+    // (`as nat` of a value that is never negative: `1 + 2 * call_allocations(..)`)
+    if to == IntRange::Nat && nonneg_expr(e1) {
+        return true;
+    }
+    let Some(from) = int_range(&e1.typ) else { return false };
+    let widths: &[u32] = match word_bits {
+        Some(32) => &[32],
+        Some(64) => &[64],
+        _ => &[32, 64],
+    };
+    widths.iter().all(|w| {
+        let (flo, fhi) = range_bounds(from, *w);
+        let (tlo, thi) = range_bounds(to, *w);
+        let lo_ok = match (tlo, flo) {
+            (None, _) => true,
+            (Some(t), Some(f)) => t <= f,
+            (Some(_), None) => false,
+        };
+        let hi_ok = match (thi, fhi) {
+            (None, _) => true,
+            (Some(t), Some(f)) => f <= t,
+            (Some(_), None) => false,
+        };
+        lo_ok && hi_ok
+    })
+}
+
+/// Whether the integer `e` is never negative: of a type without negative values, a constant
+/// `>= 0`, or a sum or product (of the integers) of such values
+fn nonneg_expr(e: &Expr) -> bool {
+    if let Some(r) = int_range(&e.typ) {
+        if matches!(r, IntRange::Nat | IntRange::U(_) | IntRange::USize | IntRange::Char) {
+            return true;
+        }
+    }
+    match &e.x {
+        ExprX::Const(Constant::Int(i)) => *i >= BigInt::from(0),
+        ExprX::Binary(BinaryOp::Arith(op @ (ArithOp::Add(_) | ArithOp::Mul(_))), a, b) => {
+            arith_exact(op, e) && nonneg_expr(a) && nonneg_expr(b)
+        }
+        ExprX::Unary(UnaryOp::Trigger(_) | UnaryOp::CoerceMode { .. }, e1)
+        | ExprX::UnaryOpr(UnaryOpr::Box(_) | UnaryOpr::Unbox(_), e1) => nonneg_expr(e1),
+        _ => false,
+    }
+}
+
+/// Whether `e`, an arithmetic operation `op`, is the integers' operation: it does not wrap
+/// (`OverflowBehavior::Truncate` to a range other than `int` wraps, but for `nat + nat` and
+/// `nat * nat`; `Error` makes a value out of the range an error that Verus reports)
+fn arith_exact(op: &ArithOp, e: &Expr) -> bool {
+    let (ArithOp::Add(ob) | ArithOp::Sub(ob) | ArithOp::Mul(ob)) = op else { return true };
+    match ob {
+        OverflowBehavior::Allow | OverflowBehavior::Error(_) => true,
+        OverflowBehavior::Truncate(IntRange::Int) => true,
+        OverflowBehavior::Truncate(IntRange::Nat) => match (op, &e.x) {
+            (ArithOp::Add(_) | ArithOp::Mul(_), ExprX::Binary(_, a, b)) => {
+                nonneg_expr(a) && nonneg_expr(b)
+            }
+            _ => false,
+        },
+        OverflowBehavior::Truncate(_) => false,
+    }
+}
+
+/// `e` without triggers, mode coercions, boxes, and casts that keep every value
+/// (`clip_lossless`, for either width of `usize`)
 fn strip_wrappers(e: &Expr) -> &Expr {
     match &e.x {
-        ExprX::Unary(
-            UnaryOp::Trigger(_) | UnaryOp::Clip { .. } | UnaryOp::CoerceMode { .. },
-            e1,
-        )
+        ExprX::Unary(UnaryOp::Clip { range, .. }, e1) if clip_lossless(*range, e1, None) => {
+            strip_wrappers(e1)
+        }
+        ExprX::Unary(UnaryOp::Trigger(_) | UnaryOp::CoerceMode { .. }, e1)
         | ExprX::UnaryOpr(UnaryOpr::Box(_) | UnaryOpr::Unbox(_), e1) => strip_wrappers(e1),
         _ => e,
     }
@@ -1249,6 +1346,8 @@ fn axiom_call_bounds<'a>(functions: &'a [Function]) -> Vec<AxiomCallBound<'a>> {
 struct Exporter<'a> {
     /// The immutable locals that a closure expression initializes, with the closure's id
     local_closures: HashMap<VarIdent, String>,
+    /// The crate's `usize` width in bits, when it is fixed (`global size_of usize`)
+    word_bits: Option<u32>,
     /// vstd's axioms on the counts of calls (`axiom_call_bounds`)
     axioms: Vec<AxiomCallBound<'a>>,
     /// The traits, by friendly name (for their supertraits)
@@ -2365,11 +2464,19 @@ impl<'a> Exporter<'a> {
             }
             ExprX::Var(x) => Term::Var(x.0.to_string()),
             _ if var_name(e).is_some() => Term::Var(var_name(e).unwrap()),
-            ExprX::Unary(
-                UnaryOp::Clip { .. } | UnaryOp::CoerceMode { .. } | UnaryOp::Trigger(_),
-                e1,
-            )
+            // a cast is the identity only when it keeps every value; otherwise it wraps
+            ExprX::Unary(UnaryOp::Clip { range, .. }, e1) => {
+                if clip_lossless(*range, e1, self.word_bits) {
+                    self.term(e1)
+                } else {
+                    self.opaque(e)
+                }
+            }
+            ExprX::Unary(UnaryOp::CoerceMode { .. } | UnaryOp::Trigger(_), e1)
             | ExprX::UnaryOpr(UnaryOpr::Box(_) | UnaryOpr::Unbox(_), e1) => self.term(e1),
+            // wrapping arithmetic (spec `add(a, b)` and the like) is not the integers', unless
+            // the result is in the range (`nat + nat`)
+            ExprX::Binary(BinaryOp::Arith(op), _, _) if !arith_exact(op, e) => self.opaque(e),
             ExprX::Unary(UnaryOp::Not, e1) => Term::Not(Box::new(self.term(e1))),
             ExprX::Binary(op, e1, e2) => {
                 let bin = |t1: Term, t2: Term| (Box::new(t1), Box::new(t2));
@@ -2785,6 +2892,10 @@ impl<'a> Exporter<'a> {
                     self.flags.remove(x);
                 }
                 self.vfacts.clear();
+                // the bounds where the loop exits, read with what holds at every exit (a break,
+                // or the condition): the facts at the top of an iteration, before the condition
+                // and the body add their own
+                let exit_bounds = self.exit_bounds(invs);
                 // the condition is evaluated on every iteration
                 let mut inner = Vec::new();
                 if let Some(cond) = cond {
@@ -2827,7 +2938,7 @@ impl<'a> Exporter<'a> {
                     decreases: !decrease.is_empty(),
                     iters,
                     inv_mentions_counter: invs.iter().any(|inv| mentions_counter(&inv.inv)),
-                    exit_bounds: self.exit_bounds(invs),
+                    exit_bounds,
                     body: Self::seq(inner),
                 })));
                 for x in assigned.iter() {
@@ -3293,14 +3404,24 @@ impl<'a> Exporter<'a> {
                     BuiltinSpecFun::Deallocated => Some("dealloc"),
                     _ => None,
                 },
-                ExprX::Unary(UnaryOp::Clip { .. } | UnaryOp::CoerceMode { .. }, e1)
+                ExprX::Unary(UnaryOp::Clip { range, .. }, e1)
+                    if clip_lossless(*range, e1, None) =>
+                {
+                    counter(e1)
+                }
+                ExprX::Unary(UnaryOp::CoerceMode { .. }, e1)
                 | ExprX::UnaryOpr(UnaryOpr::Box(_) | UnaryOpr::Unbox(_), e1) => counter(e1),
                 _ => None,
             }
         }
         fn strip(e: &Expr) -> &Expr {
             match &e.x {
-                ExprX::Unary(UnaryOp::Clip { .. } | UnaryOp::CoerceMode { .. }, e1)
+                ExprX::Unary(UnaryOp::Clip { range, .. }, e1)
+                    if clip_lossless(*range, e1, None) =>
+                {
+                    strip(e1)
+                }
+                ExprX::Unary(UnaryOp::CoerceMode { .. }, e1)
                 | ExprX::UnaryOpr(UnaryOpr::Box(_) | UnaryOpr::Unbox(_), e1) => strip(e1),
                 _ => e,
             }
@@ -3913,6 +4034,10 @@ pub fn export(merged: &Krate, local: &Krate, crate_name: &str, flags: Vec<String
     }
     let mut ex = Exporter {
         local_closures: HashMap::new(),
+        word_bits: match merged.arch.word_bits {
+            crate::ast::ArchWordBits::Exactly(n) => Some(n),
+            crate::ast::ArchWordBits::Either32Or64 => None,
+        },
         axioms: axiom_call_bounds(&merged.functions),
         traits: merged.traits.iter().map(|t| (path_as_friendly_rust_name(&t.x.name), t)).collect(),
         for_ranges: HashMap::new(),
