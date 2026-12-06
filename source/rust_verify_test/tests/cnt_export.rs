@@ -1561,3 +1561,254 @@ fn cnt_export_drops_that_run_code_and_async_calls() {
     let f = export_fn(&v, "::awaits");
     assert!(f["body"].to_string().contains(r#""origin":"await""#), "{}", f["body"]);
 }
+
+/// Effects that run only on some runs are under a condition: a drop under a drop flag or a
+/// variant condition (its `rc_drop` too), the right operand of `&&` and `||`, a match guard, the
+/// `else` block of `let .. else`. Several markers of one label give their intersection.
+#[test]
+fn cnt_export_conditional_effects_and_several_markers() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.json");
+    let opt = format!("emit-cnt={}", path.display());
+    let code = verus_code_str! {
+        use vstd::prelude::*;
+        use vstd::cnt::*;
+        use std::rc::Rc;
+
+        pub enum E { A(Rc<u64>), B(u64) }
+
+        pub fn m2(e: E) -> (o: Option<Rc<u64>>)
+            ensures counts_at_least(RcLabel::RcDrop, 1)
+        {
+            match e {
+                E::A(r) => Some(r),
+                E::B(_) => None,
+            }
+        }
+
+        fn cond_move(r: &Rc<u64>, b: bool) -> (o: Option<Rc<u64>>)
+            ensures counts_at_least(RcLabel::RcDrop, 1)
+        {
+            let k = r.clone();
+            let o = if b { Some(k) } else { None };
+            o
+        }
+
+        fn is_pos(x: Rc<u64>) -> (b: bool)
+            ensures counts(RcLabel::RcDup, 0, 0)
+        {
+            *x > 0
+        }
+
+        fn sc_and(r: &Rc<u64>, b: bool) -> (c: bool)
+            ensures counts_at_least(RcLabel::RcDup, 1)
+        {
+            b && is_pos(r.clone())
+        }
+
+        fn sc_or(r: &Rc<u64>, b: bool) -> (c: bool)
+            ensures counts_at_least(RcLabel::RcDup, 1)
+        {
+            b || is_pos(r.clone())
+        }
+
+        fn guard(r: &Rc<u64>, o: Option<u64>) -> (c: u64)
+            ensures counts_at_most(RcLabel::RcDup, 0)
+        {
+            match o {
+                Some(v) if is_pos(r.clone()) => v,
+                _ => 0,
+            }
+        }
+
+        fn let_else(r: &Rc<u64>, o: Option<u64>) -> (c: u64)
+            ensures counts_at_most(RcLabel::RcDup, 0)
+        {
+            let Some(v) = o else { return 0; };
+            let k = r.clone();
+            v
+        }
+
+        fn exactly_one(r: &Rc<u64>) -> (o: u64)
+            ensures counts_at_most(RcLabel::RcDup, 1), counts_at_least(RcLabel::RcDup, 1)
+        {
+            let k = r.clone();
+            let k2 = r.clone();
+            *k
+        }
+    };
+    let result = verify_one_file(
+        "cnt_export_conditional_effects_and_several_markers",
+        code.to_string(),
+        &["-V alloc-check", &opt],
+    );
+    assert!(result.is_ok(), "verification failed: {:?}", result.err().map(|e| e.errors));
+    let text = std::fs::read_to_string(&path).expect("the export was not written");
+    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+    // each of these effects is inside an `if` (its `then` or `else`)
+    let under_if = |name: &str, needle: &str| {
+        let f = export_fn(&v, name);
+        let mut ifs = Vec::new();
+        fn collect<'a>(v: &'a serde_json::Value, out: &mut Vec<&'a serde_json::Value>) {
+            match v {
+                serde_json::Value::Object(m) => {
+                    if let Some(i) = m.get("if") {
+                        out.push(i);
+                    }
+                    m.values().for_each(|x| collect(x, out));
+                }
+                serde_json::Value::Array(a) => a.iter().for_each(|x| collect(x, out)),
+                _ => {}
+            }
+        }
+        collect(&f["body"], &mut ifs);
+        let inside = ifs.iter().any(|i| i.to_string().contains(needle));
+        let all = f["body"].to_string().matches(needle).count();
+        let in_ifs: usize =
+            ifs.iter().map(|i| i.to_string().matches(needle).count()).max().unwrap_or(0);
+        assert!(
+            inside && all == in_ifs,
+            "{}: {} not only under an if: {}",
+            name,
+            needle,
+            f["body"]
+        );
+    };
+    under_if("::m2", r#""label":"rc_drop""#);
+    under_if("::cond_move", r#""label":"rc_drop""#);
+    under_if("::sc_and", r#""label":"rc_dup""#);
+    under_if("::sc_or", r#""label":"rc_dup""#);
+    under_if("::guard", r#""label":"rc_dup""#);
+    under_if("::guard", "::is_pos\"");
+    under_if("::let_else", r#""return""#);
+    // both markers: the row is their intersection
+    let f = export_fn(&v, "::exactly_one");
+    let row = find_key(&f, "rc_dup").unwrap_or_else(|| panic!("no rc_dup row: {f}"));
+    assert!(
+        row["lo"].get("ite").is_some() && row["hi"] == serde_json::json!({"int": "1"}),
+        "{}",
+        row
+    );
+}
+
+/// A drop or a std call that may run code that is not std's has unknown RC counts: a field with
+/// a `ghost` qualifier (there at run time) whose type has a `Drop::drop`; a std datatype whose
+/// drop calls its type arguments' code (`BufWriter<W>`: `W::write`); an allocator that is not
+/// std's (its `deallocate` in a drop; its `clone` in `Rc::clone`)
+#[test]
+fn cnt_export_drops_and_calls_that_run_user_code() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.json");
+    let opt = format!("emit-cnt={}", path.display());
+    let code = verus_code_str! {
+        use vstd::prelude::*;
+        use vstd::cnt::*;
+        use std::rc::Rc;
+        use std::io::BufWriter;
+        use std::alloc::{Allocator, AllocError, Global, Layout};
+        use std::ptr::NonNull;
+
+        pub struct D { pub a: Rc<u64> }
+
+        impl Drop for D {
+            fn drop(&mut self)
+                opens_invariants none
+                no_unwind
+            {
+                let k = self.a.clone();
+            }
+        }
+
+        pub struct S { pub x: u64, pub ghost d: D }
+
+        pub fn drops_ghost_field(s: S)
+            ensures counts(RcLabel::RcDup, 0, 0)
+        {
+        }
+
+        #[verifier::reject_recursive_types(W)]
+        #[verifier::external_type_specification]
+        #[verifier::external_body]
+        pub struct ExBufWriter<W>(std::io::BufWriter<W>) where W: std::io::Write + ?Sized;
+
+        pub struct Wr { pub r: Rc<u64> }
+
+        #[verifier::external]
+        impl std::io::Write for Wr {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                let k = self.r.clone();
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        pub fn drops_bufwriter(b: BufWriter<Wr>)
+            ensures counts(RcLabel::RcDup, 0, 0)
+        {
+        }
+
+        #[derive(Clone)]
+        pub struct Fwd;
+
+        unsafe impl Allocator for Fwd {
+            fn allocate(&self, layout: Layout) -> (r: Result<NonNull<[u8]>, AllocError>) {
+                Global.allocate(layout)
+            }
+
+            unsafe fn deallocate(&self, ptr: NonNull<u8>, layout: Layout) {
+                #[verifier::trusted_call] { unsafe { Global.deallocate(ptr, layout) } }
+            }
+        }
+
+        pub fn drops_box_in(b: Box<u64, Fwd>)
+            ensures counts(RcLabel::RcDup, 0, 0), counts(RcLabel::RcDrop, 0, 0)
+        {
+        }
+
+        pub fn clones_rc_in(r: &Rc<u8, Rc<Fwd>>) -> (o: Rc<u8, Rc<Fwd>>)
+            ensures counts_at_most(RcLabel::RcDup, 1)
+        {
+            r.clone()
+        }
+
+        pub fn drops_rc(r: Rc<u64>)
+            ensures counts(RcLabel::RcDup, 0, 0)
+        {
+        }
+    };
+    let result = verify_one_file(
+        "cnt_export_drops_and_calls_that_run_user_code",
+        code.to_string(),
+        &["-V alloc-check", &opt],
+    );
+    assert!(result.is_ok(), "verification failed: {:?}", result.err().map(|e| e.errors));
+    let text = std::fs::read_to_string(&path).expect("the export was not written");
+    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let unknown = |name: &str, label: &str| {
+        let f = export_fn(&v, name);
+        let s = f["body"].to_string();
+        assert!(
+            s.contains(&format!(r#"{{"charge":{{"label":"{label}","amount":null"#)),
+            "{}: no unknown {} charge: {}",
+            name,
+            label,
+            s
+        );
+    };
+    unknown("::drops_ghost_field", "rc_dup");
+    unknown("::drops_bufwriter", "rc_dup");
+    unknown("::drops_box_in", "rc_dup");
+    // (its `rc_drop`: `drop_rc_drops(b)`, with no bound)
+    let f = export_fn(&v, "::drops_box_in");
+    let s = f["body"].to_string();
+    assert!(
+        s.contains(r#""label":"rc_drop","amount":{"app":{"fun":"vstd::cnt::drop_rc_drops""#),
+        "{}",
+        s
+    );
+    unknown("::clones_rc_in", "rc_dup");
+    let f = export_fn(&v, "::drops_rc");
+    assert!(!f["body"].to_string().contains(r#""amount":null"#), "{}", f["body"]);
+}
